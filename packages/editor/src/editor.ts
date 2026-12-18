@@ -26,6 +26,9 @@ import {
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, type PageGeometry } from "./stylesheet.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
+import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
+import { PageFrames } from "./pages.js";
+import { printDocumentHtml, printCss } from "./print.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
@@ -52,8 +55,17 @@ export interface EditorOptions {
   onChange?: (editor: EssmanEditor) => void;
   /** Called after every transaction (selection, formatting state...). */
   onUpdate?: (editor: EssmanEditor) => void;
+  /** Called after each pagination pass (page count may have changed). */
+  onLayout?: (editor: EssmanEditor) => void;
   /** Extra ProseMirror plugins. */
   plugins?: Plugin[];
+  /**
+   * "print" (default): real pages with headers and footers, as in Word's
+   * Print Layout. "web": one continuous page, cheaper for very large documents.
+   */
+  layout?: "print" | "web";
+  /** Gap between pages in CSS pixels (print layout). Default 24. */
+  pageGap?: number;
 }
 
 export interface FormatState {
@@ -99,6 +111,10 @@ export class EssmanEditor implements C.CommandHost {
   private applyingRemoteParts = false;
   /** False while the view is being constructed (plugins may dispatch then). */
   private ready = false;
+  private readonly paged: boolean;
+  private gap: number;
+  private frames?: PageFrames;
+  private lastLayout?: LayoutResult;
 
   constructor(mount: HTMLElement, opts: EditorOptions = {}) {
     this.opts = opts;
@@ -112,6 +128,19 @@ export class EssmanEditor implements C.CommandHost {
     this.page.className = "essman-page";
     this.root.append(this.styleEl, this.page);
     mount.appendChild(this.root);
+    this.paged = (opts.layout ?? "print") === "print";
+    this.gap = opts.pageGap ?? 24;
+    if (this.paged) {
+      this.root.classList.add("essman-paged");
+      this.frames = new PageFrames(this.page, {
+        document: () => this.documentState,
+        context: () => this.ctx,
+        geometry: () => this.geometry,
+        gapPx: () => this.gap,
+        tabSheet: () => this.tabSheet(),
+        tabScope: `${this.scopeClass}-frames`,
+      });
+    }
 
     this.documentState = this.setupDocument(opts);
     this.ctx = loadContext(this.documentState);
@@ -132,7 +161,7 @@ export class EssmanEditor implements C.CommandHost {
         if (tr.docChanged) self.opts.onChange?.(self);
         self.opts.onUpdate?.(self);
       },
-      attributes: { spellcheck: "true", lang: "en" },
+      attributes: { spellcheck: "true", lang: "en", "data-tab-scope": `${this.scopeClass}-body` },
     });
     this.ready = true;
   }
@@ -231,6 +260,7 @@ export class EssmanEditor implements C.CommandHost {
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
+      paginationPlugin(this.paginationHost()),
       atomMarksPlugin(),
       ...(this.opts.plugins ?? []),
     );
@@ -253,6 +283,127 @@ export class EssmanEditor implements C.CommandHost {
       minHeight: `${g.heightPt}pt`,
       padding: `${g.marginTopPt}pt ${g.marginRightPt}pt ${g.marginBottomPt}pt ${g.marginLeftPt}pt`,
     });
+    this.frames?.invalidate();
+  }
+
+  private paginationHost(): PaginationHost {
+    return {
+      context: () => this.ctx,
+      finalSectPr: () => this.ctx.sectPr,
+      metrics: () => {
+        if (!this.paged) return null;
+        const g = this.geometry;
+        const px = 96 / 72;
+        return { pageHeight: g.heightPt * px, marginTop: g.marginTopPt * px, marginBottom: g.marginBottomPt * px, gap: this.gap };
+      },
+      tabSheet: () => this.tabSheet(),
+      onLayout: (result) => {
+        this.lastLayout = result;
+        this.frames?.render(result);
+        this.opts.onLayout?.(this);
+      },
+    };
+  }
+
+  private tabStyleEl?: HTMLStyleElement;
+
+  /** The stylesheet holding measured tab widths (see tabs.ts). */
+  private tabSheet(): CSSStyleSheet {
+    if (!this.tabStyleEl) {
+      this.tabStyleEl = this.root.ownerDocument.createElement("style");
+      this.tabStyleEl.dataset.essmanTabs = "";
+      this.root.appendChild(this.tabStyleEl);
+    }
+    return this.tabStyleEl.sheet!;
+  }
+
+  /** Page size and margins (from the body's final section), in points. */
+  pageGeometry(): PageGeometry {
+    return { ...this.geometry };
+  }
+
+  /** Gap between pages in CSS pixels (0 while printing). */
+  get pageGap(): number {
+    return this.gap;
+  }
+
+  /** Number of pages in print layout (1 in web layout). */
+  get pageCount(): number {
+    return this.lastLayout?.pages.length ?? 1;
+  }
+
+  /** Resolves when pagination has settled (immediately in web layout). */
+  layoutSettled(): Promise<void> {
+    return whenLayoutSettled(this.view);
+  }
+
+  private relayout() {
+    this.frames?.invalidate();
+    this.view.dispatch(this.view.state.tr.setMeta(REFRESH_LAYOUT, true).setMeta("addToHistory", false));
+  }
+
+  /**
+   * A standalone HTML document of the paginated pages, ready to print or to
+   * convert to PDF (each page is exactly one printed page).
+   */
+  async printableHtml(): Promise<string> {
+    if (!this.paged) throw new Error("printableHtml() needs the print layout");
+    const prevGap = this.gap;
+    this.gap = 0;
+    this.root.classList.add("essman-printing");
+    try {
+      this.relayout();
+      await this.layoutSettled();
+      const tabRules = [...this.tabSheet().cssRules].map((r) => r.cssText).join("\n");
+      return printDocumentHtml(this.page.outerHTML, `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, this.geometry, this.pageCount);
+    } finally {
+      this.gap = prevGap;
+      this.root.classList.remove("essman-printing");
+      this.relayout();
+    }
+  }
+
+  /**
+   * Lay the editor out in this document exactly as it prints: no page gaps,
+   * no editing chrome, and an @page rule for the page size. Meant for a page
+   * dedicated to rendering (it styles html/body), such as the @essman/pdf
+   * renderer. Resolves to a function that restores the screen layout.
+   */
+  async printLayout(): Promise<() => void> {
+    if (!this.paged) throw new Error("printLayout() needs the print layout");
+    const prevGap = this.gap;
+    this.gap = 0;
+    this.root.classList.add("essman-printing");
+    this.relayout();
+    await this.layoutSettled();
+    const doc = this.root.ownerDocument;
+    const style = doc.createElement("style");
+    style.textContent = printCss(this.geometry, this.pageCount);
+    doc.head.appendChild(style);
+    return () => {
+      style.remove();
+      this.gap = prevGap;
+      this.root.classList.remove("essman-printing");
+      this.relayout();
+    };
+  }
+
+  /** Open the browser's print dialog for the document (use "Save as PDF" for a PDF). */
+  async print(): Promise<void> {
+    const html = await this.printableHtml();
+    const doc = this.root.ownerDocument;
+    const iframe = doc.createElement("iframe");
+    Object.assign(iframe.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
+    doc.body.appendChild(iframe);
+    const w = iframe.contentWindow!;
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    await new Promise<void>((r) => (w.document.readyState === "complete" ? r() : w.addEventListener("load", () => r(), { once: true })));
+    await (w.document as Document & { fonts?: FontFaceSet }).fonts?.ready;
+    w.focus();
+    w.print();
+    setTimeout(() => iframe.remove(), 1000);
   }
 
   /** Re-read styles, numbering, theme and page setup (after they change). */
@@ -296,6 +447,12 @@ export class EssmanEditor implements C.CommandHost {
 
   addImage(bytes: Uint8Array, ext: string): string {
     return addMedia(this.documentState, bytes, ext);
+  }
+
+  /** @internal Used by the picture node view. */
+  anchorFrame() {
+    const g = this.geometry;
+    return { contentWidthPt: g.widthPt - g.marginLeftPt - g.marginRightPt, marginLeftPt: g.marginLeftPt, pageWidthPt: g.widthPt };
   }
 
   mediaUrl(rId: string): string | undefined {
@@ -443,6 +600,7 @@ export class EssmanEditor implements C.CommandHost {
 
   destroy() {
     for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
+    this.frames?.destroy();
     this.view.destroy();
     this.root.remove();
   }

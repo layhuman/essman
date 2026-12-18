@@ -41,8 +41,17 @@ export function fromPackage(pkg: OpcPackage): EssmanDocument {
   return { doc: schema.nodes.doc.create(null, blocks), pkg, mainPart };
 }
 
-interface ImportContext {
+export interface ImportContext {
   hyperlinks: Map<string, string>;
+}
+
+/** Convert the block content of any story part (header, footer, footnote...). */
+export function convertPartBlocks(pkg: OpcPackage, part: string): PMNode[] {
+  const xml = pkg.getXml(part);
+  if (!xml) return [];
+  const hyperlinks = new Map<string, string>();
+  for (const r of pkg.getRelationships(part)) if (r.type === REL_TYPES.hyperlink) hyperlinks.set(r.id, r.target);
+  return convertBlocks(elements(xml.root), { hyperlinks });
 }
 
 function lastElement(el: XElement | undefined): XElement | undefined {

@@ -18,6 +18,7 @@ export function App() {
   const [doc, setDoc] = useState<EssmanDocument>(() => importDocx(legalAgreementDocx()));
   const [name, setName] = useState("Master Services Agreement.docx");
   const [collab, setCollab] = useState(false);
+  const [pages, setPages] = useState(0);
   const editor = useRef<EssmanEditor | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -29,12 +30,13 @@ export function App() {
         <button onClick={() => fileInput.current?.click()}>Open .docx…</button>
         <button onClick={() => { setDoc(importDocx(legalAgreementDocx())); setName("Master Services Agreement.docx"); }}>Sample</button>
         <button onClick={() => editor.current && download(editor.current.exportDocx(), name)}>Download .docx</button>
+        <button onClick={() => editor.current?.print()} title="Opens the print dialog; choose “Save as PDF”">Print / PDF…</button>
         <span style={{ flex: 1 }} />
         <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
           <input type="checkbox" checked={collab} onChange={(e) => setCollab(e.target.checked)} />
           Collaboration demo (two editors)
         </label>
-        <span style={{ color: "#5f6368" }}>{name}</span>
+        <span style={{ color: "#5f6368" }}>{name}{!collab && pages > 0 && ` · ${pages} page${pages === 1 ? "" : "s"}`}</span>
         <input
           ref={fileInput}
           type="file"
@@ -56,7 +58,7 @@ export function App() {
       {collab ? (
         <CollabDemo key={name} seed={doc} />
       ) : (
-        <EssmanEditorView ref={editor} document={doc} style={{ flex: 1 }} />
+        <EssmanEditorView ref={editor} document={doc} onLayout={(ed) => setPages(ed.pageCount)} style={{ flex: 1 }} />
       )}
     </div>
   );

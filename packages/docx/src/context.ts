@@ -16,6 +16,8 @@ export interface DocumentContext {
   /** The body's final section properties (page size, margins, headers). */
   sectPr?: XElement;
   defaultTabStopPt: number;
+  /** settings.xml w:evenAndOddHeaders. */
+  evenAndOddHeaders: boolean;
   stylesPart?: string;
   numberingPart?: string;
 }
@@ -37,6 +39,7 @@ export function loadContext(d: EssmanDocument): DocumentContext {
     theme: themePart ? parseTheme(pkg.getXml(themePart)?.root) : EMPTY_THEME,
     sectPr: last?.n === "w:sectPr" ? last : undefined,
     defaultTabStopPt: tab ? twipsToPt(tab) : 36,
+    evenAndOddHeaders: !!child(settings, "w:evenAndOddHeaders") && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "0",
     stylesPart,
     numberingPart,
   };
@@ -54,11 +57,11 @@ const MIME: Record<string, string> = {
   emf: "image/emf", wmf: "image/wmf",
 };
 
-/** Resolve an image relationship of the main part to its bytes. */
-export function getMedia(d: EssmanDocument, rId: string): MediaFile | undefined {
-  const rel = d.pkg.getRelationships(d.mainPart).find((r) => r.id === rId);
+/** Resolve an image relationship (of the main part, or of `sourcePart`) to its bytes. */
+export function getMedia(d: EssmanDocument, rId: string, sourcePart: string = d.mainPart): MediaFile | undefined {
+  const rel = d.pkg.getRelationships(sourcePart).find((r) => r.id === rId);
   if (!rel || rel.targetMode === "External") return undefined;
-  const part = d.pkg.resolveTarget(d.mainPart, rel.target);
+  const part = d.pkg.resolveTarget(sourcePart, rel.target);
   const bytes = d.pkg.getBytes(part);
   if (!bytes) return undefined;
   const ext = part.slice(part.lastIndexOf(".") + 1).toLowerCase();
@@ -80,4 +83,55 @@ export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string): str
 /** A new, empty document backed by a complete blank .docx package. */
 export function createDocument(opts?: BlankOptions): EssmanDocument {
   return fromPackage(blankDocx(opts));
+}
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+export type HeaderFooterType = "default" | "first" | "even";
+
+export interface SectionInfo {
+  sectPr: XElement;
+  /** Header part names by type (only those this section declares). */
+  headers: Partial<Record<HeaderFooterType, string>>;
+  footers: Partial<Record<HeaderFooterType, string>>;
+  /** Different first page (w:titlePg). */
+  titlePg: boolean;
+  /** Section break type: nextPage (default), continuous, evenPage, oddPage, nextColumn. */
+  type: string;
+  /** w:pgNumType w:start. */
+  pageNumberStart?: number;
+  /** w:pgNumType w:fmt (decimal, lowerRoman, upperRoman, lowerLetter...). */
+  pageNumberFormat: string;
+}
+
+export function sectionInfo(d: EssmanDocument, sectPr: XElement | undefined): SectionInfo {
+  const out: SectionInfo = {
+    sectPr: sectPr ?? { n: "w:sectPr" },
+    headers: {},
+    footers: {},
+    titlePg: false,
+    type: "nextPage",
+    pageNumberFormat: "decimal",
+  };
+  if (!sectPr) return out;
+  const rels = new Map(d.pkg.getRelationships(d.mainPart).map((r) => [r.id, r]));
+  for (const e of elements(sectPr)) {
+    if (e.n === "w:headerReference" || e.n === "w:footerReference") {
+      const rel = rels.get(attr(e, "r:id") ?? "");
+      if (!rel) continue;
+      const type = (attr(e, "w:type") ?? "default") as HeaderFooterType;
+      const part = d.pkg.resolveTarget(d.mainPart, rel.target);
+      (e.n === "w:headerReference" ? out.headers : out.footers)[type] = part;
+    }
+  }
+  const tp = child(sectPr, "w:titlePg");
+  out.titlePg = !!tp && attr(tp, "w:val") !== "0" && attr(tp, "w:val") !== "false";
+  out.type = attr(child(sectPr, "w:type"), "w:val") ?? "nextPage";
+  const pg = child(sectPr, "w:pgNumType");
+  const start = attr(pg, "w:start");
+  if (start !== undefined) out.pageNumberStart = parseInt(start, 10);
+  out.pageNumberFormat = attr(pg, "w:fmt") ?? "decimal";
+  return out;
 }

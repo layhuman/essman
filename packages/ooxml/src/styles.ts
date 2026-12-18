@@ -81,13 +81,26 @@ export interface ResolvedStyle {
   tcPr: PropList;
 }
 
+const resolvedCache = new WeakMap<StyleSheet, Map<string, ResolvedStyle>>();
+
 /**
  * The effective properties of a style after walking its `basedOn` chain
- * (not including document defaults).
+ * (not including document defaults). Results are cached per stylesheet.
  */
 export function resolveStyle(sheet: StyleSheet, id: string | undefined, seen = new Set<string>()): ResolvedStyle {
   const empty: ResolvedStyle = { pPr: [], rPr: [], tblPr: [], tcPr: [] };
   if (!id || seen.has(id)) return empty;
+  let cache = resolvedCache.get(sheet);
+  if (!cache) resolvedCache.set(sheet, (cache = new Map()));
+  const hit = cache.get(id);
+  if (hit) return hit;
+  const out = resolveUncached(sheet, id, seen);
+  cache.set(id, out);
+  return out;
+}
+
+function resolveUncached(sheet: StyleSheet, id: string, seen: Set<string>): ResolvedStyle {
+  const empty: ResolvedStyle = { pPr: [], rPr: [], tblPr: [], tcPr: [] };
   const s = sheet.styles.get(id);
   if (!s) return empty;
   seen.add(id);

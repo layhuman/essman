@@ -86,7 +86,56 @@ from `m`. Tabs and line breaks are text characters for the same reason.
 - **Merged cells**: `vMerge` restart cells get `rowspan` and continuation
   cells are hidden, both through decorations, so the model stays OOXML.
 - **Pictures**: a node view turns `a:blip r:embed` into an object URL from the
-  package.
+  package. Anchored pictures (`wp:anchor`) are placed by `@essman/model`'s
+  `anchorCss`: square/tight/through wrapping becomes a CSS float, top-and-bottom
+  a block, and no wrapping an absolutely positioned box (behind text uses a
+  negative `z-index` inside the editor's own stacking context).
+- **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
+  stable id. After layout, `fitTabs` measures where each tab starts and writes
+  its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
+  stylesheet rather than on the elements because ProseMirror redraws
+  decoration DOM it owns.
+
+## Pagination
+
+The editor shows real pages without taking the document apart. ProseMirror
+renders the whole document in one transparent column, and `PageFrames` draws
+the paper, headers and footers behind it, one frame every `pageHeight + gap`
+pixels. After each change, `paginate()` measures the rendered lines and
+inserts *spacer* widgets that push content past the bottom margin, the gap and
+the next page's top margin:
+
+- between blocks, a `div`;
+- inside a paragraph that splits across pages, an inline-block on its own line
+  (so the line before it stays justified) followed by a block for the rest of
+  the distance;
+- between table rows, a spacer row.
+
+Measurements are converted to "natural" coordinates by subtracting the
+spacers already present, so a pass does not need to remove them first, and the
+result is compared with the current spacers so a settled layout does not
+redraw. The pass applies page breaks, section breaks, page-break-before,
+keep-with-next chains, keep-lines-together and widow/orphan control (with
+binary search over `coordsAtPos` to find line boundaries). Vertically merged
+rows are moved as a group.
+
+Headers and footers are separate read-only renders of their parts
+(`header1.xml`, ...), chosen per page with Word's rules (first page,
+even/odd, inheritance from earlier sections), with `PAGE`, `NUMPAGES` and
+`SECTIONPAGES` filled in.
+
+## Printing and PDF
+
+Print layout is the screen layout with a zero gap: `printLayout()` (used by
+`@essman/pdf`) re-paginates in place with `gap = 0`, hides editing chrome and
+adds an `@page` rule with the document's page size, so page `n` of the layout
+is page `n` of the PDF. `printableHtml()` / `print()` do the same into a
+standalone document for the browser's print dialog.
+
+Chromium cannot split a line box or table row across printed pages; it moves
+it to the next page instead. That is why inline and row spacers are split at
+the paper edge (`Spacer.tail`): every line and row then sits wholly on one
+page, and only plain blocks cross page edges.
 
 ## Editing semantics
 
@@ -130,6 +179,14 @@ planned.
   numbering labels.
 - `test/editor.test.ts` (jsdom): rendering, commands, export after editing,
   two collaborating editors.
+- `test/anchor.test.ts`: floating picture placement.
+- `test/browser/*.test.ts` (headless Chromium, skipped when none is
+  installed): pagination checked against measured line positions, page
+  breaks, keep rules, tables, headers/footers and fields, tab stops, floating
+  pictures, re-pagination while typing, print output.
+- `test/pdf.test.ts`: `@essman/pdf` output, including a check with poppler's
+  `pdftotext -bbox` that every word of a multi-page document lies inside its
+  page's body and nothing is clipped or duplicated.
 - `fixtures/samples.ts`: a hand-built agreement that exercises numbering,
   revisions, comments, footnotes, fields, content controls, merged cells,
   pictures and sections.

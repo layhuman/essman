@@ -4,7 +4,7 @@
  * direct formatting, the last of which is inline CSS from the schema).
  */
 import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, attr, twipsToPt, halfPtToPt, elements } from "@essman/ooxml";
-import { pPrCss, rPrCss, cssText, tableBorderVars, cellMarginVars, type CssDecls } from "@essman/model";
+import { pPrCss, rPrCss, cssText, tableBorderVars, cellMarginVars, fontStack, type CssDecls } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
 
 const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -23,8 +23,8 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
 
   // Theme fonts as CSS variables.
   const vars: CssDecls = {};
-  const major = theme.majorFont ? `${q(theme.majorFont)}, ${FALLBACK_FONTS}` : FALLBACK_FONTS;
-  const minor = theme.minorFont ? `${q(theme.minorFont)}, ${FALLBACK_FONTS}` : FALLBACK_FONTS;
+  const major = theme.majorFont ? fontStack(theme.majorFont).replace(/, (sans-serif|serif|monospace)$/, `, ${FALLBACK_FONTS}`) : FALLBACK_FONTS;
+  const minor = theme.minorFont ? fontStack(theme.minorFont).replace(/, (sans-serif|serif|monospace)$/, `, ${FALLBACK_FONTS}`) : FALLBACK_FONTS;
   for (const k of ["majorHAnsi", "majorAscii", "majorBidi", "majorEastAsia"]) vars[`--essman-font-${k}`] = major;
   for (const k of ["minorHAnsi", "minorAscii", "minorBidi", "minorEastAsia"]) vars[`--essman-font-${k}`] = minor;
   vars["tab-size"] = `${ctx.defaultTabStopPt}pt`;
@@ -34,7 +34,7 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
   const rootRun = rPrCss(styles.defaultRPr);
   if (!rootRun["font-family"]) rootRun["font-family"] = minor;
   if (!rootRun["font-size"]) rootRun["font-size"] = "10pt"; // OOXML default when unspecified
-  css += rule(`${scope} .ProseMirror`, rootRun);
+  css += rule(`${scope} .ProseMirror,${scope} .essman-hf`, rootRun);
 
   // Paragraph styles: each rule is complete (defaults + resolved chain).
   const paraRule = (id: string | undefined): CssDecls => {
@@ -109,6 +109,20 @@ export const BASE_CSS = `
 .essman-page .ProseMirror p{margin:0;min-height:1lh}
 .essman-page .ProseMirror a.essman-link{color:inherit;text-decoration:inherit}
 .essman-page .ProseMirror a.essman-link:hover{cursor:text}
+.essman-paged .essman-page{background:transparent;box-shadow:none;position:relative}
+.essman-paged .essman-page>.ProseMirror{position:relative;z-index:1}
+.essman-frames{position:absolute;inset:0;z-index:0;pointer-events:none}
+.essman-frame{position:absolute;left:0;right:0;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 4px 16px rgba(0,0,0,.08)}
+.essman-hf{position:absolute;overflow:visible;white-space:pre-wrap;word-wrap:break-word}
+.essman-hf p{margin:0}
+.essman-root:not(.essman-printing) .essman-hf{opacity:.6}
+.essman-spacer{display:block;pointer-events:none;user-select:none}
+.essman-spacer-inline{display:inline-block;width:100%;vertical-align:top;line-height:0}
+div.essman-spacer-tail{text-indent:0}
+tr.essman-spacer-row>td{border:none!important;padding:0!important;background:transparent!important}
+.essman-root.essman-paged .essman-page-break{display:inline;border:0;margin:0;height:auto}
+.essman-root.essman-paged .essman-page-break::after{display:none}
+.essman-root .essman-tab{display:inline-block;white-space:pre}
 .essman-root ins.essman-ins{text-decoration:underline;color:#1a7f37;text-decoration-color:#1a7f37}
 .essman-root del.essman-del{text-decoration:line-through;color:#c62828}
 .essman-root .essman-num{display:inline-block;text-indent:0;white-space:pre;user-select:none}
@@ -124,6 +138,12 @@ export const BASE_CSS = `
 .essman-root .essman-opaque[data-kind="sdt"]{background:rgba(66,133,244,.10);border-bottom:1px solid rgba(66,133,244,.5)}
 .essman-root .essman-opaque[data-kind="customXml"],.essman-root .essman-opaque[data-kind="smartTag"]{border-bottom:1px dotted #9aa3ad}
 .essman-root .essman-opaque img{vertical-align:baseline;max-width:100%}
+.essman-page .ProseMirror{isolation:isolate}
+.essman-root .ProseMirror p,.essman-root .essman-hf p{position:relative}
+.essman-root .essman-anchor img{display:block;width:100%;height:100%;max-width:none}
+.essman-root .essman-anchor-float{display:block;text-indent:0}
+.essman-root .essman-anchor-block{display:block;text-indent:0}
+.essman-root .essman-anchor-abs{display:block;position:absolute;text-indent:0}
 .essman-root .ProseMirror-selectednode{outline:2px solid #4c8bf5}
 .essman-root .essman-opaque-block{background:rgba(66,133,244,.06);border-left:2px solid rgba(66,133,244,.5);padding:2pt 4pt;white-space:pre-wrap}
 .essman-root .essman-opaque-block.essman-invisible{height:0;padding:0;border:0;overflow:hidden}

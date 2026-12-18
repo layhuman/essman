@@ -10,7 +10,8 @@ import type { Node as PMNode } from "prosemirror-model";
 import { NumberingTracker, getProp, getPropVal, attr, twipsToPt, elements, type PropList } from "@essman/ooxml";
 import { rPrCss, cssText, indCss } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
-import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr } from "./format.js";
+import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
+import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
 
 export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
 
@@ -32,10 +33,7 @@ export function layoutPlugin(getContext: () => DocumentContext): Plugin<Decorati
         return layoutKey.getState(state);
       },
     },
-    view(view) {
-      fitLabels(view.dom);
-      return { update: (v) => fitLabels(v.dom) };
-    },
+
   });
 }
 
@@ -46,6 +44,7 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
   doc.descendants((node, pos) => {
     if (node.type.name === "paragraph") {
       numberParagraph(node, pos, ctx, tracker, decos);
+      tabParagraph(node, pos, ctx, decos);
       return false;
     }
     if (node.type.name === "table") {
@@ -54,6 +53,29 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
     return true;
   });
   return DecorationSet.create(doc, decos);
+}
+
+/** Wrap each "\t" so fitTabs can size it, and record the paragraph's tab stops. */
+function tabParagraph(p: PMNode, pos: number, ctx: DocumentContext, decos: Decoration[]) {
+  let hasTab = false;
+  p.forEach((child, offset) => {
+    if (!child.isText || !child.text!.includes("\t")) return;
+    const text = child.text!;
+    for (let i = text.indexOf("\t"); i >= 0; i = text.indexOf("\t", i + 1)) {
+      const at = pos + 1 + offset + i;
+      decos.push(Decoration.inline(at, at + 1, { class: "essman-tab", "data-tab": String(at) }));
+      hasTab = true;
+    }
+  });
+  if (!hasTab) return;
+  const ind = getProp(effectivePPr(ctx, p), "w:ind");
+  const hanging = attr(ind, "w:hanging");
+  const data: TabData = {
+    stops: paragraphTabStops(ctx, p),
+    defaultStop: ctx.defaultTabStopPt,
+    hangingStop: hanging && hanging !== "0" ? twipsToPt(attr(ind, "w:left") ?? attr(ind, "w:start") ?? "0") : undefined,
+  };
+  decos.push(Decoration.node(pos, pos + p.nodeSize, { [TAB_DATA_ATTR]: JSON.stringify(data) }));
 }
 
 function numberParagraph(p: PMNode, pos: number, ctx: DocumentContext, tracker: NumberingTracker, decos: Decoration[]) {
@@ -144,7 +166,7 @@ function mergeCells(table: PMNode, tablePos: number, decos: Decoration[]) {
  * Word does: the hanging indent, then custom stops, then default stops.
  * Reads are batched after writes to cause a single reflow.
  */
-function fitLabels(root: HTMLElement) {
+export function fitLabels(root: HTMLElement) {
   const labels = [...root.querySelectorAll<HTMLElement>('.essman-num[data-suff="tab"]')];
   if (!labels.length || typeof root.getBoundingClientRect !== "function") return;
   for (const l of labels) {

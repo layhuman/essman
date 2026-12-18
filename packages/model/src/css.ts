@@ -24,8 +24,33 @@ export const HIGHLIGHT_COLORS: Record<string, string> = {
 
 const hex = (v: string | undefined): string | undefined => (v && v !== "auto" && /^[0-9A-Fa-f]{6}$/.test(v) ? "#" + v : undefined);
 
-function fontStack(name: string): string {
-  return `"${name.replace(/"/g, "")}"`;
+/**
+ * Metric-compatible substitutes for common Office fonts. When the original
+ * font is missing, these keep line breaks (and therefore pagination) close
+ * to Word's.
+ */
+const METRIC_FALLBACKS: Record<string, string[]> = {
+  calibri: ["Carlito"],
+  cambria: ["Caladea"],
+  "times new roman": ["Liberation Serif", "Tinos", "Times"],
+  arial: ["Liberation Sans", "Arimo", "Helvetica"],
+  "courier new": ["Liberation Mono", "Cousine", "Courier"],
+  georgia: ["Gelasio"],
+  "book antiqua": ["Palatino Linotype", "Palatino", "TeX Gyre Pagella"],
+  garamond: ["EB Garamond"],
+  "century schoolbook": ["TeX Gyre Schola"],
+};
+
+const GENERIC: Record<string, string> = {
+  "times new roman": "serif", cambria: "serif", georgia: "serif", garamond: "serif", "book antiqua": "serif",
+  "century schoolbook": "serif", "courier new": "monospace", consolas: "monospace",
+};
+
+export function fontStack(name: string): string {
+  const clean = name.replace(/"/g, "");
+  const key = clean.toLowerCase();
+  const list = [clean, ...(METRIC_FALLBACKS[key] ?? [])].map((f) => `"${f}"`);
+  return [...list, GENERIC[key] ?? (/serif|roman|times|book|garamond|schoolbook/i.test(clean) && !/sans/i.test(clean) ? "serif" : "sans-serif")].join(", ");
 }
 
 /** CSS font-family for a w:rFonts element. */

@@ -7,9 +7,10 @@ to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
 tracked changes, fields, content controls and everything else in the file
 survive editing, and real-time collaboration comes built in.
 
-> Status: **early development (phase 1 of 5)**. The core model, lossless
-> DOCX round-tripping, the editor and collaboration work today. Pagination,
-> PDF export and PDF import are next. See the [roadmap](#roadmap).
+> Status: **early development (phase 2 of 5)**. The core model, lossless
+> DOCX round-tripping, the editor, collaboration, pagination and PDF export
+> work today. Legal drafting tools and PDF import are next. See the
+> [roadmap](#roadmap).
 
 ## Why another editor?
 
@@ -43,7 +44,11 @@ essman takes a different approach:
 | Tables | Grid widths, merged cells (`gridSpan`, `vMerge`), borders, shading, cell margins, nested tables, Tab navigation |
 | Tracked changes | Insertions, deletions and moves are displayed and preserved (recording is phase 3) |
 | Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures |
-| Page | Page size and margins from the document's section properties |
+| Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
+| Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
+| Pages | Live pagination as you type: page size and margins, page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables broken between rows (merged rows kept together) |
+| Headers and footers | Default, first-page and even-page headers/footers with inheritance between sections; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
+| PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
 | Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
 
 ## Packages
@@ -55,14 +60,20 @@ essman takes a different approach:
 | [`@essman/docx`](packages/docx) | DOCX import/export (works in Node and the browser) |
 | [`@essman/editor`](packages/editor) | The framework-agnostic editor |
 | [`@essman/react`](packages/react) | React component and toolbar |
+| [`@essman/pdf`](packages/pdf) | Server-side PDF export in headless Chromium |
 
 ## Quick start
 
 ```bash
 pnpm install
 pnpm dev        # playground at http://localhost:5173
-pnpm test       # round-trip and editor tests
+pnpm test       # round-trip, editor, layout and PDF tests
 ```
+
+Layout and PDF tests run in headless Chromium and are skipped when none is
+found. Install one with `npx playwright-core install chromium-headless-shell`,
+or point `ESSMAN_CHROMIUM` at an existing Chrome/Chromium binary. The PDF
+geometry test also uses `pdftotext` (poppler-utils) when it is available.
 
 ### Use it in a React app
 
@@ -119,6 +130,27 @@ const doc = importDocx(readFileSync("contract.docx"));
 writeFileSync("out.docx", exportDocx(doc));
 ```
 
+### PDF export
+
+In the browser, `editor.print()` opens the print dialog with the document laid
+out exactly as on screen; choose "Save as PDF". On a server, use
+`@essman/pdf`, which renders with the same layout engine in headless Chromium
+([playwright-core](https://playwright.dev)):
+
+```ts
+import { PdfRenderer } from "@essman/pdf";
+
+const renderer = await PdfRenderer.launch(); // or { executablePath: "/usr/bin/chromium" }
+const { pdf, pages } = await renderer.render(readFileSync("contract.docx"));
+writeFileSync("contract.pdf", pdf);
+await renderer.close();
+```
+
+Text is laid out with the fonts installed where it renders. Install the
+document's fonts on the server (or metric-compatible substitutes: Carlito for
+Calibri, Caladea for Cambria, Liberation for Arial/Times New Roman/Courier
+New), or lines will break differently from Word.
+
 ## Testing fidelity with your own documents
 
 Put `.docx` files in [`fixtures/private/`](fixtures/private) (git-ignored)
@@ -131,11 +163,20 @@ reproduction.
 
 ## Roadmap
 
-1. **Foundation** *(current)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
-2. **Pages**: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images) and PDF export.
+1. **Foundation** *(done)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
+2. **Pages** *(current)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images) and PDF export.
 3. **Legal drafting**: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
 4. **PDF import**: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
 5. **Integrations**: collaboration server, conversion service, embedding guides.
+
+Known gaps in the page layout today:
+
+- One page size and margin setting for the whole document (the last section's); sections with different page sizes are laid out with it.
+- Table header rows are not repeated on following pages, and a single row is never split across pages.
+- Footnotes are kept but are not yet laid out at the bottom of their page.
+- Headers and footers are displayed, not yet editable.
+- Multiple text columns are not laid out.
+- Floating pictures positioned relative to the page vertically are placed relative to their paragraph; text wraps around the picture's box rather than its outline.
 
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
 

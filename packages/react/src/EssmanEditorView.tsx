@@ -8,6 +8,10 @@ export interface EssmanEditorViewProps {
   /** Real-time collaboration through a Yjs document. Read once, at mount. */
   collab?: CollabOptions;
   editable?: boolean;
+  /** "print" (paginated, the default) or "web" (one continuous page). Read once, at mount. */
+  layout?: "print" | "web";
+  /** Called after each pagination pass (page count, headers and footers are current). */
+  onLayout?: (editor: EssmanEditor) => void;
   /** Show the built-in toolbar. Default true. */
   toolbar?: boolean;
   onReady?: (editor: EssmanEditor) => void;
@@ -33,6 +37,8 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
       document: props.document,
       collab: props.collab,
       editable: props.editable,
+      layout: props.layout,
+      onLayout: (ed) => callbacks.current.onLayout?.(ed),
       onChange: (ed) => {
         setStyles(ed.paragraphStyles());
         callbacks.current.onChange?.(ed);

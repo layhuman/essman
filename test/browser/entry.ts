@@ -1,0 +1,56 @@
+/** Bundled into the test page: exposes essman to page.evaluate(). */
+import { EssmanEditor, importDocx, createDocument } from "@essman/editor";
+import { buildDocx } from "../build-docx";
+import { legalAgreementDocx } from "../../fixtures/samples";
+
+(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, legalAgreementDocx };
+
+interface Line { top: number; bottom: number; block: number; page: number }
+
+/** Measure laid-out lines (relative to the first page's body top) and check them against page bodies. */
+function inspect(editor: EssmanEditor) {
+  const pm = editor.view.dom as HTMLElement;
+  const pmTop = pm.getBoundingClientRect().top;
+  const g = editor.pageGeometry();
+  const px = 96 / 72;
+  const P = g.heightPt * px + editor.pageGap;
+  const bodyH = (g.heightPt - g.marginTopPt - g.marginBottomPt) * px;
+  const spacerRects = [...pm.querySelectorAll(".essman-spacer")].map((s) => s.getBoundingClientRect());
+  const isSpacer = (r: DOMRect) => spacerRects.some((s) => Math.abs(s.top - r.top) < 0.5 && Math.abs(s.height - r.height) < 0.5);
+  const lines: Line[] = [];
+  const violations: string[] = [];
+  const place = (top: number, bottom: number, block: number, what: string) => {
+    const page = Math.floor((top + 1) / P);
+    const ok = top >= page * P - 1 && bottom <= page * P + bodyH + 1;
+    if (!ok) violations.push(`${what} [${top.toFixed(1)}, ${bottom.toFixed(1)}] page ${page} body [${(page * P).toFixed(1)}, ${(page * P + bodyH).toFixed(1)}]`);
+    lines.push({ top, bottom, block, page });
+  };
+  let block = 0;
+  editor.view.state.doc.forEach((node, offset) => {
+    const dom = editor.view.nodeDOM(offset) as HTMLElement;
+    if (node.type.name === "table") {
+      for (const tr of dom.querySelectorAll(":scope > tbody > tr:not(.essman-spacer)")) {
+        const r = tr.getBoundingClientRect();
+        place(r.top - pmTop, r.bottom - pmTop, block, `row in block ${block}`);
+      }
+    } else if (node.type.name === "paragraph") {
+      const range = document.createRange();
+      range.selectNodeContents(dom);
+      // Floating pictures are not lines; their rects would merge the lines they overlap.
+      const pics = [...dom.querySelectorAll(".essman-anchor")].map((a) => a.getBoundingClientRect());
+      const inPic = (r: DOMRect) => pics.some((a) => r.left >= a.left - 1 && r.right <= a.right + 1 && r.top >= a.top - 1 && r.bottom <= a.bottom + 1);
+      const rects = [...range.getClientRects()].filter((r) => r.height > 0 && !isSpacer(r) && !inPic(r));
+      const grouped: { top: number; bottom: number }[] = [];
+      for (const r of rects.sort((a, b) => a.top - b.top)) {
+        const last = grouped[grouped.length - 1];
+        if (last && r.top < last.bottom - 2) last.bottom = Math.max(last.bottom, r.bottom);
+        else grouped.push({ top: r.top, bottom: r.bottom });
+      }
+      for (const l of grouped) place(l.top - pmTop, l.bottom - pmTop, block, `line of block ${block} "${(node.textContent || "").slice(0, 20)}"`);
+    }
+    block++;
+  });
+  return { pageCount: editor.pageCount, P, bodyH, lines, violations };
+}
+
+(window as unknown as { essman: Record<string, unknown> }).essman.inspect = inspect;

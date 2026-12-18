@@ -1,6 +1,6 @@
 /** Effective (resolved) formatting, the way Word computes it. */
 import type { Node as PMNode, Mark } from "prosemirror-model";
-import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, getPropVal, attr, child } from "@essman/ooxml";
+import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, getPropVal, attr, child, elements, twipsToPt } from "@essman/ooxml";
 import type { DocumentContext } from "@essman/docx";
 
 export function runRPr(marks: readonly Mark[]): PropList {
@@ -52,4 +52,32 @@ export function paragraphNumPr(ctx: DocumentContext, p: PMNode): NumPr | null {
 export function numIdOfStyle(ctx: DocumentContext, styleId: string): string | undefined {
   const numPr = getProp(resolveStyle(ctx.styles, styleId).pPr, "w:numPr");
   return attr(child(numPr, "w:numId"), "w:val");
+}
+
+export interface TabStop {
+  /** Position from the paragraph's margin, in points. */
+  pos: number;
+  /** left | center | right | decimal | bar | num */
+  align: string;
+  /** none | dot | hyphen | underscore | heavy | middleDot */
+  leader: string;
+}
+
+/**
+ * Custom tab stops: the style chain's stops with the paragraph's own stops
+ * applied on top (`w:val="clear"` removes an inherited stop).
+ */
+export function paragraphTabStops(ctx: DocumentContext, p: PMNode): TabStop[] {
+  const styleId = getPropVal(paragraphPPr(p), "w:pStyle") ?? ctx.styles.defaultParagraphStyle;
+  const fromStyle = elements(getProp(resolveStyle(ctx.styles, styleId).pPr, "w:tabs"));
+  const direct = elements(getProp(paragraphPPr(p), "w:tabs"));
+  const stops = new Map<number, TabStop>();
+  for (const t of [...fromStyle, ...direct]) {
+    const pos = parseInt(attr(t, "w:pos") ?? "", 10);
+    if (!Number.isFinite(pos)) continue;
+    const align = attr(t, "w:val") ?? "left";
+    if (align === "clear") stops.delete(pos);
+    else stops.set(pos, { pos: twipsToPt(pos), align: align === "start" ? "left" : align === "end" ? "right" : align, leader: attr(t, "w:leader") ?? "none" });
+  }
+  return [...stops.values()].filter((s) => s.align !== "bar").sort((a, b) => a.pos - b.pos);
 }

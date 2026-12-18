@@ -1,0 +1,531 @@
+/**
+ * Pagination: Word's print layout on top of a single contenteditable.
+ *
+ * After the browser lays out the document, we measure it and insert spacer
+ * widgets where pages break: between blocks, inside paragraphs at the start
+ * of a line, and between table rows. A spacer's height covers the rest of
+ * the page, the bottom margin, the gap between pages, and the next page's top
+ * margin. Page frames, headers and footers are drawn behind the text by the
+ * editor (see `pages.ts`).
+ *
+ * Measurements are converted to "natural" coordinates (as if no spacers
+ * existed) by subtracting the spacers already in the DOM, so one pass
+ * computes the final layout and a second pass confirms it is stable.
+ *
+ * Rules implemented: widow/orphan control (2 lines), keep with next, keep
+ * lines together, page break before, page breaks (w:br type=page), section
+ * breaks (nextPage/oddPage/evenPage), table rows kept whole (vertically
+ * merged rows move together).
+ */
+import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import type { Node as PMNode } from "prosemirror-model";
+import { getProp, getPropVal, attr, onOff, elements, type PropList, type XElement } from "@essman/ooxml";
+import type { DocumentContext } from "@essman/docx";
+import { effectivePPr } from "./format.js";
+import { fitLabels } from "./layout.js";
+import { fitTabs } from "./tabs.js";
+
+export interface PageMetrics {
+  /** All in CSS pixels at zoom 1. */
+  pageHeight: number;
+  marginTop: number;
+  marginBottom: number;
+  gap: number;
+}
+
+export interface Spacer {
+  pos: number;
+  kind: "block" | "inline" | "row";
+  height: number;
+  /**
+   * Inline and row spacers are split in two: `height` ends just before the
+   * physical page edge, `tail` (a block, or a second row) covers the rest.
+   * A line box or table row cannot be split across printed pages, so a single
+   * spacer straddling the edge would be pushed to the next page when printing.
+   */
+  tail?: number;
+  cols?: number;
+}
+
+export interface PageInfo {
+  /** Index of the section (0-based, in document order) the page belongs to. */
+  section: number;
+  /** True if this is the first page of its section. */
+  sectionStart: boolean;
+}
+
+export interface LayoutResult {
+  pages: PageInfo[];
+  /** Section properties in document order (the last is the body's final sectPr). */
+  sections: (XElement | undefined)[];
+  spacers: Spacer[];
+}
+
+export interface PaginationHost {
+  context(): DocumentContext;
+  metrics(): PageMetrics | null;
+  finalSectPr(): XElement | undefined;
+  onLayout(result: LayoutResult): void;
+  /** Stylesheet that receives measured tab widths. */
+  tabSheet(): CSSStyleSheet;
+}
+
+interface PluginState {
+  spacers: Spacer[];
+  deco: DecorationSet;
+}
+
+export const paginationKey = new PluginKey<PluginState>("essman-pagination");
+const SET_SPACERS = "essman-set-spacers";
+
+export function paginationPlugin(host: PaginationHost): Plugin<PluginState> {
+  return new Plugin<PluginState>({
+    key: paginationKey,
+    state: {
+      init: () => ({ spacers: [], deco: DecorationSet.empty }),
+      apply(tr: Transaction, old: PluginState, _o: EditorState, state: EditorState): PluginState {
+        const next = tr.getMeta(SET_SPACERS) as Spacer[] | undefined;
+        if (next) return { spacers: next, deco: spacerDecorations(state.doc, next) };
+        if (!tr.docChanged) return old;
+        // Keep spacers in place until the next layout pass, to avoid flicker.
+        const spacers = old.spacers
+          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, -1) }))
+          .filter((s) => s.pos > 0 && s.pos < state.doc.content.size);
+        return { spacers, deco: spacerDecorations(state.doc, spacers) };
+      },
+    },
+    props: {
+      decorations: (state) => paginationKey.getState(state)?.deco,
+    },
+    view: (view) => new PaginationView(view, host),
+  });
+}
+
+function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
+  const decos: Decoration[] = [];
+  const row = (h: string, cols: number, extra = "") => {
+    const tr = document.createElement("tr");
+    tr.className = `essman-spacer essman-spacer-row${extra}`;
+    tr.setAttribute("contenteditable", "false");
+    const td = document.createElement("td");
+    td.colSpan = cols;
+    td.style.height = `${h}px`;
+    tr.appendChild(td);
+    return tr;
+  };
+  const box = (tag: string, cls: string, h: string) => {
+    const el = document.createElement(tag);
+    el.className = `essman-spacer ${cls}`;
+    el.setAttribute("contenteditable", "false");
+    el.style.height = `${h}px`;
+    return el;
+  };
+  for (const s of spacers) {
+    if (s.pos > doc.content.size) continue;
+    const h = s.height.toFixed(2);
+    const tail = s.tail ? s.tail.toFixed(2) : "";
+    const cols = s.cols ?? 1;
+    const opts = (side: number, part: string) => ({ side, key: `sp:${s.kind}:${part}:${h}:${tail}:${cols}`, ignoreSelection: true, marks: [] });
+    if (s.kind === "block") {
+      decos.push(Decoration.widget(s.pos, () => box("div", "essman-spacer-block", h), opts(-1, "b")));
+      continue;
+    }
+    const head = () => (s.kind === "row" ? row(h, cols) : box("span", "essman-spacer-inline", h));
+    decos.push(Decoration.widget(s.pos, head, opts(-2, "h")));
+    if (tail) {
+      const rest = () => (s.kind === "row" ? row(tail, cols, " essman-spacer-tail") : box("div", "essman-spacer-tail", tail));
+      decos.push(Decoration.widget(s.pos, rest, opts(-1, "t")));
+    }
+  }
+  return DecorationSet.create(doc, decos);
+}
+
+class PaginationView {
+  private frame = 0;
+  private selfRuns = 0;
+  private destroyed = false;
+  private waiters: (() => void)[] = [];
+
+  constructor(private view: EditorView, private host: PaginationHost) {
+    viewsByEditor.set(view, this);
+    this.schedule();
+    const fonts = (view.dom.ownerDocument as Document & { fonts?: FontFaceSet }).fonts;
+    fonts?.ready.then(() => this.schedule());
+    // Images change heights when they load.
+    view.dom.addEventListener("load", () => this.schedule(), true);
+  }
+
+  update(view: EditorView, prev: EditorState) {
+    this.view = view;
+    const own = paginationKey.getState(view.state) !== paginationKey.getState(prev) && view.state.doc === prev.doc;
+    if (own) {
+      // Our own spacer update: verify once more, but never loop.
+      if (++this.selfRuns > 3) return this.settle();
+    } else this.selfRuns = 0;
+    this.schedule();
+  }
+
+  /** Resolves after the next layout pass that changes nothing. */
+  whenSettled(): Promise<void> {
+    return new Promise((resolve) => {
+      this.waiters.push(resolve);
+      this.schedule();
+    });
+  }
+
+  schedule() {
+    if (this.frame || this.destroyed) return;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb: FrameRequestCallback) => setTimeout(() => cb(0), 16) as unknown as number;
+    this.frame = raf(() => {
+      this.frame = 0;
+      if (!this.destroyed) this.run();
+    });
+  }
+
+  private settle() {
+    const w = this.waiters;
+    this.waiters = [];
+    w.forEach((f) => f());
+  }
+
+  private run() {
+    const dom = this.view.dom as HTMLElement;
+    if (!dom.isConnected || typeof dom.getBoundingClientRect !== "function") return this.settle();
+    fitLabels(dom);
+    fitTabs(dom, this.host.tabSheet());
+    const metrics = this.host.metrics();
+    const result = metrics ? paginate(this.view, this.host.context(), metrics, this.host.finalSectPr()) : null;
+    if (!result) return this.settle();
+    this.host.onLayout(result);
+    const current = paginationKey.getState(this.view.state)?.spacers ?? [];
+    if (sameSpacers(current, result.spacers)) return this.settle();
+    this.view.dispatch(this.view.state.tr.setMeta(SET_SPACERS, result.spacers).setMeta("addToHistory", false));
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.settle();
+  }
+}
+
+const viewsByEditor = new WeakMap<EditorView, PaginationView>();
+
+/** Resolves once pagination has run and found nothing to change. */
+export function whenLayoutSettled(view: EditorView): Promise<void> {
+  return viewsByEditor.get(view)?.whenSettled() ?? Promise.resolve();
+}
+
+function sameSpacers(a: Spacer[], b: Spacer[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// The layout pass
+// ---------------------------------------------------------------------------
+
+interface Unit {
+  kind: "p" | "rows" | "block";
+  pos: number;
+  node: PMNode;
+  doms: HTMLElement[];
+  pPr?: PropList;
+  cols?: number;
+  /** Section properties ending after this unit (paragraph-level sectPr). */
+  sectPr?: XElement;
+  // Filled during layout:
+  top?: number;
+  page?: number;
+}
+
+const EPS = 0.5;
+
+export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined): LayoutResult {
+  const pm = view.dom as HTMLElement;
+  const pmRect = pm.getBoundingClientRect();
+  const scale = pm.offsetHeight ? pmRect.height / pm.offsetHeight || 1 : 1;
+  const bodyH = (m.pageHeight - m.marginTop - m.marginBottom) * scale;
+  const P = (m.pageHeight + m.gap) * scale;
+  const pageStart = (k: number) => k * P;
+  const bodyEnd = (k: number) => k * P + bodyH;
+  /** Bottom edge of page k's paper. */
+  const paperEnd = (k: number) => k * P + bodyH + m.marginBottom * scale;
+
+  // Existing spacers, to convert measurements to natural coordinates.
+  const existing = [...pm.querySelectorAll<HTMLElement>(".essman-spacer")]
+    .map((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top - pmRect.top, h: r.height };
+    })
+    .sort((a, b) => a.top - b.top);
+  const natural = (measured: number) => {
+    let y = measured;
+    for (const s of existing) {
+      if (s.top < measured - EPS) y -= s.h;
+      else break;
+    }
+    return y;
+  };
+  const rel = (v: number) => natural(v - pmRect.top);
+
+  const units = collectUnits(view, ctx);
+  const sections: (XElement | undefined)[] = [];
+  for (const u of units) if (u.sectPr) sections.push(u.sectPr);
+  sections.push(finalSectPr);
+
+  const spacers: Spacer[] = [];
+  const pages: PageInfo[] = [{ section: 0, sectionStart: true }];
+  let k = 0;
+  let offset = 0;
+  let section = 0;
+  let forceNext = false;
+  let newSection = false;
+
+  const newPage = () => {
+    k++;
+    pages[k] = { section, sectionStart: newSection };
+    newSection = false;
+  };
+  const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, cols?: number) => {
+    const h = pageStart(k + 1) - actualTop;
+    if (h <= 0) {
+      newPage();
+      return;
+    }
+    if (kind === "block") spacers.push({ pos, kind, height: h / scale });
+    else {
+      // Leave a pixel of slack before the paper edge (see Spacer.tail).
+      const head = Math.min(h, Math.max(0, paperEnd(k) - actualTop - scale));
+      spacers.push({ pos, kind, height: head / scale, tail: (h - head) / scale, cols });
+    }
+    offset += h;
+    newPage();
+  };
+  // A unit that starts in the gap or below the body (after an oversized unit) belongs to a later page.
+  const settle = (actualTop: number) => {
+    while (actualTop >= bodyEnd(k) - EPS && actualTop >= pageStart(k + 1) - EPS) newPage();
+  };
+
+  const measure = (u: Unit) => {
+    const first = u.doms[0].getBoundingClientRect();
+    const last = u.doms[u.doms.length - 1].getBoundingClientRect();
+    return { top: rel(first.top) + offset, bottom: rel(last.bottom) + offset };
+  };
+  const caret = (pos: number, side: number) => {
+    const c = view.coordsAtPos(pos, side);
+    return { top: rel(c.top) + offset, bottom: rel(c.bottom) + offset };
+  };
+
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    let { top, bottom } = measure(u);
+    const pPr = u.pPr ?? [];
+    const forced = forceNext || (u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true);
+    forceNext = false;
+    if (forced && top > pageStart(k) + EPS) {
+      addSpacer(u.pos, "block", top);
+      ({ top, bottom } = measure(u));
+    }
+    settle(top);
+    u.top = top;
+    u.page = k;
+
+    if (u.kind === "p") {
+      const res = layoutParagraph(u, top, bottom);
+      if (res === "move") moveWhole(i, top);
+    } else if (bottom > bodyEnd(k) + EPS && top > pageStart(k) + EPS) {
+      moveWhole(i, top);
+    } else if (bottom > bodyEnd(k) + EPS) {
+      // Taller than a page: let it overflow; following content starts after it.
+    }
+
+    if (u.sectPr) {
+      section++;
+      newSection = true;
+      const type = attr(elements(u.sectPr).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
+      if (type !== "continuous" && type !== "nextColumn") forceNext = true;
+      else newSection = false;
+    }
+  }
+
+  /** Move unit i (and a keep-with-next chain before it) to the next page. */
+  function moveWhole(i: number, top: number) {
+    let j = i;
+    while (j > 0 && units[j - 1].page === k && units[j - 1].kind === "p" && onOff(units[j - 1].pPr, "w:keepNext") === true) j--;
+    if (j < i && (units[j].top ?? 0) > pageStart(k) + EPS) {
+      addSpacer(units[j].pos, "block", units[j].top!);
+      // Re-run the chain on the new page.
+      for (let x = j; x < i; x++) {
+        units[x].top = (units[x].top ?? 0) + (spacers[spacers.length - 1].height * scale);
+        units[x].page = k;
+      }
+      const { top: t2, bottom: b2 } = measure(units[i]);
+      units[i].top = t2;
+      units[i].page = k;
+      if (units[i].kind === "p") layoutParagraph(units[i], t2, b2, true);
+      return;
+    }
+    const u = units[i];
+    addSpacer(u.pos, u.kind === "rows" ? "row" : "block", top, u.cols);
+    u.page = k;
+    u.top = pageStart(k);
+    if (u.kind === "p") {
+      const { top: t2, bottom: b2 } = measure(u);
+      layoutParagraph(u, t2, b2, true);
+    }
+  }
+
+  /**
+   * Lay out a paragraph that starts on page k. Returns "move" when the whole
+   * paragraph should go to the next page instead.
+   */
+  function layoutParagraph(u: Unit, top: number, bottom: number, atPageTop = false): "ok" | "move" {
+    const pPr = u.pPr ?? [];
+    const start = u.pos + 1;
+    const end = u.pos + u.node.nodeSize - 1;
+    const breaks = pageBreakPositions(u.node, start);
+    const widowControl = onOff(pPr, "w:widowControl") !== false;
+    const keepLines = onOff(pPr, "w:keepLines") === true;
+    if (bottom <= bodyEnd(k) + EPS && !breaks.length) return "ok";
+    if (start === end) return bottom > bodyEnd(k) + EPS && !atPageTop && top > pageStart(k) + EPS ? "move" : "ok";
+
+    let from = start;
+    for (let guard = 0; guard < 500; guard++) {
+      const forcedAt = breaks.find((b) => b > from);
+      const segEnd = forcedAt ?? end;
+      const limit = bodyEnd(k);
+      const segBottom = caret(segEnd, -1).bottom;
+      if (segBottom <= limit + EPS) {
+        if (forcedAt === undefined) return "ok";
+        // Forced page break: what follows starts the next page.
+        if (forcedAt >= end) {
+          forceNext = true;
+          return "ok";
+        }
+        addSpacer(forcedAt, "inline", caret(forcedAt, 1).top);
+        from = forcedAt;
+        continue;
+      }
+      if (keepLines && from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
+
+      // First position whose line overflows the page: the start of that line.
+      let lo = from;
+      let hi = segEnd;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (caret(mid, 1).bottom > limit + EPS) hi = mid;
+        else lo = mid + 1;
+      }
+      let split = lo;
+      const firstTop = caret(from, 1).top;
+      const splitTop = caret(split, 1).top;
+      if (split <= from || splitTop <= firstTop + EPS) {
+        // Not even one line fits.
+        if (from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
+        if (from === start) {
+          // A single line taller than the page: let it overflow.
+          return "ok";
+        }
+        split = from;
+      }
+      if (widowControl && from === start) {
+        const linesBefore = countLines(from, split);
+        const linesAfter = countLines(split, segEnd);
+        if (linesBefore < 2 && top > pageStart(k) + EPS && !atPageTop) return "move";
+        if (linesAfter < 2 && linesBefore >= 3) {
+          // Pull one more line to the next page so it is not a widow.
+          const prevTop = caret(split, -1).top;
+          let a = from;
+          let b = split - 1;
+          while (a < b) {
+            const mid = (a + b) >> 1;
+            if (caret(mid, 1).top >= prevTop - EPS) b = mid;
+            else a = mid + 1;
+          }
+          if (a > from) split = a;
+        } else if (linesAfter < 2 && top > pageStart(k) + EPS && !atPageTop) {
+          return "move";
+        }
+      }
+      addSpacer(split, "inline", caret(split, 1).top);
+      from = split;
+    }
+    return "ok";
+  }
+
+  /** Number of lines from the line of `a` to the line ending at `b`. */
+  function countLines(a: number, b: number): number {
+    if (b <= a) return 0;
+    const t1 = caret(a, 1);
+    const t2 = caret(b, -1);
+    const lh = Math.max(1, t1.bottom - t1.top);
+    return Math.round((t2.top - t1.top) / lh) + 1;
+  }
+
+  if (!pages.length) pages.push({ section: 0, sectionStart: true });
+  return { pages, sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
+}
+
+/** Positions just after each page-break atom in a paragraph. */
+function pageBreakPositions(p: PMNode, contentStart: number): number[] {
+  const out: number[] = [];
+  p.forEach((child, offset) => {
+    if (child.type.name === "break" && (child.attrs.a as Record<string, string> | null)?.["w:type"] === "page") {
+      out.push(contentStart + offset + child.nodeSize);
+    }
+  });
+  return out;
+}
+
+function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
+  const units: Unit[] = [];
+  view.state.doc.forEach((node, offset) => {
+    const pos = offset;
+    const dom = view.nodeDOM(pos) as HTMLElement | null;
+    if (!dom || dom.nodeType !== 1) return;
+    if (node.type.name === "paragraph") {
+      const pPr = effectivePPr(ctx, node);
+      units.push({ kind: "p", pos, node, doms: [dom], pPr, sectPr: getProp(node.attrs.pPr as PropList | null, "w:sectPr") });
+    } else if (node.type.name === "table") {
+      const cols = gridCols(node);
+      // Rows joined by vertical merges move together.
+      let group: Unit | null = null;
+      node.forEach((row, rowOffset) => {
+        const rowPos = pos + 1 + rowOffset;
+        const rowDom = view.nodeDOM(rowPos) as HTMLElement | null;
+        if (!rowDom) return;
+        const continues = rowContinuesMerge(row);
+        if (group && continues) {
+          group.doms.push(rowDom);
+        } else {
+          group = { kind: "rows", pos: rowPos, node: row, doms: [rowDom], cols };
+          units.push(group);
+        }
+      });
+    } else {
+      units.push({ kind: "block", pos, node, doms: [dom] });
+    }
+  });
+  return units;
+}
+
+function rowContinuesMerge(row: PMNode): boolean {
+  let cont = false;
+  row.forEach((cell) => {
+    const vm = getProp(cell.attrs.tcPr as PropList | null, "w:vMerge");
+    if (vm && (attr(vm, "w:val") ?? "continue") === "continue") cont = true;
+  });
+  return cont;
+}
+
+function gridCols(table: PMNode): number {
+  const grid = elements(table.attrs.tblGrid as XElement | null).length;
+  if (grid) return grid;
+  let n = 0;
+  table.firstChild?.forEach((cell) => (n += parseInt(getPropVal(cell.attrs.tcPr as PropList | null, "w:gridSpan") ?? "1", 10) || 1));
+  return Math.max(1, n);
+}
