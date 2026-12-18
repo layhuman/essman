@@ -1,0 +1,172 @@
+/**
+ * Layout decorations computed from the whole document:
+ *  - list labels ("1.1", "(a)", "•") from numbering.xml,
+ *  - numbering indentation for list paragraphs without direct indents,
+ *  - row spans for vertically merged table cells.
+ */
+import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
+import { Decoration, DecorationSet } from "prosemirror-view";
+import type { Node as PMNode } from "prosemirror-model";
+import { NumberingTracker, getProp, getPropVal, attr, twipsToPt, elements, type PropList } from "@essman/ooxml";
+import { rPrCss, cssText, indCss } from "@essman/model";
+import type { DocumentContext } from "@essman/docx";
+import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr } from "./format.js";
+
+export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
+
+/** Dispatch a transaction with this meta to recompute after styles/numbering change. */
+export const REFRESH_LAYOUT = "essman-refresh-layout";
+
+export function layoutPlugin(getContext: () => DocumentContext): Plugin<DecorationSet> {
+  return new Plugin<DecorationSet>({
+    key: layoutKey,
+    state: {
+      init: (_, state) => computeDecorations(state.doc, getContext()),
+      apply(tr, old, _oldState, newState) {
+        if (!tr.docChanged && !tr.getMeta(REFRESH_LAYOUT)) return old;
+        return computeDecorations(newState.doc, getContext());
+      },
+    },
+    props: {
+      decorations(state: EditorState) {
+        return layoutKey.getState(state);
+      },
+    },
+    view(view) {
+      fitLabels(view.dom);
+      return { update: (v) => fitLabels(v.dom) };
+    },
+  });
+}
+
+export function computeDecorations(doc: PMNode, ctx: DocumentContext): DecorationSet {
+  const decos: Decoration[] = [];
+  const tracker = new NumberingTracker(ctx.numbering, (styleId) => numIdOfStyle(ctx, styleId));
+
+  doc.descendants((node, pos) => {
+    if (node.type.name === "paragraph") {
+      numberParagraph(node, pos, ctx, tracker, decos);
+      return false;
+    }
+    if (node.type.name === "table") {
+      mergeCells(node, pos, decos);
+    }
+    return true;
+  });
+  return DecorationSet.create(doc, decos);
+}
+
+function numberParagraph(p: PMNode, pos: number, ctx: DocumentContext, tracker: NumberingTracker, decos: Decoration[]) {
+  const numPr = paragraphNumPr(ctx, p);
+  if (!numPr) return;
+  const label = tracker.next(numPr.numId, numPr.ilvl);
+  if (!label) return;
+  const lvl = label.level;
+
+  // Indentation from the numbering level applies unless the paragraph sets its own.
+  const pPr = paragraphPPr(p);
+  const lvlInd = getProp(lvl.pPr, "w:ind");
+  const directInd = getProp(pPr, "w:ind");
+  if (lvlInd && !directInd) {
+    const css = cssText(indCss(lvlInd));
+    if (css) decos.push(Decoration.node(pos, pos + p.nodeSize, { style: css }));
+  }
+  const ind = directInd ?? lvlInd ?? getProp(effectivePPr(ctx, p), "w:ind");
+  const hanging = twipsToPt(attr(ind, "w:hanging") ?? "0");
+  const left = twipsToPt(attr(ind, "w:left") ?? attr(ind, "w:start") ?? "0");
+  const tabStops = elements(getProp(effectivePPr(ctx, p), "w:tabs"))
+    .filter((t) => attr(t, "w:val") !== "clear")
+    .map((t) => twipsToPt(attr(t, "w:pos")));
+
+  const markRPr = (getProp(pPr, "w:rPr")?.c ?? []).filter((c): c is PropList[number] => typeof c !== "string");
+  const labelCss: Record<string, string> = { ...rPrCss(markRPr), ...rPrCss(lvl.rPr) };
+  // Bullets in Symbol/Wingdings are mapped to Unicode; don't use the symbol font.
+  if (lvl.numFmt === "bullet") delete labelCss["font-family"];
+  delete labelCss["text-decoration-line"];
+  if (lvl.suff === "tab") labelCss["min-width"] = `${hanging > 0 ? hanging : ctx.defaultTabStopPt}pt`;
+  if (lvl.lvlJc === "right") labelCss["text-align"] = "right";
+  const text = label.text + (lvl.suff === "space" ? " " : "");
+  const key = `num:${text}:${cssText(labelCss)}:${left}:${hanging}:${tabStops.join(",")}`;
+  decos.push(
+    Decoration.widget(
+      pos + 1,
+      () => {
+        const span = document.createElement("span");
+        span.className = "essman-num";
+        span.setAttribute("contenteditable", "false");
+        span.style.cssText = cssText(labelCss);
+        span.textContent = text;
+        if (lvl.suff === "tab") {
+          span.dataset.suff = "tab";
+          span.dataset.stops = [hanging > 0 ? left : NaN, ...tabStops].filter((v) => !Number.isNaN(v)).join(",");
+          span.dataset.deftab = String(ctx.defaultTabStopPt);
+        }
+        return span;
+      },
+      { side: -1, key, ignoreSelection: true },
+    ),
+  );
+}
+
+/** Translate w:vMerge restart/continue into rowspan + hidden continuation cells. */
+function mergeCells(table: PMNode, tablePos: number, decos: Decoration[]) {
+  // Grid column → { cell position, cell node } for every row.
+  const rows: { col: number; pos: number; node: PMNode; vMerge?: string }[][] = [];
+  table.forEach((row, rowOffset) => {
+    const cells: { col: number; pos: number; node: PMNode; vMerge?: string }[] = [];
+    let col = 0;
+    const rowPos = tablePos + 1 + rowOffset;
+    row.forEach((cell, cellOffset) => {
+      const tcPr = cell.attrs.tcPr as PropList | null;
+      const vm = getProp(tcPr, "w:vMerge");
+      cells.push({ col, pos: rowPos + 1 + cellOffset, node: cell, vMerge: vm ? attr(vm, "w:val") ?? "continue" : undefined });
+      col += parseInt(getPropVal(tcPr, "w:gridSpan") ?? "1", 10) || 1;
+    });
+    rows.push(cells);
+  });
+  for (let r = 0; r < rows.length; r++) {
+    for (const cell of rows[r]) {
+      if (cell.vMerge !== "restart") continue;
+      let span = 1;
+      for (let k = r + 1; k < rows.length; k++) {
+        const below = rows[k].find((c) => c.col === cell.col);
+        if (!below || below.vMerge !== "continue") break;
+        span++;
+        decos.push(Decoration.node(below.pos, below.pos + below.node.nodeSize, { class: "essman-vmerge-cont" }));
+      }
+      if (span > 1) decos.push(Decoration.node(cell.pos, cell.pos + cell.node.nodeSize, { rowspan: String(span) }));
+    }
+  }
+}
+
+/**
+ * Widen each list label so the text after it starts at the next tab stop, as
+ * Word does: the hanging indent, then custom stops, then default stops.
+ * Reads are batched after writes to cause a single reflow.
+ */
+function fitLabels(root: HTMLElement) {
+  const labels = [...root.querySelectorAll<HTMLElement>('.essman-num[data-suff="tab"]')];
+  if (!labels.length || typeof root.getBoundingClientRect !== "function") return;
+  for (const l of labels) {
+    l.style.minWidth = "0";
+    l.style.width = "auto";
+  }
+  const measured = labels.map((l) => {
+    const p = l.parentElement!;
+    const pr = p.getBoundingClientRect();
+    const lr = l.getBoundingClientRect();
+    const scale = p.offsetWidth ? pr.width / p.offsetWidth : 1;
+    const pxPerPt = (96 / 72) * scale;
+    return { start: (lr.left - pr.left) / pxPerPt, width: lr.width / pxPerPt };
+  });
+  labels.forEach((l, i) => {
+    const { start, width } = measured[i];
+    if (!Number.isFinite(start) || (width === 0 && start === 0)) return;
+    const end = start + width;
+    const stops = (l.dataset.stops ?? "").split(",").filter(Boolean).map(Number);
+    const def = Number(l.dataset.deftab) || 36;
+    let next = stops.filter((s) => s > end + 0.5).sort((a, b) => a - b)[0];
+    if (next === undefined) next = (Math.floor(end / def) + 1) * def;
+    l.style.width = `${Math.max(width, next - start)}pt`;
+  });
+}

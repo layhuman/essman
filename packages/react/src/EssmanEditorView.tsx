@@ -1,0 +1,64 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
+import { EssmanEditor, type EssmanDocument, type CollabOptions, type FormatState, type StyleOption } from "@essman/editor";
+import { Toolbar } from "./Toolbar.js";
+
+export interface EssmanEditorViewProps {
+  /** Document to edit. Changing it loads the new document. */
+  document?: EssmanDocument;
+  /** Real-time collaboration through a Yjs document. Read once, at mount. */
+  collab?: CollabOptions;
+  editable?: boolean;
+  /** Show the built-in toolbar. Default true. */
+  toolbar?: boolean;
+  onReady?: (editor: EssmanEditor) => void;
+  onChange?: (editor: EssmanEditor) => void;
+  className?: string;
+  style?: CSSProperties;
+}
+
+/** A complete Word-like editing surface: toolbar + paged document. */
+export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorViewProps>(function EssmanEditorView(props, ref) {
+  const host = useRef<HTMLDivElement>(null);
+  const [editor, setEditor] = useState<EssmanEditor | null>(null);
+  const [format, setFormat] = useState<FormatState | null>(null);
+  const [styles, setStyles] = useState<StyleOption[]>([]);
+  const callbacks = useRef(props);
+  callbacks.current = props;
+  const loadedDoc = useRef<EssmanDocument | undefined>(props.document);
+
+  useImperativeHandle(ref, () => editor!, [editor]);
+
+  useEffect(() => {
+    const e = new EssmanEditor(host.current!, {
+      document: props.document,
+      collab: props.collab,
+      editable: props.editable,
+      onChange: (ed) => {
+        setStyles(ed.paragraphStyles());
+        callbacks.current.onChange?.(ed);
+      },
+      onUpdate: (ed) => setFormat(ed.formatState()),
+    });
+    setEditor(e);
+    setFormat(e.formatState());
+    setStyles(e.paragraphStyles());
+    callbacks.current.onReady?.(e);
+    return () => e.destroy();
+    // The editor is created once; later prop changes are applied below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!editor || !props.document || props.document === loadedDoc.current) return;
+    loadedDoc.current = props.document;
+    editor.load(props.document);
+    setStyles(editor.paragraphStyles());
+  }, [editor, props.document]);
+
+  return (
+    <div className={`essman-react ${props.className ?? ""}`} style={{ display: "flex", flexDirection: "column", minHeight: 0, ...props.style }}>
+      {props.toolbar !== false && editor && format && <Toolbar editor={editor} format={format} styles={styles} />}
+      <div ref={host} style={{ flex: 1, minHeight: 0, overflow: "hidden" }} />
+    </div>
+  );
+});

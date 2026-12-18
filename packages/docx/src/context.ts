@@ -1,0 +1,83 @@
+/**
+ * Everything outside the body that is needed to render a document:
+ * styles, numbering, theme, page setup and media.
+ */
+import {
+  type Numbering, type StyleSheet, type Theme, type XElement,
+  REL_TYPES, parseNumbering, parseStyles, parseTheme, child, elements, attr, twipsToPt,
+  EMPTY_NUMBERING, EMPTY_STYLESHEET, EMPTY_THEME, blankDocx, type BlankOptions,
+} from "@essman/ooxml";
+import { type EssmanDocument, fromPackage } from "./import.js";
+
+export interface DocumentContext {
+  styles: StyleSheet;
+  numbering: Numbering;
+  theme: Theme;
+  /** The body's final section properties (page size, margins, headers). */
+  sectPr?: XElement;
+  defaultTabStopPt: number;
+  stylesPart?: string;
+  numberingPart?: string;
+}
+
+export function loadContext(d: EssmanDocument): DocumentContext {
+  const { pkg, mainPart } = d;
+  const stylesPart = pkg.relatedPart(mainPart, REL_TYPES.styles);
+  const numberingPart = pkg.relatedPart(mainPart, REL_TYPES.numbering);
+  const themePart = pkg.relatedPart(mainPart, REL_TYPES.theme);
+  const settingsPart = pkg.relatedPart(mainPart, REL_TYPES.settings);
+  const settings = settingsPart ? pkg.getXml(settingsPart)?.root : undefined;
+  const tab = attr(child(settings, "w:defaultTabStop"), "w:val");
+  const body = child(pkg.getXml(mainPart)?.root, "w:body");
+  const kids = elements(body);
+  const last = kids[kids.length - 1];
+  return {
+    styles: stylesPart ? parseStyles(pkg.getXml(stylesPart)?.root) : EMPTY_STYLESHEET,
+    numbering: numberingPart ? parseNumbering(pkg.getXml(numberingPart)?.root) : EMPTY_NUMBERING,
+    theme: themePart ? parseTheme(pkg.getXml(themePart)?.root) : EMPTY_THEME,
+    sectPr: last?.n === "w:sectPr" ? last : undefined,
+    defaultTabStopPt: tab ? twipsToPt(tab) : 36,
+    stylesPart,
+    numberingPart,
+  };
+}
+
+export interface MediaFile {
+  part: string;
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+const MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp",
+  svg: "image/svg+xml", webp: "image/webp", tif: "image/tiff", tiff: "image/tiff",
+  emf: "image/emf", wmf: "image/wmf",
+};
+
+/** Resolve an image relationship of the main part to its bytes. */
+export function getMedia(d: EssmanDocument, rId: string): MediaFile | undefined {
+  const rel = d.pkg.getRelationships(d.mainPart).find((r) => r.id === rId);
+  if (!rel || rel.targetMode === "External") return undefined;
+  const part = d.pkg.resolveTarget(d.mainPart, rel.target);
+  const bytes = d.pkg.getBytes(part);
+  if (!bytes) return undefined;
+  const ext = part.slice(part.lastIndexOf(".") + 1).toLowerCase();
+  return { part, bytes, contentType: MIME[ext] ?? "application/octet-stream" };
+}
+
+/** Add an image part to the package and return its relationship id. */
+export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string): string {
+  const e = ext.toLowerCase().replace(/^\./, "");
+  let i = 1;
+  while (d.pkg.has(`word/media/image${i}.${e}`)) i++;
+  const part = `word/media/image${i}.${e}`;
+  d.pkg.setBytes(part, bytes);
+  d.pkg.ensureDefaultContentType(e, MIME[e] ?? "application/octet-stream");
+  const dir = d.mainPart.slice(0, d.mainPart.lastIndexOf("/") + 1);
+  return d.pkg.addRelationship(d.mainPart, REL_TYPES.image, part.startsWith(dir) ? part.slice(dir.length) : "/" + part);
+}
+
+/** A new, empty document backed by a complete blank .docx package. */
+export function createDocument(opts?: BlankOptions): EssmanDocument {
+  return fromPackage(blankDocx(opts));
+}

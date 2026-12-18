@@ -1,0 +1,152 @@
+# essman
+
+**An open-source, Word-compatible document editor for the web.**
+
+essman edits `.docx` files directly, in the browser, without converting them
+to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
+tracked changes, fields, content controls and everything else in the file
+survive editing, and real-time collaboration comes built in.
+
+> Status: **early development (phase 1 of 5)**. The core model, lossless
+> DOCX round-tripping, the editor and collaboration work today. Pagination,
+> PDF export and PDF import are next. See the [roadmap](#roadmap).
+
+## Why another editor?
+
+Most web editors convert `.docx` to HTML and back. That loses things that
+matter in professional documents: style inheritance, multi-level numbering,
+section settings, fields, tracked changes, comments, bookmarks.
+
+essman takes a different approach:
+
+- **The model mirrors OOXML.** Paragraph and run formatting are stored as the
+  original `w:pPr` / `w:rPr` property lists. CSS is derived from them, never
+  the other way round.
+- **Nothing is dropped.** Content essman cannot edit yet is kept verbatim and
+  written back unchanged. Parts it does not edit (headers, footers, footnotes,
+  comments, media, settings, custom XML) are copied through byte for byte.
+- **Fidelity is tested.** Every `.docx` in the test corpus must round-trip
+  (import → export) with no semantic change.
+- **Collaboration-ready.** Every attribute is plain JSON, so documents sync
+  through [Yjs](https://yjs.dev), including package parts such as
+  `numbering.xml` and images.
+
+## What works today
+
+| Area | Supported |
+|---|---|
+| DOCX import/export | Lossless round trip of the whole package; unknown content preserved |
+| Styles | Paragraph, character and table styles with `basedOn` inheritance, doc defaults, theme fonts |
+| Text formatting | Bold, italic, underline styles, strike, caps, super/subscript, fonts, sizes, colours, highlight, shading, character spacing. Word-correct toggling (`w:val="0"` against style formatting) |
+| Paragraphs | Alignment, indents, spacing, line spacing, borders, shading, page-break-before |
+| Lists | Word numbering engine: multi-level, legal (`1.1.1`), letters, roman, bullets, `startOverride`, style-linked numbering, shared counters. Create, continue and indent lists |
+| Tables | Grid widths, merged cells (`gridSpan`, `vMerge`), borders, shading, cell margins, nested tables, Tab navigation |
+| Tracked changes | Insertions, deletions and moves are displayed and preserved (recording is phase 3) |
+| Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures |
+| Page | Page size and margins from the document's section properties |
+| Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
+
+## Packages
+
+| Package | Purpose |
+|---|---|
+| [`@essman/ooxml`](packages/ooxml) | Lossless XML trees, OPC (zip) packages, styles, numbering, themes, units |
+| [`@essman/model`](packages/model) | The ProseMirror schema and OOXML → CSS conversion |
+| [`@essman/docx`](packages/docx) | DOCX import/export (works in Node and the browser) |
+| [`@essman/editor`](packages/editor) | The framework-agnostic editor |
+| [`@essman/react`](packages/react) | React component and toolbar |
+
+## Quick start
+
+```bash
+pnpm install
+pnpm dev        # playground at http://localhost:5173
+pnpm test       # round-trip and editor tests
+```
+
+### Use it in a React app
+
+```tsx
+import { EssmanEditorView, importDocx, type EssmanEditor } from "@essman/react";
+
+function Editor({ bytes }: { bytes: Uint8Array }) {
+  const ref = useRef<EssmanEditor>(null);
+  const doc = useMemo(() => importDocx(bytes), [bytes]);
+  return (
+    <>
+      <button onClick={() => save(ref.current!.exportDocx())}>Save</button>
+      <EssmanEditorView ref={ref} document={doc} style={{ height: "100vh" }} />
+    </>
+  );
+}
+```
+
+### Without a framework
+
+```ts
+import { EssmanEditor, importDocx } from "@essman/editor";
+
+const editor = new EssmanEditor(document.getElementById("editor")!, {
+  document: importDocx(await file.arrayBuffer()),
+});
+editor.commands.bold();
+const docx: Uint8Array = editor.exportDocx();
+```
+
+### Real-time collaboration
+
+```ts
+import * as Y from "yjs";
+import { WebsocketProvider } from "y-websocket";
+
+const ydoc = new Y.Doc();
+const provider = new WebsocketProvider("wss://your-server", "doc-id", ydoc);
+const editor = new EssmanEditor(el, {
+  collab: { ydoc, awareness: provider.awareness },
+  // Seeds the shared document only if it is empty. Have one party (ideally the
+  // server) seed it, to avoid two clients seeding at once.
+  document: importDocx(bytes),
+});
+```
+
+### Server-side conversion (Node)
+
+```ts
+import { importDocx, exportDocx } from "@essman/docx";
+
+const doc = importDocx(readFileSync("contract.docx"));
+// ...inspect or transform doc.doc (a ProseMirror node)...
+writeFileSync("out.docx", exportDocx(doc));
+```
+
+## Testing fidelity with your own documents
+
+Put `.docx` files in [`fixtures/private/`](fixtures/private) (git-ignored)
+and run `pnpm test`. Each file must round-trip with no semantic change: all
+parts other than `document.xml` byte-identical, and `document.xml` equal after
+canonicalisation. Only rendering-irrelevant noise is ignored: revision-save
+ids, spell-check markers, and how text is split across identically formatted
+runs. Please open an issue for any file that fails, ideally with a minimal
+reproduction.
+
+## Roadmap
+
+1. **Foundation** *(current)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
+2. **Pages**: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images) and PDF export.
+3. **Legal drafting**: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
+4. **PDF import**: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
+5. **Integrations**: collaboration server, conversion service, embedding guides.
+
+See [docs/architecture.md](docs/architecture.md) for how it fits together.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in the work by you, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional
+terms or conditions.

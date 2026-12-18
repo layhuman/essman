@@ -1,0 +1,176 @@
+import { useRef, type ReactNode } from "react";
+import type { EssmanEditor, FormatState, StyleOption } from "@essman/editor";
+import { Icon } from "./icons.js";
+
+const FONTS = [
+  "Aptos", "Arial", "Book Antiqua", "Calibri", "Cambria", "Century Schoolbook", "Courier New",
+  "Garamond", "Georgia", "Palatino Linotype", "Tahoma", "Times New Roman", "Verdana",
+];
+const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+const HIGHLIGHTS: [string, string][] = [
+  ["yellow", "#FFFF00"], ["green", "#00FF00"], ["cyan", "#00FFFF"], ["magenta", "#FF00FF"],
+  ["blue", "#0000FF"], ["red", "#FF0000"], ["lightGray", "#C0C0C0"],
+];
+
+const CSS = `
+.essman-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 8px;border-bottom:1px solid #dadce0;background:#f8f9fa;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124}
+.essman-toolbar .grp{display:flex;align-items:center;gap:2px;padding:0 6px;border-right:1px solid #dadce0}
+.essman-toolbar .grp:last-child{border-right:0}
+.essman-toolbar button{min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:4px;background:transparent;cursor:pointer;font:inherit;color:inherit;padding:0 6px}
+.essman-toolbar button:hover{background:#e8eaed}
+.essman-toolbar button[aria-pressed="true"]{background:#d3e3fd;border-color:#a8c7fa}
+.essman-toolbar button:disabled{opacity:.4;cursor:default}
+.essman-toolbar select{height:28px;border:1px solid #dadce0;border-radius:4px;background:#fff;font:inherit;padding:0 4px}
+.essman-toolbar input[type=color]{width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer}
+.essman-toolbar .sw{display:inline-block;width:12px;height:12px;border:1px solid #888;vertical-align:middle}
+`;
+
+let cssInjected = false;
+function useToolbarCss() {
+  if (cssInjected || typeof document === "undefined") return;
+  const s = document.createElement("style");
+  s.textContent = CSS;
+  document.head.appendChild(s);
+  cssInjected = true;
+}
+
+function Btn(p: { title: string; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      title={p.title}
+      aria-label={p.title}
+      aria-pressed={p.pressed === undefined ? undefined : p.pressed}
+      disabled={p.disabled}
+      // Keep the editor's selection when clicking.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={p.onClick}
+    >
+      {p.children}
+    </button>
+  );
+}
+
+export interface ToolbarProps {
+  editor: EssmanEditor;
+  format: FormatState;
+  styles: StyleOption[];
+}
+
+export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
+  useToolbarCss();
+  const c = editor.commands;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const fonts = f.fontFamily && !FONTS.includes(f.fontFamily) ? [f.fontFamily, ...FONTS] : FONTS;
+  const sizes = f.fontSizePt && !SIZES.includes(f.fontSizePt) ? [...SIZES, f.fontSizePt].sort((a, b) => a - b) : SIZES;
+  const styleList = f.styleId && !styles.some((s) => s.id === f.styleId) ? [...styles, { id: f.styleId, name: f.styleId }] : styles;
+
+  const onImage = async (file: File) => {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const ext = (file.name.split(".").pop() ?? "png").toLowerCase();
+      c.image(bytes, ext === "jpg" ? "jpeg" : ext, img.naturalWidth, img.naturalHeight);
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
+
+  return (
+    <div className="essman-toolbar" role="toolbar" aria-label="Formatting">
+      <div className="grp">
+        <Btn title="Undo (Ctrl+Z)" onClick={c.undo} disabled={!f.canUndo}><Icon name="undo" /></Btn>
+        <Btn title="Redo (Ctrl+Y)" onClick={c.redo} disabled={!f.canRedo}><Icon name="redo" /></Btn>
+      </div>
+      <div className="grp">
+        <select title="Paragraph style" value={f.styleId ?? ""} onChange={(e) => c.paragraphStyle(e.target.value)} style={{ width: 130 }}>
+          {styleList.map((s) => (
+            <option key={s.id} value={s.id}>{s.name}</option>
+          ))}
+        </select>
+        <select title="Font" value={f.fontFamily ?? ""} onChange={(e) => c.fontFamily(e.target.value)} style={{ width: 140 }}>
+          {fonts.map((name) => (
+            <option key={name} value={name} style={{ fontFamily: name }}>{name}</option>
+          ))}
+        </select>
+        <select title="Font size" value={f.fontSizePt ?? ""} onChange={(e) => c.fontSize(parseFloat(e.target.value))} style={{ width: 56 }}>
+          {sizes.map((s) => (
+            <option key={s} value={s}>{s}</option>
+          ))}
+        </select>
+      </div>
+      <div className="grp">
+        <Btn title="Bold (Ctrl+B)" onClick={c.bold} pressed={f.bold}><b>B</b></Btn>
+        <Btn title="Italic (Ctrl+I)" onClick={c.italic} pressed={f.italic}><i>I</i></Btn>
+        <Btn title="Underline (Ctrl+U)" onClick={c.underline} pressed={f.underline}><u>U</u></Btn>
+        <Btn title="Strikethrough" onClick={c.strike} pressed={f.strike}><s>S</s></Btn>
+        <Btn title="Superscript" onClick={c.superscript} pressed={f.superscript}>x²</Btn>
+        <Btn title="Subscript" onClick={c.subscript} pressed={f.subscript}>x₂</Btn>
+        <input type="color" title="Font color" value={`#${f.color ?? "000000"}`} onChange={(e) => c.color(e.target.value)} />
+        <select title="Highlight" value={f.highlight ?? ""} onChange={(e) => c.highlight(e.target.value || null)} style={{ width: 92 }}>
+          <option value="">No highlight</option>
+          {HIGHLIGHTS.map(([name]) => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </select>
+        <Btn title="Clear formatting" onClick={c.clearFormatting}><Icon name="clear" /></Btn>
+      </div>
+      <div className="grp">
+        <Btn title="Align left (Ctrl+L)" onClick={() => c.align("left")} pressed={f.align === "left"}><Icon name="alignLeft" /></Btn>
+        <Btn title="Center (Ctrl+E)" onClick={() => c.align("center")} pressed={f.align === "center"}><Icon name="alignCenter" /></Btn>
+        <Btn title="Align right (Ctrl+R)" onClick={() => c.align("right")} pressed={f.align === "right"}><Icon name="alignRight" /></Btn>
+        <Btn title="Justify (Ctrl+J)" onClick={() => c.align("both")} pressed={f.align === "both"}><Icon name="justify" /></Btn>
+        <select title="Line spacing" defaultValue="" onChange={(e) => { if (e.target.value) c.lineSpacing(parseFloat(e.target.value)); e.target.value = ""; }} style={{ width: 78 }}>
+          <option value="" disabled>Spacing</option>
+          {[1, 1.15, 1.5, 2, 2.5, 3].map((v) => (
+            <option key={v} value={v}>{v}</option>
+          ))}
+        </select>
+      </div>
+      <div className="grp">
+        <Btn title="Bullets" onClick={c.bulletList} pressed={f.list === "bullet"}><Icon name="bullets" /></Btn>
+        <Btn title="Numbering" onClick={c.numberedList} pressed={f.list === "number"}>1.</Btn>
+        <Btn title="Legal numbering (1., 1.1, 1.1.1)" onClick={c.legalList}>1.1</Btn>
+        <Btn title="Decrease indent (Shift+Tab)" onClick={c.outdent}><Icon name="outdent" /></Btn>
+        <Btn title="Increase indent (Tab)" onClick={c.indent}><Icon name="indent" /></Btn>
+      </div>
+      <div className="grp">
+        <Btn
+          title="Link"
+          pressed={!!f.link}
+          onClick={() => {
+            const href = window.prompt("Link address (empty to remove)", f.link ?? "https://");
+            if (href === null) return;
+            c.link(href.trim() ? href.trim() : null);
+          }}
+        >
+          <Icon name="link" />
+        </Btn>
+        <Btn
+          title="Insert table"
+          onClick={() => {
+            const v = window.prompt("Table size (rows x columns)", "3 x 3");
+            const m = v?.match(/(\d+)\s*[x×*,]\s*(\d+)/i);
+            if (m) c.table(Math.min(100, +m[1]), Math.min(63, +m[2]));
+          }}
+        >
+          <Icon name="table" />
+        </Btn>
+        <Btn title="Insert picture" onClick={() => fileInput.current?.click()}><Icon name="image" /></Btn>
+        <Btn title="Page break (Ctrl+Enter)" onClick={c.pageBreak}><Icon name="pageBreak" /></Btn>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/gif"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void onImage(file);
+            e.target.value = "";
+          }}
+        />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,33 @@
+{
+  "name": "@essman/docx",
+  "version": "0.1.0",
+  "description": "Lossless DOCX import/export for essman documents.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean"
+  },
+  "dependencies": {
+    "@essman/model": "workspace:*",
+    "@essman/ooxml": "workspace:*",
+    "prosemirror-model": "^1.25.13"
+  }
+}

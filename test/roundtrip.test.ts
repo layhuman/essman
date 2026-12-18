@@ -1,0 +1,135 @@
+import { describe, it, expect } from "vitest";
+import { readdirSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import * as Y from "yjs";
+import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
+import { OpcPackage, NumberingTracker, parseNumbering } from "@essman/ooxml";
+import { schema, restoreAtomMarks } from "@essman/model";
+import { importDocx, exportDocx, exportPackage, createDocument } from "@essman/docx";
+import { legalAgreementDocx } from "../fixtures/samples.js";
+import { canonicalize } from "./canonical.js";
+
+/** Assert that exporting an imported file changes nothing that matters. */
+function assertLossless(bytes: Uint8Array) {
+  const original = OpcPackage.fromZip(bytes);
+  const d = importDocx(bytes);
+  const out = OpcPackage.fromZip(exportDocx(d));
+
+  expect([...out.parts.keys()].sort()).toEqual([...original.parts.keys()].sort());
+  for (const [name, data] of original.parts) {
+    if (name === d.mainPart) continue;
+    expect(Buffer.from(out.getBytes(name)!).equals(Buffer.from(data)), `part ${name} unchanged`).toBe(true);
+  }
+  expect(canonicalize(out.getText(d.mainPart)!)).toBe(canonicalize(original.getText(d.mainPart)!));
+
+  // Idempotent: a second round trip yields the same document.
+  const again = importDocx(out.toZip());
+  expect(again.doc.eq(d.doc)).toBe(true);
+}
+
+describe("DOCX round trip", () => {
+  it("is lossless on the legal agreement fixture", () => {
+    assertLossless(legalAgreementDocx());
+  });
+
+  it("is lossless on a blank document", () => {
+    const blank = createDocument();
+    assertLossless(exportDocx(blank));
+  });
+
+  const privateDir = join(__dirname, "../fixtures/private");
+  const corpus = existsSync(privateDir) ? readdirSync(privateDir).filter((f) => f.toLowerCase().endsWith(".docx")) : [];
+  for (const f of corpus) {
+    it(`is lossless on fixtures/private/${f}`, () => {
+      assertLossless(new Uint8Array(readFileSync(join(privateDir, f))));
+    });
+  }
+});
+
+describe("import", () => {
+  const d = importDocx(legalAgreementDocx());
+
+  it("maps paragraphs, tables and opaque blocks", () => {
+    const types: string[] = [];
+    d.doc.forEach((n) => types.push(n.type.name));
+    expect(types).toContain("table");
+    expect(types.filter((t) => t === "opaque_block").length).toBe(3); // block sdt + 2 body-level bookmark tags
+    expect(d.doc.textContent).toContain("MASTER SERVICES AGREEMENT");
+    expect(d.doc.textContent).toContain("தமிழ்");
+  });
+
+  it("represents tracked changes and links as marks", () => {
+    const marks = new Set<string>();
+    d.doc.descendants((n) => {
+      n.marks.forEach((m) => marks.add(m.type.name));
+      return true;
+    });
+    expect(marks).toEqual(new Set(["run", "insertion", "deletion", "link", "field"]));
+    let href: string | null = null;
+    d.doc.descendants((n) => {
+      const l = n.marks.find((m) => m.type.name === "link" && m.attrs.href);
+      if (l) href = l.attrs.href;
+      return true;
+    });
+    expect(href).toBe("https://example.com/terms");
+  });
+
+  it("keeps the final section properties out of the content", () => {
+    let sect = 0;
+    d.doc.descendants((n) => {
+      if (n.type.name === "opaque_block" && (n.attrs.x as { n: string }).n === "w:sectPr") sect++;
+      return true;
+    });
+    expect(sect).toBe(0);
+  });
+});
+
+describe("export after editing", () => {
+  it("adds relationships for new hyperlinks and repairs duplicate ids", () => {
+    const d = importDocx(legalAgreementDocx());
+    const link = schema.marks.link.create({ href: "https://essman.dev" });
+    const first = d.doc.firstChild!;
+    // Duplicate the first paragraph (same w14:paraId) and add a new link.
+    const dup = schema.nodes.paragraph.create(first.attrs, schema.text("new link", [link]));
+    const doc = d.doc.copy(d.doc.content.addToStart(dup));
+    const pkg = exportPackage({ ...d, doc });
+    const rels = pkg.getText("word/_rels/document.xml.rels")!;
+    expect(rels).toContain('Target="https://essman.dev" TargetMode="External"');
+    const xml = pkg.getText("word/document.xml")!;
+    expect(xml.match(/w14:paraId="00000001"/g)?.length).toBe(1);
+  });
+
+  it("writes text tabs and newlines as w:tab and w:br", () => {
+    const d = createDocument();
+    const doc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, schema.text("a\tb\nc "))]);
+    const xml = exportPackage({ ...d, doc }).getText("word/document.xml")!;
+    expect(xml).toContain('<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t xml:space="preserve">c </w:t></w:r>');
+  });
+});
+
+describe("collaboration model", () => {
+  it("survives a Yjs round trip unchanged", () => {
+    const d = importDocx(legalAgreementDocx());
+    const ydoc = new Y.Doc();
+    const frag = ydoc.getXmlFragment("body");
+    prosemirrorToYXmlFragment(d.doc, frag);
+    // Sync to a second replica through the update protocol.
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(ydoc));
+    const back = restoreAtomMarks(yXmlFragmentToProsemirror(schema, replica.getXmlFragment("body")));
+    expect(back.eq(d.doc)).toBe(true);
+  });
+});
+
+describe("numbering", () => {
+  it("produces Word-style labels", () => {
+    const pkg = OpcPackage.fromZip(legalAgreementDocx());
+    const t = new NumberingTracker(parseNumbering(pkg.getXml("word/numbering.xml")!.root));
+    const seq = [
+      t.next("1", 0), t.next("1", 1), t.next("1", 1), t.next("1", 2), t.next("1", 2), t.next("1", 3),
+      t.next("1", 2), t.next("1", 0), t.next("1", 1), t.next("3", 0), t.next("3", 0),
+    ].map((l) => l?.text);
+    expect(seq).toEqual(["1.", "1.1", "1.2", "(a)", "(b)", "(i)", "(c)", "2.", "2.1", "Schedule I", "Schedule II"]);
+    expect(t.next("2", 0)?.text).toBe("\u2022");
+  });
+});
