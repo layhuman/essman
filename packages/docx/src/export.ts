@@ -166,7 +166,7 @@ function writeLevel(items: Item[], level: number, ctx: ExportContext, deleted: b
     while (j < items.length && sameMark(markOf(items[j], type), m)) j++;
     const seg = items.slice(i, j);
     if (!m) out.push(...writeLevel(seg, level + 1, ctx, deleted));
-    else out.push(el(containerName(m), containerAttrs(m, ctx), writeLevel(seg, level + 1, ctx, deleted || type === "deletion")));
+    else out.push(el(containerName(m), containerAttrs(m, ctx), writeLevel(seg, level + 1, ctx, deleted || (type === "deletion" && m.attrs.n !== "w:moveFrom"))));
     i = j;
   }
   return out;
@@ -264,8 +264,9 @@ function writeTable(node: PMNode, ctx: ExportContext): XElement {
     row.forEach((cell) => {
       const tcPr = cell.attrs.tcPr as XElement[] | null;
       const blocks = writeBlocks(cell, ctx);
-      // A cell must end with a paragraph.
-      if (blocks.length === 0 || blocks[blocks.length - 1].n !== "w:p") blocks.push(el("w:p"));
+      // A cell must end with a paragraph (or a content control holding one); Word rejects a cell ending in a table.
+      const last = blocks[blocks.length - 1];
+      if (!last || last.n === "w:tbl") blocks.push(el("w:p"));
       kids.push(el("w:tc", cell.attrs.xa as Record<string, string> | null, [...(tcPr ? [el("w:tcPr", null, tcPr)] : []), ...blocks]));
     });
     rows.push(el("w:tr", row.attrs.xa as Record<string, string> | null, kids));

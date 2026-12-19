@@ -119,6 +119,27 @@ keep-with-next chains, keep-lines-together and widow/orphan control (with
 binary search over `coordsAtPos` to find line boundaries). Vertically merged
 rows are moved as a group.
 
+Each page's body starts below its header when the header reaches past the
+top margin (`PageFrames.extents`: header distance + measured header height,
+floating pictures excluded), and likewise above a tall footer; pagination asks
+for these offsets as it creates each page.
+
+Footnotes are numbered in reference order (`noteLabels`, from `footnotePr`:
+format, start, restart per section) and the label is shown with a node
+decoration, so references and notes always agree. While paginating, every
+reference a line carries reserves room at the bottom of its page: the
+separator plus the height of each note, measured by rendering it from
+`footnotes.xml` (`PageFrames.noteHeight`). A line is moved to the next page
+when it and its notes no longer fit, so a reference and its note always share
+a page; a line whose notes cannot fit even on an empty page is placed anyway.
+`PageFrames` then draws each page's notes above the bottom margin.
+
+Paragraph spacing follows Word where CSS margins would not: a line is as tall
+as the fonts on it, not the paragraph mark's font (when every run has a direct
+size, the paragraph font size is the smallest of them), and
+`w:contextualSpacing` drops the space between neighbouring paragraphs of the
+same style.
+
 Headers and footers are separate read-only renders of their parts
 (`header1.xml`, ...), chosen per page with Word's rules (first page,
 even/odd, inheritance from earlier sections), with `PAGE`, `NUMPAGES` and
@@ -135,7 +156,13 @@ standalone document for the browser's print dialog.
 Chromium cannot split a line box or table row across printed pages; it moves
 it to the next page instead. That is why inline and row spacers are split at
 the paper edge (`Spacer.tail`): every line and row then sits wholly on one
-page, and only plain blocks cross page edges.
+page, and only plain blocks cross page edges. Spacers inside paragraphs are
+`span`s (the tail is `display:block`), never `div`s: the print document is
+serialised and re-parsed, and the HTML parser would close the `<p>` at a
+`<div>`. Pictures are embedded as `data:` URLs so the print document does not
+depend on the editor's object URLs. Chromium's page boundaries drift by a
+fraction of a pixel per page, so print frames are clipped to their paper to
+keep the next page's top edge from leaking onto the previous page.
 
 ## Editing semantics
 

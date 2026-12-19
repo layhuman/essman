@@ -6,13 +6,14 @@
  */
 import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
 import { formatNumber, type XElement, attr, textContent, getProp, twipsToPt } from "@essman/ooxml";
-import { schema, findImageRef } from "@essman/model";
-import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, convertPartBlocks, getMedia } from "@essman/docx";
+import { schema, findImageRef, strutSizePt } from "@essman/model";
+import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, convertPartBlocks, convertNoteBlocks, getMedia } from "@essman/docx";
 import type { LayoutResult } from "./pagination.js";
 import type { PageGeometry } from "./stylesheet.js";
 import { paragraphTabStops, effectivePPr } from "./format.js";
 import { TAB_DATA_ATTR, fitTabs, type TabData } from "./tabs.js";
-import { BROWSER_IMAGE, applyAnchor } from "./nodeviews.js";
+import { BROWSER_IMAGE, applyAnchor, placePageAnchors } from "./nodeviews.js";
+import type { PageInfo } from "./pagination.js";
 
 export interface FramesHost {
   document(): EssmanDocument;
@@ -21,6 +22,8 @@ export interface FramesHost {
   gapPx(): number;
   tabSheet(): CSSStyleSheet;
   tabScope: string;
+  /** The number shown for a footnote (see notes.ts). */
+  footnoteLabel(id: string): string;
 }
 
 const PX = 96 / 72;
@@ -30,6 +33,12 @@ export class PageFrames {
   private frames: HTMLElement[] = [];
   private partCache = new Map<string, PMNode[]>();
   private mediaUrls = new Map<string, string>();
+  /** Measured height (px) of each header/footer part, excluding floating pictures. */
+  private partHeights = new Map<string, number>();
+  /** Measured height (px) of each footnote ("" for the separator). */
+  private noteHeights = new Map<string, number>();
+  private noteCache = new Map<string, PMNode[]>();
+  private infoCache = new WeakMap<object, SectionInfo[]>();
   private lastKey = "";
 
   constructor(private surface: HTMLElement, private host: FramesHost) {
@@ -40,9 +49,19 @@ export class PageFrames {
     surface.prepend(this.el);
   }
 
-  /** Forget cached header/footer content (after the package changes). */
+  /** Redraw on the next render (geometry or gap changed). Keeps image URLs alive. */
+  refresh() {
+    this.lastKey = "";
+    this.partHeights.clear();
+    this.noteHeights.clear();
+  }
+
+  /** Forget cached header/footer content and pictures (after the package changes). */
   invalidate() {
     this.partCache.clear();
+    this.partHeights.clear();
+    this.noteCache.clear();
+    this.noteHeights.clear();
     for (const u of this.mediaUrls.values()) URL.revokeObjectURL(u);
     this.mediaUrls.clear();
     this.lastKey = "";
@@ -60,7 +79,8 @@ export class PageFrames {
     const ctx = this.host.context();
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
-    const key = JSON.stringify([n, gap, g, layout.pages, numbers, layout.sections.length]);
+    const noteLabels = layout.footnotes.map((ids) => ids.map((id) => this.host.footnoteLabel(id)));
+    const key = JSON.stringify([n, gap, g, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels]);
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -90,9 +110,128 @@ export class PageFrames {
         });
         box.appendChild(this.renderPart(part, fields, ctx));
         f.appendChild(box);
+        placePageAnchors(box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => f.getBoundingClientRect().top);
+      }
+      const notes = layout.footnotes[i] ?? [];
+      if (notes.length) {
+        // Footnotes sit at the bottom of the body, above the bottom margin (and a tall footer).
+        const box = this.noteBox();
+        box.style.bottom = `calc(${g.marginBottomPt}pt + ${this.extents(layout.pages, i, layout.sections).bottom}px)`;
+        box.appendChild(this.renderNote({ type: "separator" }, ctx));
+        for (const id of notes) box.appendChild(this.renderNote({ id }, ctx));
+        f.appendChild(box);
       }
     });
     fitTabs(this.el, this.host.tabSheet());
+  }
+
+  /** Height (px) of a footnote's content. */
+  noteHeight(id: string): number {
+    return this.measureNote({ id });
+  }
+
+  /** Height (px) of the separator above a page's footnotes. */
+  separatorHeight(): number {
+    return this.measureNote({ type: "separator" });
+  }
+
+  private noteBox(): HTMLElement {
+    const g = this.host.geometry();
+    const box = this.surface.ownerDocument.createElement("div");
+    box.className = "essman-hf essman-notes";
+    Object.assign(box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt` });
+    return box;
+  }
+
+  private noteBlocks(which: { id: string } | { type: string }): PMNode[] {
+    const key = "id" in which ? which.id : `#${which.type}`;
+    let blocks = this.noteCache.get(key);
+    if (!blocks) {
+      const part = this.host.context().footnotesPart;
+      blocks = (part && convertNoteBlocks(this.host.document().pkg, part, which)) || [];
+      this.noteCache.set(key, blocks);
+    }
+    return blocks;
+  }
+
+  private renderNote(which: { id: string } | { type: string }, ctx: DocumentContext): HTMLElement {
+    const wrap = this.surface.ownerDocument.createElement("div");
+    wrap.className = "id" in which ? "essman-note" : "essman-note-separator";
+    if ("id" in which) wrap.dataset.note = which.id;
+    const part = ctx.footnotesPart ?? "";
+    const label = "id" in which ? this.host.footnoteLabel(which.id) : "";
+    wrap.appendChild(this.renderBlocks(this.noteBlocks(which), part, { page: "", numPages: "" }, ctx, label));
+    return wrap;
+  }
+
+  private measureNote(which: { id: string } | { type: string }): number {
+    const key = "id" in which ? which.id : "";
+    const cached = this.noteHeights.get(key);
+    if (cached !== undefined) return cached;
+    const box = this.noteBox();
+    Object.assign(box.style, { top: "0", visibility: "hidden" });
+    const note = this.renderNote(which, this.host.context());
+    box.appendChild(note);
+    this.el.appendChild(box);
+    fitTabs(box, this.host.tabSheet());
+    const h = note.offsetHeight + lastMarginBottom(note);
+    box.remove();
+    this.noteHeights.set(key, h);
+    return h;
+  }
+
+  /**
+   * How far page k's header and footer push its body beyond the margins, in
+   * px: Word starts the body below the header when the header is taller than
+   * the space above the top margin (and likewise for the footer), unless the
+   * margin is negative ("exactly"). Floating pictures do not count.
+   */
+  extents(pages: PageInfo[], k: number, sections: (XElement | undefined)[]): { top: number; bottom: number } {
+    const d = this.host.document();
+    const ctx = this.host.context();
+    const g = this.host.geometry();
+    let infos = this.infoCache.get(sections);
+    if (!infos) {
+      infos = sections.map((s) => sectionInfo(d, s));
+      this.infoCache.set(sections, infos);
+    }
+    const page = pages[k];
+    const numbers = pageNumbers({ pages: pages.slice(0, k + 1), footnotes: [], sections, spacers: [] }, infos);
+    const pageNumber = parseInt(numbers[k], 10) || k + 1;
+    const sectPr = infos[page.section]?.sectPr;
+    const mar = (sectPr?.c ?? []).find((c): c is XElement => typeof c !== "string" && c.n === "w:pgMar");
+    const out = { top: 0, bottom: 0 };
+    for (const kind of ["header", "footer"] as const) {
+      const exact = (attr(mar, kind === "header" ? "w:top" : "w:bottom") ?? "").startsWith("-");
+      const part = exact ? undefined : pickPart(infos, page.section, kind, page.sectionStart, ctx.evenAndOddHeaders, pageNumber);
+      if (!part) continue;
+      const reach = distance(sectPr, kind) * PX + this.partHeight(part, kind, ctx);
+      const margin = (kind === "header" ? g.marginTopPt : g.marginBottomPt) * PX;
+      out[kind === "header" ? "top" : "bottom"] = Math.max(0, reach - margin);
+    }
+    return out;
+  }
+
+  private partHeight(part: string, kind: "header" | "footer", ctx: DocumentContext): number {
+    const cached = this.partHeights.get(part);
+    if (cached !== undefined) return cached;
+    const g = this.host.geometry();
+    const box = this.surface.ownerDocument.createElement("div");
+    box.className = `essman-hf essman-${kind}`;
+    Object.assign(box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt`, top: "0", visibility: "hidden" });
+    // Field results change little in width; any page number will do.
+    box.appendChild(this.renderPart(part, { page: "1", numPages: "1" }, ctx));
+    this.el.appendChild(box);
+    // The bottom of the last block in flow (floats and absolute pictures excluded).
+    let h = 0;
+    for (const c of box.children) {
+      const el = c as HTMLElement;
+      const mb = parseFloat(getComputedStyle(el).marginBottom) || 0;
+      h = Math.max(h, el.offsetTop + el.offsetHeight + mb);
+    }
+    box.remove();
+    this.partHeights.set(part, h);
+    return h;
   }
 
   private renderPart(part: string, fields: { page: string; numPages: string }, ctx: DocumentContext): Node {
@@ -101,11 +240,16 @@ export class PageFrames {
       blocks = convertPartBlocks(this.host.document().pkg, part);
       this.partCache.set(part, blocks);
     }
+    return this.renderBlocks(blocks, part, fields, ctx);
+  }
+
+  /** Render blocks of a story part (header, footer, note). `noteLabel` fills w:footnoteRef. */
+  private renderBlocks(blocks: PMNode[], part: string, fields: { page: string; numPages: string }, ctx: DocumentContext, noteLabel = ""): Node {
     const filled = blocks.map((b) => fillFields(b, fields));
     const serializer = new DOMSerializer(
       {
         ...DOMSerializer.nodesFromSchema(schema),
-        opaque_inline: (node: PMNode) => this.renderInline(node, part),
+        opaque_inline: (node: PMNode) => this.renderInline(node, part, noteLabel),
       },
       DOMSerializer.marksFromSchema(schema),
     );
@@ -119,7 +263,10 @@ export class PageFrames {
     }
     paras.forEach((p, i) => {
       const node = allParas[i];
-      if (!node || !p.textContent?.includes("\t")) return;
+      if (!node) return;
+      const strut = node.childCount ? strutSizePt(node) : undefined;
+      if (strut !== undefined) p.style.fontSize = `${strut}pt`;
+      if (!p.textContent?.includes("\t")) return;
       wrapTabs(p);
       const ind = getProp(effectivePPr(ctx, node), "w:ind");
       const data: TabData = {
@@ -132,9 +279,20 @@ export class PageFrames {
     return frag;
   }
 
-  private renderInline(node: PMNode, part: string): HTMLElement {
+  private renderInline(node: PMNode, part: string, noteLabel = ""): HTMLElement {
     const x = node.attrs.x as XElement;
     const doc = this.surface.ownerDocument;
+    if (x.n === "w:footnoteRef" || x.n === "w:endnoteRef") {
+      const span = doc.createElement("span");
+      span.className = "essman-opaque essman-note-ref";
+      span.dataset.note = noteLabel;
+      return span;
+    }
+    if (x.n === "w:separator" || x.n === "w:continuationSeparator") {
+      const span = doc.createElement("span");
+      span.className = x.n === "w:separator" ? "essman-note-sep" : "essman-note-sep essman-note-sep-cont";
+      return span;
+    }
     const ref = findImageRef(x);
     if (ref) {
       const key = `${part}#${ref.rId}`;
@@ -195,6 +353,11 @@ function distance(sectPr: XElement | undefined, kind: "header" | "footer"): numb
   const mar = (sectPr?.c ?? []).find((c): c is XElement => typeof c !== "string" && c.n === "w:pgMar");
   const v = attr(mar, kind === "header" ? "w:header" : "w:footer");
   return v ? twipsToPt(v) : 36;
+}
+
+function lastMarginBottom(el: HTMLElement): number {
+  const last = el.lastElementChild as HTMLElement | null;
+  return last ? parseFloat(getComputedStyle(last).marginBottom) || 0 : 0;
 }
 
 /** Choose the header/footer part for a page, with Word's inheritance between sections. */

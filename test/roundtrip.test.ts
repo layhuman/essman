@@ -22,9 +22,10 @@ function assertLossless(bytes: Uint8Array) {
   }
   expect(canonicalize(out.getText(d.mainPart)!)).toBe(canonicalize(original.getText(d.mainPart)!));
 
-  // Idempotent: a second round trip yields the same document.
+  // Idempotent: exporting again changes nothing (repairs happen once).
+  const first = out.getText(d.mainPart)!;
   const again = importDocx(out.toZip());
-  expect(again.doc.eq(d.doc)).toBe(true);
+  expect(OpcPackage.fromZip(exportDocx(again)).getText(d.mainPart)).toBe(first);
 }
 
 describe("DOCX round trip", () => {
@@ -38,7 +39,7 @@ describe("DOCX round trip", () => {
   });
 
   const privateDir = join(__dirname, "../fixtures/private");
-  const corpus = existsSync(privateDir) ? readdirSync(privateDir).filter((f) => f.toLowerCase().endsWith(".docx")) : [];
+  const corpus = existsSync(privateDir) ? (readdirSync(privateDir, { recursive: true }) as string[]).filter((f) => f.toLowerCase().endsWith(".docx")).sort() : [];
   for (const f of corpus) {
     it(`is lossless on fixtures/private/${f}`, () => {
       assertLossless(new Uint8Array(readFileSync(join(privateDir, f))));
@@ -131,5 +132,18 @@ describe("numbering", () => {
     ].map((l) => l?.text);
     expect(seq).toEqual(["1.", "1.1", "1.2", "(a)", "(b)", "(i)", "(c)", "2.", "2.1", "Schedule I", "Schedule II"]);
     expect(t.next("2", 0)?.text).toBe("\u2022");
+  });
+});
+
+describe("number formats", () => {
+  it("formats Word's non-Latin and text number formats", async () => {
+    const { formatNumber } = await import("@essman/ooxml");
+    expect([1, 2, 3].map((n) => formatNumber(n, "arabicAbjad"))).toEqual(["أ", "ب", "ج"]);
+    expect([1, 2, 22, 23].map((n) => formatNumber(n, "hebrew2"))).toEqual(["א", "ב", "ת", "אא"]);
+    expect([1, 15, 16, 21, 115].map((n) => formatNumber(n, "hebrew1"))).toEqual(["א", "טו", "טז", "כא", "קטו"]);
+    expect(formatNumber(3, "decimalEnclosedCircle")).toBe("③");
+    expect(formatNumber(21, "cardinalText")).toBe("Twenty-one");
+    expect([1, 2, 3, 12, 20, 21].map((n) => formatNumber(n, "ordinalText"))).toEqual(["First", "Second", "Third", "Twelfth", "Twentieth", "Twenty-first"]);
+    expect(formatNumber(42, "hindiNumbers")).toBe("٤٢");
   });
 });

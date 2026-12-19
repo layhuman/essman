@@ -65,6 +65,36 @@ export function findImageRef(x: XElement): { rId: string; widthPt?: number; heig
   };
 }
 
+/**
+ * The font size (pt) for a paragraph's own box, when every text run in it
+ * sets its size directly: the smallest of those and the paragraph mark's.
+ *
+ * Word sizes each line by the fonts on it. A CSS line box is at least as tall
+ * as its paragraph's own font ("strut"), so a paragraph left at the style's
+ * 12pt makes every line of 10pt text 12pt tall. When all text sizes itself,
+ * nothing inherits the paragraph's size, so lowering it is safe; otherwise
+ * (some text takes its size from styles) the paragraph is left alone.
+ * Applied by the editor as a decoration, so it follows edits to the text.
+ */
+export function strutSizePt(node: PMNode): number | undefined {
+  const pPr = node.attrs.pPr as PropList | null;
+  let min = Infinity;
+  let sizedText = true;
+  let anyText = false;
+  node.forEach((child) => {
+    if (!child.isText) return;
+    anyText = true;
+    const run = child.marks.find((m) => m.type.name === "run");
+    const sz = parseFloat(getPropVal(run?.attrs.rPr as PropList | undefined, "w:sz") ?? "");
+    if (Number.isFinite(sz) && sz > 0) min = Math.min(min, sz / 2);
+    else sizedText = false;
+  });
+  if (!anyText || !sizedText) return undefined;
+  const mark = parseFloat(getPropVal(elements(getProp(pPr, "w:rPr")), "w:sz") ?? "");
+  if (Number.isFinite(mark) && mark > 0) min = Math.min(min, mark / 2);
+  return Number.isFinite(min) ? min : undefined;
+}
+
 const nodes: Record<string, NodeSpec> = {
   doc: { content: "block+" },
 

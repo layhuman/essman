@@ -45,13 +45,45 @@ export interface ImportContext {
   hyperlinks: Map<string, string>;
 }
 
-/** Convert the block content of any story part (header, footer, footnote...). */
+/**
+ * Convert the block content of any story part (header, footer, footnote...)
+ * for display. Block-level content controls and custom XML wrappers are
+ * unwrapped (Word's "Page X of Y" gallery puts page numbers in nested
+ * content controls), so this is not for round-tripping: the part's own XML
+ * is what gets saved.
+ */
 export function convertPartBlocks(pkg: OpcPackage, part: string): PMNode[] {
   const xml = pkg.getXml(part);
   if (!xml) return [];
   const hyperlinks = new Map<string, string>();
   for (const r of pkg.getRelationships(part)) if (r.type === REL_TYPES.hyperlink) hyperlinks.set(r.id, r.target);
-  return convertBlocks(elements(xml.root), { hyperlinks });
+  return convertBlocks(unwrapBlockContainers(elements(xml.root)), { hyperlinks });
+}
+
+/**
+ * Convert one note of a footnotes/endnotes part for display: the w:footnote
+ * (or w:endnote) with the given id, or with the given w:type ("separator",
+ * "continuationSeparator"). Null when there is no such note.
+ */
+export function convertNoteBlocks(pkg: OpcPackage, part: string, which: { id: string } | { type: string }): PMNode[] | null {
+  const xml = pkg.getXml(part);
+  if (!xml) return null;
+  const note = elements(xml.root).find((n) =>
+    "id" in which ? n.a?.["w:id"] === which.id && !n.a?.["w:type"]?.toLowerCase().includes("separator") : n.a?.["w:type"] === which.type,
+  );
+  if (!note) return null;
+  const hyperlinks = new Map<string, string>();
+  for (const r of pkg.getRelationships(part)) if (r.type === REL_TYPES.hyperlink) hyperlinks.set(r.id, r.target);
+  return convertBlocks(unwrapBlockContainers(elements(note)), { hyperlinks });
+}
+
+/** Replace w:sdt (by its w:sdtContent) and w:customXml block wrappers with their content. */
+function unwrapBlockContainers(els: XElement[]): XElement[] {
+  return els.flatMap((e) => {
+    if (e.n === "w:sdt") return unwrapBlockContainers(elements(child(e, "w:sdtContent")));
+    if (e.n === "w:customXml") return unwrapBlockContainers(elements(e).filter((c) => c.n !== "w:customXmlPr"));
+    return [e];
+  });
 }
 
 function lastElement(el: XElement | undefined): XElement | undefined {

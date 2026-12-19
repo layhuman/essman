@@ -20,6 +20,33 @@ export interface DocumentContext {
   evenAndOddHeaders: boolean;
   stylesPart?: string;
   numberingPart?: string;
+  footnotesPart?: string;
+  endnotesPart?: string;
+  /** Footnote numbering (settings.xml, overridden by the final section's w:footnotePr). */
+  footnotePr: NotePr;
+  endnotePr: NotePr;
+}
+
+export interface NotePr {
+  /** w:numFmt (decimal, lowerRoman, upperLetter, chicago...). */
+  numFmt: string;
+  numStart: number;
+  /** w:numRestart: continuous, eachSect or eachPage. */
+  numRestart: string;
+}
+
+function notePr(defaults: NotePr, ...sources: (XElement | undefined)[]): NotePr {
+  const out = { ...defaults };
+  for (const src of sources) {
+    if (!src) continue;
+    const fmt = attr(child(src, "w:numFmt"), "w:val");
+    const start = attr(child(src, "w:numStart"), "w:val");
+    const restart = attr(child(src, "w:numRestart"), "w:val");
+    if (fmt) out.numFmt = fmt;
+    if (start && Number.isFinite(parseInt(start, 10))) out.numStart = parseInt(start, 10);
+    if (restart) out.numRestart = restart;
+  }
+  return out;
 }
 
 export function loadContext(d: EssmanDocument): DocumentContext {
@@ -42,6 +69,10 @@ export function loadContext(d: EssmanDocument): DocumentContext {
     evenAndOddHeaders: !!child(settings, "w:evenAndOddHeaders") && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "0",
     stylesPart,
     numberingPart,
+    footnotesPart: pkg.relatedPart(mainPart, REL_TYPES.footnotes),
+    endnotesPart: pkg.relatedPart(mainPart, REL_TYPES.endnotes),
+    footnotePr: notePr({ numFmt: "decimal", numStart: 1, numRestart: "continuous" }, child(settings, "w:footnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:footnotePr")),
+    endnotePr: notePr({ numFmt: "lowerRoman", numStart: 1, numRestart: "continuous" }, child(settings, "w:endnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:endnotePr")),
   };
 }
 

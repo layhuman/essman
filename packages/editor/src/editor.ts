@@ -28,7 +28,8 @@ import { BASE_CSS, documentCss, pageGeometry, type PageGeometry } from "./styles
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
 import { PageFrames } from "./pages.js";
-import { printDocumentHtml, printCss } from "./print.js";
+import { printDocumentHtml, printCss, inlineBlobUrls } from "./print.js";
+import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
@@ -137,6 +138,7 @@ export class EssmanEditor implements C.CommandHost {
         context: () => this.ctx,
         geometry: () => this.geometry,
         gapPx: () => this.gap,
+        footnoteLabel: (id) => this.noteLabels().footnotes.get(id) ?? "",
         tabSheet: () => this.tabSheet(),
         tabScope: `${this.scopeClass}-frames`,
       });
@@ -297,6 +299,11 @@ export class EssmanEditor implements C.CommandHost {
         return { pageHeight: g.heightPt * px, marginTop: g.marginTopPt * px, marginBottom: g.marginBottomPt * px, gap: this.gap };
       },
       tabSheet: () => this.tabSheet(),
+      pageExtents: (pages, k, sections) => this.frames?.extents(pages, k, sections) ?? { top: 0, bottom: 0 },
+      notes: {
+        height: (id) => this.frames?.noteHeight(id) ?? 0,
+        separator: () => this.frames?.separatorHeight() ?? 0,
+      },
       onLayout: (result) => {
         this.lastLayout = result;
         this.frames?.render(result);
@@ -338,7 +345,7 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   private relayout() {
-    this.frames?.invalidate();
+    this.frames?.refresh();
     this.view.dispatch(this.view.state.tr.setMeta(REFRESH_LAYOUT, true).setMeta("addToHistory", false));
   }
 
@@ -355,7 +362,7 @@ export class EssmanEditor implements C.CommandHost {
       this.relayout();
       await this.layoutSettled();
       const tabRules = [...this.tabSheet().cssRules].map((r) => r.cssText).join("\n");
-      return printDocumentHtml(this.page.outerHTML, `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, this.geometry, this.pageCount);
+      return printDocumentHtml(await inlineBlobUrls(this.page.outerHTML), `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, this.geometry, this.pageCount);
     } finally {
       this.gap = prevGap;
       this.root.classList.remove("essman-printing");
@@ -401,9 +408,11 @@ export class EssmanEditor implements C.CommandHost {
     w.document.close();
     await new Promise<void>((r) => (w.document.readyState === "complete" ? r() : w.addEventListener("load", () => r(), { once: true })));
     await (w.document as Document & { fonts?: FontFaceSet }).fonts?.ready;
+    // Pictures must be decoded before the print snapshot is taken.
+    await Promise.all([...w.document.images].map((img) => img.decode().catch(() => undefined)));
+    w.addEventListener("afterprint", () => setTimeout(() => iframe.remove(), 0), { once: true });
     w.focus();
     w.print();
-    setTimeout(() => iframe.remove(), 1000);
   }
 
   /** Re-read styles, numbering, theme and page setup (after they change). */
@@ -447,6 +456,14 @@ export class EssmanEditor implements C.CommandHost {
 
   addImage(bytes: Uint8Array, ext: string): string {
     return addMedia(this.documentState, bytes, ext);
+  }
+
+  private labelsFor?: { doc: PMNode; ctx: DocumentContext; labels: NoteLabels };
+  /** Footnote/endnote numbers for the current document. */
+  private noteLabels(): NoteLabels {
+    const doc = this.view.state.doc;
+    if (this.labelsFor?.doc !== doc || this.labelsFor.ctx !== this.ctx) this.labelsFor = { doc, ctx: this.ctx, labels: noteLabels(doc, this.ctx) };
+    return this.labelsFor.labels;
   }
 
   /** @internal Used by the picture node view. */

@@ -128,8 +128,70 @@ export function formatNumber(n: number, fmt: string): string {
     case "ordinal": return n + ORDINAL_SUFFIX(n);
     case "none": return "";
     case "bullet": return "";
+    case "hebrew1": return toHebrewNumeral(n);
+    case "hebrew2": return cycle(HEBREW_LETTERS, n);
+    case "arabicAlpha": return cycle(ARABIC_ALPHA, n);
+    case "arabicAbjad": return cycle(ARABIC_ABJAD, n);
+    case "decimalEnclosedCircle": return n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n);
+    case "decimalEnclosedParen": return `(${n})`;
+    case "decimalEnclosedFullstop": return `${n}.`;
+    case "decimalFullWidth": case "decimalFullWidth2": return mapDigits(n, 0xff10);
+    case "hindiNumbers": case "arabicIndic": return mapDigits(n, 0x0660);
+    case "thaiNumbers": return mapDigits(n, 0x0e50);
+    case "cardinalText": return capitalize(toWords(n));
+    case "ordinalText": return capitalize(toOrdinalWords(n));
     default: return String(n);
   }
+}
+
+const HEBREW_LETTERS = [..."אבגדהוזחטיכלמנסעפצקרשת"];
+const ARABIC_ALPHA = [..."أبتثجحخدذرزسشصضطظعغفقكلمنهوي"];
+const ARABIC_ABJAD = [..."أبجدهوزحطيكلمنسعفصقرشتثخذضظغ"];
+
+/** Letter sequences that double after the alphabet runs out (as Word does for letters). */
+function cycle(alphabet: string[], n: number): string {
+  if (n < 1) return String(n);
+  const letter = alphabet[(n - 1) % alphabet.length];
+  return letter.repeat(Math.floor((n - 1) / alphabet.length) + 1);
+}
+
+function mapDigits(n: number, zero: number): string {
+  return [...String(n)].map((d) => (d >= "0" && d <= "9" ? String.fromCodePoint(zero + Number(d)) : d)).join("");
+}
+
+/** Hebrew numerals (gematria): 15 and 16 are written ט״ו / ט״ז style, without the marks. */
+function toHebrewNumeral(n: number): string {
+  if (n < 1 || n >= 1000) return String(n);
+  const hundreds = ["", "ק", "ר", "ש", "ת", "תק", "תר", "תש", "תת", "תתק"];
+  const tens = ["", "י", "כ", "ל", "מ", "נ", "ס", "ע", "פ", "צ"];
+  const ones = ["", "א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט"];
+  const h = Math.floor(n / 100);
+  const rest = n % 100;
+  if (rest === 15) return hundreds[h] + "טו";
+  if (rest === 16) return hundreds[h] + "טז";
+  return hundreds[h] + tens[Math.floor(rest / 10)] + ones[rest % 10];
+}
+
+const UNITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+function toWords(n: number): string {
+  if (n < 0 || n >= 1_000_000) return String(n);
+  if (n < 20) return UNITS[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? "-" + UNITS[n % 10] : "");
+  if (n < 1000) return UNITS[Math.floor(n / 100)] + " hundred" + (n % 100 ? " " + toWords(n % 100) : "");
+  return toWords(Math.floor(n / 1000)) + " thousand" + (n % 1000 ? " " + toWords(n % 1000) : "");
+}
+
+const ORDINAL_WORDS: Record<string, string> = { one: "first", two: "second", three: "third", five: "fifth", eight: "eighth", nine: "ninth", twelve: "twelfth" };
+
+function toOrdinalWords(n: number): string {
+  const words = toWords(n);
+  return words.replace(/([a-z]+)$/, (w) => ORDINAL_WORDS[w] ?? (w.endsWith("y") ? w.slice(0, -1) + "ieth" : w + "th"));
+}
+
+function capitalize(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 /** Map Symbol/Wingdings private-use bullet glyphs to Unicode. */

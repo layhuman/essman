@@ -1,7 +1,7 @@
 /** Node views for content that needs the package to render (pictures). */
 import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
 import type { NodeView } from "prosemirror-view";
-import { findImageRef, anchorPlacement, anchorCss, type AnchorFrame } from "@essman/model";
+import { findImageRef, anchorPlacement, anchorCss, anchorPageTopPt, type AnchorFrame, type AnchorPage } from "@essman/model";
 import type { XElement } from "@essman/ooxml";
 
 export interface MediaSource {
@@ -18,6 +18,29 @@ export function applyAnchor(box: HTMLElement, x: XElement, frame: AnchorFrame): 
   const { className, css } = anchorCss(placement, frame);
   box.classList.add("essman-anchor", className);
   for (const [k, v] of Object.entries(css)) box.style.setProperty(k, v);
+  if (className === "essman-anchor-abs" && placement.v.relativeFrom !== "paragraph" && placement.v.relativeFrom !== "line") {
+    box.dataset.anchorPage = JSON.stringify(placement);
+  }
+}
+
+/**
+ * Move absolutely positioned pictures whose vertical position is relative to
+ * the page or its margins, now that their paragraphs are laid out.
+ * `paperTop` gives the top of the paper (client px) for an element.
+ */
+export function placePageAnchors(root: ParentNode, page: AnchorPage, paperTop: (el: HTMLElement) => number | undefined): void {
+  for (const el of root.querySelectorAll<HTMLElement>("[data-anchor-page]")) {
+    const placement = JSON.parse(el.dataset.anchorPage!);
+    const want = anchorPageTopPt(placement, page);
+    const paper = paperTop(el);
+    if (want === null || paper === undefined) continue;
+    // The picture's containing block is its paragraph.
+    const para = el.offsetParent as HTMLElement | null;
+    if (!para) continue;
+    const scale = para.offsetHeight ? para.getBoundingClientRect().height / para.offsetHeight || 1 : 1;
+    const paraTopPt = ((para.getBoundingClientRect().top - paper) / scale) * 0.75;
+    el.style.top = `${+(want - paraTopPt).toFixed(2)}pt`;
+  }
 }
 
 const BROWSER_IMAGE = /^image\/(png|jpeg|gif|bmp|svg\+xml|webp)$/;

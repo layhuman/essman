@@ -47,7 +47,7 @@ essman takes a different approach:
 | Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
 | Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
 | Pages | Live pagination as you type: page size and margins, page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables broken between rows (merged rows kept together) |
-| Headers and footers | Default, first-page and even-page headers/footers with inheritance between sections; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
+| Headers and footers | Default, first-page and even-page headers/footers with inheritance between sections; pictures (inline, in front of and behind text); tall headers and footers push the body as in Word; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
 | PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
 | Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
 
@@ -173,10 +173,10 @@ Known gaps in the page layout today:
 
 - One page size and margin setting for the whole document (the last section's); sections with different page sizes are laid out with it.
 - Table header rows are not repeated on following pages, and a single row is never split across pages.
-- Footnotes are kept but are not yet laid out at the bottom of their page.
+- Footnotes are laid out at the bottom of the page that references them, numbered with the document's format and restart setting, but a long note is never continued onto the next page, per-page numbering restart is not applied, and endnotes are numbered but not yet shown at the end of the document. Notes are displayed, not yet editable.
 - Headers and footers are displayed, not yet editable.
 - Multiple text columns are not laid out.
-- Floating pictures positioned relative to the page vertically are placed relative to their paragraph; text wraps around the picture's box rather than its outline.
+- Text-wrapped floating pictures positioned vertically relative to the page are placed relative to their paragraph (pictures in front of or behind text are placed on the page correctly); text wraps around the picture's box rather than its outline.
 
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
 

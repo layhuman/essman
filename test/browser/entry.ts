@@ -1,9 +1,9 @@
 /** Bundled into the test page: exposes essman to page.evaluate(). */
 import { EssmanEditor, importDocx, createDocument } from "@essman/editor";
-import { buildDocx } from "../build-docx";
+import { buildDocx, anchorRun, inlineRun } from "../build-docx";
 import { legalAgreementDocx } from "../../fixtures/samples";
 
-(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, legalAgreementDocx };
+(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, anchorRun, inlineRun, legalAgreementDocx };
 
 interface Line { top: number; bottom: number; block: number; page: number }
 

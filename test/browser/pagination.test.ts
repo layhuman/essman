@@ -1,6 +1,34 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { findChromium, launch, openPage } from "./harness.js";
+import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun } from "../build-docx.js";
+import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt } from "../pdf-words.js";
+
+/** Load .docx bytes into a fresh editor on the test page and return printableHtml(). */
+async function printableHtml(page: Page, docx: Uint8Array): Promise<{ html: string; pages: number }> {
+  return page.evaluate(async (b64) => {
+    const E = (window as any).essman;
+    const m = document.getElementById("m")!;
+    m.replaceChildren();
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const ed = new E.EssmanEditor(m, { document: E.importDocx(bytes) });
+    (window as any).ed = ed;
+    await ed.layoutSettled();
+    await ed.layoutSettled();
+    return { html: await ed.printableHtml(), pages: ed.pageCount };
+  }, Buffer.from(docx).toString("base64"));
+}
+
+/** Print an HTML document with Chromium's print engine, as the browser's "Save as PDF" does. */
+async function printToPdf(browser: Browser, html: string): Promise<Uint8Array> {
+  const p = await browser.newPage();
+  try {
+    await p.setContent(html, { waitUntil: "load" });
+    return new Uint8Array(await p.pdf({ preferCSSPageSize: true, printBackground: true }));
+  } finally {
+    await p.close();
+  }
+}
 
 const WORDS = "the parties agree that the services shall be performed with reasonable skill care and diligence in accordance with good industry practice and all applicable laws regulations and codes of conduct".split(" ");
 function text(seed: number, words: number): string {
@@ -10,19 +38,6 @@ function text(seed: number, words: number): string {
 }
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const p = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${esc(t)}</w:t></w:r></w:p>`;
-
-/** A floating picture run (100pt square by default) referencing the builder's {IMG} PNG. */
-function anchorRun(o: { h?: string; v?: string; wrap?: string; behind?: boolean; sizePt?: number } = {}): string {
-  const emu = (o.sizePt ?? 100) * 12700;
-  return `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="2" behindDoc="${o.behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1">` +
-    `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column">${o.h ?? "<wp:align>right</wp:align>"}</wp:positionH>` +
-    `<wp:positionV relativeFrom="paragraph">${o.v ?? "<wp:posOffset>0</wp:posOffset>"}</wp:positionV>` +
-    `<wp:extent cx="${emu}" cy="${emu}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>${o.wrap ?? '<wp:wrapSquare wrapText="bothSides"/>'}<wp:docPr id="1" name="Picture 1"/>` +
-    `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
-    `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="p.png"/><pic:cNvPicPr/></pic:nvPicPr>` +
-    `<pic:blipFill><a:blip r:embed="{IMG}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu}" cy="${emu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>` +
-    `</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
-}
 
 interface Inspect {
   pageCount: number;
@@ -226,6 +241,169 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(m.z).toBe("-1");
     expect(Math.abs(m.left - 100)).toBeLessThan(1);
     expect(Math.abs(m.top - 20)).toBeLessThan(1);
+  });
+
+  it.skipIf(!hasPdftotext())("prints through printableHtml() with every line inside its page", async () => {
+    // The print document is re-parsed HTML, unlike @essman/pdf's live DOM.
+    const { html, pages } = await printableHtml(page, fidelityDocx());
+    expectCleanPages(await printToPdf(browser, html), pages);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("prints header pictures, including ones behind text", async () => {
+    const t = (s: string) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    // A 40pt inline logo, and a 30pt picture behind text at 20pt from the page's top-left corner.
+    const behind = anchorRun({ hFrom: "page", h: "<wp:posOffset>254000</wp:posOffset>", vFrom: "page", v: "<wp:posOffset>254000</wp:posOffset>", wrap: "<wp:wrapNone/>", behind: true, sizePt: 30 });
+    const header = `<w:p>${behind}${inlineRun(40)}${t("Letterhead")}</w:p>`;
+    const body = Array.from({ length: 70 }, (_, i) => `<w:p>${t(`Body paragraph ${i}`)}</w:p>`).join("");
+    const { html, pages } = await printableHtml(page, buildDocx(body, { header }));
+    expect(pages).toBeGreaterThan(1);
+    expect(html).not.toContain("blob:"); // pictures are embedded
+    const pdf = await printToPdf(browser, html);
+    const red = ([r, g, b]: number[]) => r > 200 && g < 160 && b < 160;
+    for (let k = 0; k < pages; k++) {
+      // Behind-text picture: 20pt..50pt from the corner.
+      expect(red(pixelAt(pdf, k, 35, 35)), `behind-text picture on page ${k + 1}`).toBe(true);
+      // Inline logo: the header starts 0.5in down, 1in in; the logo is 40pt square.
+      expect(red(pixelAt(pdf, k, 72 + 20, 36 + 20)), `inline logo on page ${k + 1}`).toBe(true);
+    }
+    // Nothing from the next page's header leaks onto the bottom edge of this one.
+    const fullBleed = anchorRun({ hFrom: "page", h: "<wp:posOffset>0</wp:posOffset>", vFrom: "page", v: "<wp:posOffset>0</wp:posOffset>", wrap: "<wp:wrapNone/>", behind: true, sizePt: 40 });
+    const bleed = await printableHtml(page, buildDocx(body, { header: `<w:p>${fullBleed}${t("Letterhead")}</w:p>` }));
+    const pdf2 = await printToPdf(browser, bleed.html);
+    for (let k = 0; k < bleed.pages; k++) {
+      expect(red(pixelAt(pdf2, k, 10, 791.6)), `bottom edge of page ${k + 1}`).toBe(false);
+      expect(red(pixelAt(pdf2, k, 10, 10)), `top of page ${k + 1}`).toBe(true);
+    }
+  }, 60_000);
+
+  it("starts the body below a header taller than the top margin", async () => {
+    const t = (s: string) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
+    // Header at 0.5in with a 100pt logo: it reaches well past the 1in top margin.
+    const header = `<w:p>${inlineRun(100)}${t("Letterhead")}</w:p>`;
+    const body = Array.from({ length: 80 }, (_, i) => `<w:p>${t(`Body paragraph ${i}`)}</w:p>`).join("");
+    const r = await render(page, body, { header });
+    expect(r.violations).toEqual([]);
+    const m = await page.evaluate(() => {
+      const frames = [...document.querySelectorAll(".essman-frame")];
+      const paras = [...document.querySelectorAll(".ProseMirror > p")];
+      return frames.map((f) => {
+        const fr = f.getBoundingClientRect();
+        const hb = f.querySelector(".essman-header")!.getBoundingClientRect().bottom;
+        const onPage = paras.map((p) => p.getBoundingClientRect()).filter((b) => b.top >= fr.top && b.bottom <= fr.bottom);
+        return { headerBottom: (hb - fr.top) * 0.75, firstTop: (Math.min(...onPage.map((b) => b.top)) - fr.top) * 0.75, lastBottom: (Math.max(...onPage.map((b) => b.bottom)) - fr.top) * 0.75 };
+      });
+    });
+    expect(m.length).toBeGreaterThan(1);
+    for (const [i, p] of m.entries()) {
+      expect(p.headerBottom, `header on page ${i + 1}`).toBeGreaterThan(72 + 30);
+      expect(p.firstTop, `body top on page ${i + 1}`).toBeGreaterThanOrEqual(p.headerBottom - 1);
+      expect(p.firstTop, `body top on page ${i + 1}`).toBeLessThan(p.headerBottom + 20);
+      expect(p.lastBottom, `body bottom on page ${i + 1}`).toBeLessThanOrEqual(792 - 72 + 1);
+    }
+  });
+
+  it("fills page numbers inside content controls (Word's Page X of Y gallery)", async () => {
+    const run = (x: string, rPr = "") => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}${x}</w:r>`;
+    const field = (name: string, cached: string) =>
+      run('<w:fldChar w:fldCharType="begin"/>', "<w:b/>") + run(`<w:instrText xml:space="preserve"> ${name} </w:instrText>`, "<w:b/>") +
+      run('<w:fldChar w:fldCharType="separate"/>', "<w:b/>") + run(`<w:t>${cached}</w:t>`, "<w:b/>") + run('<w:fldChar w:fldCharType="end"/>', "<w:b/>");
+    const para = `<w:p><w:pPr><w:jc w:val="right"/></w:pPr>${run('<w:t xml:space="preserve">Page </w:t>')}${field("PAGE", "2")}${run('<w:t xml:space="preserve"> of </w:t>')}${field("NUMPAGES", "17")}</w:p>`;
+    const sdt = (inner: string, gallery: string) => `<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="${gallery}"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const footer = sdt(sdt(para, "Page Numbers (Top of Page)"), "Page Numbers (Bottom of Page)");
+    const r = await render(page, Array.from({ length: 60 }, (_, i) => p(text(i, 40))).join(""), { footer });
+    const f = await page.evaluate(() => [...document.querySelectorAll(".essman-footer")].map((x) => ({
+      text: x.textContent,
+      align: getComputedStyle(x.querySelector("p")!).textAlign,
+      bold: getComputedStyle(x.querySelectorAll("p span")[1] as Element).fontWeight,
+    })));
+    expect(f.map((x) => x.text)).toEqual(Array.from({ length: r.pageCount }, (_, i) => `Page ${i + 1} of ${r.pageCount}`));
+    expect(f[0].align).toBe("right");
+  });
+
+  it("sizes lines by their text, not by the paragraph's default font", async () => {
+    // Single spacing; the document default size is 11pt (blankDocx). Every run 10pt: lines are 10pt * 1.15.
+    const single = '<w:spacing w:line="240" w:lineRule="auto"/>';
+    const run = (t: string, sz = "") => `<w:r>${sz ? `<w:rPr><w:sz w:val="${sz}"/></w:rPr>` : ""}<w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
+    const small = `<w:p><w:pPr>${single}<w:rPr><w:sz w:val="20"/></w:rPr></w:pPr>${run(text(1, 80), "20")}</w:p>`;
+    // One word takes its size from styles (11pt), so the paragraph keeps 11pt lines.
+    const mixed = `<w:p><w:pPr>${single}</w:pPr>${run("Styled ")}${run(text(2, 80), "20")}</w:p>`;
+    await render(page, small + mixed);
+    const h = await page.evaluate(() => {
+      const pitches = (el: Element) => {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        const tops: number[] = [];
+        for (const t of [...r.getClientRects()].map((x) => x.top).sort((a, b) => a - b)) if (!tops.length || t - tops[tops.length - 1] > 2) tops.push(t);
+        // Between lines 2..n-1, which hold only 10pt text.
+        return tops.slice(2, -1).map((t, i) => (t - tops[i + 1]) * 0.75);
+      };
+      const ps = document.querySelectorAll(".ProseMirror > p");
+      return { small: pitches(ps[0]), mixed: pitches(ps[1]) };
+    });
+    expect(h.small.length).toBeGreaterThan(1);
+    for (const x of h.small) expect(Math.abs(x - 11.5)).toBeLessThan(0.5);
+    for (const x of h.mixed) expect(Math.abs(x - 12.65)).toBeLessThan(0.5);
+  });
+
+  it("lays out footnotes at the bottom of the page that references them", async () => {
+    // 30 paragraphs; every third references a footnote, some of them long.
+    const footnotes: Record<string, string> = {};
+    const body = Array.from({ length: 30 }, (_, i) => {
+      if (i % 3 !== 1) return p(text(i, 70));
+      const id = String(i);
+      footnotes[id] = footnoteXml(`Note for paragraph ${i}. ${text(i + 50, i % 2 ? 60 : 10)}`);
+      return `<w:p><w:r><w:t xml:space="preserve">${esc(text(i, 70))}</w:t></w:r>${footnoteRefRun(id)}<w:r><w:t xml:space="preserve"> more text after the reference.</w:t></w:r></w:p>`;
+    }).join("");
+    const r = await render(page, body, { footnotes } as Record<string, any>);
+    expect(r.pageCount).toBeGreaterThan(2);
+    const m = await page.evaluate(() => {
+      const frames = [...document.querySelectorAll(".essman-frame")];
+      const refs = [...document.querySelectorAll(".ProseMirror [data-note]")] as HTMLElement[];
+      return frames.map((f) => {
+        const fr = f.getBoundingClientRect();
+        const box = f.querySelector(".essman-notes");
+        const notesTop = box ? box.getBoundingClientRect().top - fr.top : Infinity;
+        const notesBottom = box ? box.getBoundingClientRect().bottom - fr.top : 0;
+        // References whose line is on this page, in order.
+        const here = refs.filter((x) => { const b = x.getBoundingClientRect(); return b.top >= fr.top && b.bottom <= fr.bottom; });
+        const pm = document.querySelector(".ProseMirror")!;
+        const range = document.createRange();
+        range.selectNodeContents(pm);
+        const bodyBottom = Math.max(0, ...[...range.getClientRects()].filter((x) => x.height > 0 && x.height < 40 && x.top >= fr.top && x.bottom <= fr.bottom).map((x) => x.bottom - fr.top));
+        return {
+          refLabels: here.map((x) => x.dataset.note),
+          noteLabels: box ? [...box.querySelectorAll(".essman-note .essman-note-ref")].map((x) => (x as HTMLElement).dataset.note) : [],
+          noteText: box ? [...box.querySelectorAll(".essman-note")].map((x) => (x.textContent ?? "").slice(0, 25)) : [],
+          hasSeparator: !!box?.querySelector(".essman-note-sep"),
+          bodyBottom: bodyBottom * 0.75, notesTop: notesTop * 0.75, notesBottom: notesBottom * 0.75,
+        };
+      });
+    });
+    const all = m.flatMap((x) => x.refLabels);
+    expect(all).toEqual(Array.from({ length: 10 }, (_, i) => String(i + 1))); // numbered in order
+    for (const [i, pg] of m.entries()) {
+      expect(pg.noteLabels, `notes on page ${i + 1}`).toEqual(pg.refLabels);
+      if (!pg.refLabels.length) continue;
+      expect(pg.hasSeparator).toBe(true);
+      expect(pg.noteText[0]).toMatch(/^ Note for paragraph/); // the label itself is ::after content
+      expect(pg.bodyBottom, `body clears the notes on page ${i + 1}`).toBeLessThanOrEqual(pg.notesTop + 0.5);
+      expect(pg.notesBottom, `notes end at the bottom margin on page ${i + 1}`).toBeCloseTo(792 - 72, 0);
+    }
+  });
+
+  it("suppresses spacing between paragraphs of the same style with contextual spacing", async () => {
+    const item = (t: string) => `<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:spacing w:before="240" w:after="240"/><w:contextualSpacing/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    await render(page, p("Intro") + item("one") + item("two") + item("three") + p("After"));
+    const gaps = await page.evaluate(() => {
+      const ps = [...document.querySelectorAll(".ProseMirror > p")].map((x) => x.getBoundingClientRect());
+      return ps.slice(1).map((b, i) => Math.round((b.top - ps[i].bottom) * 0.75));
+    });
+    // Between list items: none of the 12pt before/after; around the list: kept.
+    expect(gaps[1]).toBe(0);
+    expect(gaps[2]).toBe(0);
+    const pads = await page.evaluate(() => [...document.querySelectorAll(".ProseMirror > p")].map((x) => [getComputedStyle(x).paddingTop, getComputedStyle(x).paddingBottom]));
+    expect(pads[1]).toEqual(["16px", "0px"]);
+    expect(pads[3]).toEqual(["0px", "16px"]);
   });
 
   it("re-paginates while typing and stays stable", async () => {

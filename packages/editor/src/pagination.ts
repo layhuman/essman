@@ -22,6 +22,7 @@ import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { getProp, getPropVal, attr, onOff, elements, type PropList, type XElement } from "@essman/ooxml";
 import type { DocumentContext } from "@essman/docx";
+import { noteReference } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
@@ -57,6 +58,8 @@ export interface PageInfo {
 
 export interface LayoutResult {
   pages: PageInfo[];
+  /** Footnote ids shown at the bottom of each page, in reference order. */
+  footnotes: string[][];
   /** Section properties in document order (the last is the body's final sectPr). */
   sections: (XElement | undefined)[];
   spacers: Spacer[];
@@ -69,7 +72,20 @@ export interface PaginationHost {
   onLayout(result: LayoutResult): void;
   /** Stylesheet that receives measured tab widths. */
   tabSheet(): CSSStyleSheet;
+  /** Extra px by which page k's header and footer push its body (see PageFrames.extents). */
+  pageExtents?: PageExtents;
+  /** Heights (px) of footnotes, for reserving room at the bottom of pages. */
+  notes?: NoteMetrics;
 }
+
+export interface NoteMetrics {
+  /** Height of a footnote's content. */
+  height(id: string): number;
+  /** Height of the separator above a page's footnotes. */
+  separator(): number;
+}
+
+export type PageExtents = (pages: PageInfo[], k: number, sections: (XElement | undefined)[]) => { top: number; bottom: number };
 
 interface PluginState {
   spacers: Spacer[];
@@ -134,7 +150,7 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     const head = () => (s.kind === "row" ? row(h, cols) : box("span", "essman-spacer-inline", h));
     decos.push(Decoration.widget(s.pos, head, opts(-2, "h")));
     if (tail) {
-      const rest = () => (s.kind === "row" ? row(tail, cols, " essman-spacer-tail") : box("div", "essman-spacer-tail", tail));
+      const rest = () => (s.kind === "row" ? row(tail, cols, " essman-spacer-tail") : box("span", "essman-spacer-tail", tail));
       decos.push(Decoration.widget(s.pos, rest, opts(-1, "t")));
     }
   }
@@ -195,7 +211,7 @@ class PaginationView {
     fitLabels(dom);
     fitTabs(dom, this.host.tabSheet());
     const metrics = this.host.metrics();
-    const result = metrics ? paginate(this.view, this.host.context(), metrics, this.host.finalSectPr()) : null;
+    const result = metrics ? paginate(this.view, this.host.context(), metrics, this.host.finalSectPr(), this.host.pageExtents, this.host.notes) : null;
     if (!result) return this.settle();
     this.host.onLayout(result);
     const current = paginationKey.getState(this.view.state)?.spacers ?? [];
@@ -231,6 +247,8 @@ function sameSpacers(a: Spacer[], b: Spacer[]): boolean {
 interface Unit {
   kind: "p" | "rows" | "block";
   pos: number;
+  /** Position after the unit (after the last row of a row group). */
+  end: number;
   node: PMNode;
   doms: HTMLElement[];
   pPr?: PropList;
@@ -244,14 +262,14 @@ interface Unit {
 
 const EPS = 0.5;
 
-export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined): LayoutResult {
+export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined, extents?: PageExtents, notes?: NoteMetrics): LayoutResult {
   const pm = view.dom as HTMLElement;
   const pmRect = pm.getBoundingClientRect();
   const scale = pm.offsetHeight ? pmRect.height / pm.offsetHeight || 1 : 1;
   const bodyH = (m.pageHeight - m.marginTop - m.marginBottom) * scale;
   const P = (m.pageHeight + m.gap) * scale;
-  const pageStart = (k: number) => k * P;
-  const bodyEnd = (k: number) => k * P + bodyH;
+  /** Paper edge between page k-1 and page k, minus the top margin (natural coordinates start at page 0's body). */
+  const pageBase = (k: number) => k * P;
   /** Bottom edge of page k's paper. */
   const paperEnd = (k: number) => k * P + bodyH + m.marginBottom * scale;
 
@@ -279,6 +297,43 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   const spacers: Spacer[] = [];
   const pages: PageInfo[] = [{ section: 0, sectionStart: true }];
+  // Header/footer pushes per page, fetched when the page is created.
+  const ext: { top: number; bottom: number }[] = [];
+  const extentOf = (k: number) => (ext[k] ??= extents && pages[k] ? extents(pages, k, sections) : { top: 0, bottom: 0 });
+  /** Top of page k's body. */
+  const pageStart = (k: number) => pageBase(k) + extentOf(k).top * scale;
+  /** Bottom of page k's body, before footnotes. */
+  const bodyEnd = (k: number) => pageBase(k) + bodyH - extentOf(k).bottom * scale;
+
+  // Footnotes: each reference is assigned to the page its line lands on, and
+  // that page's body ends above its notes.
+  const doc = view.state.doc;
+  const refs: { pos: number; id: string; page: number }[] = [];
+  const unitRefs = units.map((u) => {
+    const list: number[] = [];
+    if (notes) {
+      doc.nodesBetween(u.pos, u.end, (n, pos) => {
+        if (n.type.name !== "opaque_inline") return true;
+        const ref = noteReference(n.attrs.x as XElement);
+        if (ref?.kind === "footnote") list.push(refs.push({ pos, id: ref.id, page: -1 }) - 1);
+        return false;
+      });
+    }
+    return list;
+  });
+  const indexOf = new Map(units.map((u, i) => [u, i]));
+  /** Refs of a unit whose position is in [a, b). */
+  const refsIn = (u: Unit, a: number, b: number) => unitRefs[indexOf.get(u)!].filter((r) => refs[r].pos >= a && refs[r].pos < b);
+  const commit = (u: Unit, a: number, b: number, page: number) => {
+    for (const r of refsIn(u, a, b)) refs[r].page = page;
+  };
+  const noteArea = (ids: string[]) => (ids.length ? (notes!.separator() + ids.reduce((h, id) => h + notes!.height(id), 0)) * scale : 0);
+  /** Bottom of page k's body when it also holds the notes of `extra` refs. */
+  const limitWith = (k: number, extra: number[] = []) => {
+    if (!notes) return bodyEnd(k);
+    const ids = [...new Set([...refs.filter((r) => r.page === k).map((r) => r.id), ...extra.map((r) => refs[r].id)])];
+    return bodyEnd(k) - noteArea(ids);
+  };
   let k = 0;
   let offset = 0;
   let section = 0;
@@ -291,23 +346,30 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     newSection = false;
   };
   const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, cols?: number) => {
-    const h = pageStart(k + 1) - actualTop;
-    if (h <= 0) {
-      newPage();
-      return;
-    }
+    const edge = paperEnd(k);
+    newPage(); // first: the new page's header decides where its body starts
+    const h = pageStart(k) - actualTop;
+    if (h <= 0) return;
     if (kind === "block") spacers.push({ pos, kind, height: h / scale });
     else {
       // Leave a pixel of slack before the paper edge (see Spacer.tail).
-      const head = Math.min(h, Math.max(0, paperEnd(k) - actualTop - scale));
+      const head = Math.min(h, Math.max(0, edge - actualTop - scale));
       spacers.push({ pos, kind, height: head / scale, tail: (h - head) / scale, cols });
     }
     offset += h;
-    newPage();
+  };
+  /** Push a unit at the top of a page down below a tall header. */
+  const pushToBody = (u: Unit, actualTop: number) => {
+    const h = pageStart(k) - actualTop;
+    if (h <= EPS) return false;
+    if (u.kind === "rows") spacers.push({ pos: u.pos, kind: "row", height: h / scale, tail: 0, cols: u.cols });
+    else spacers.push({ pos: u.pos, kind: "block", height: h / scale });
+    offset += h;
+    return true;
   };
   // A unit that starts in the gap or below the body (after an oversized unit) belongs to a later page.
   const settle = (actualTop: number) => {
-    while (actualTop >= bodyEnd(k) - EPS && actualTop >= pageStart(k + 1) - EPS) newPage();
+    while (actualTop >= bodyEnd(k) - EPS && actualTop >= pageBase(k + 1) - EPS) newPage();
   };
 
   const measure = (u: Unit) => {
@@ -331,16 +393,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       ({ top, bottom } = measure(u));
     }
     settle(top);
+    if (pushToBody(u, top)) ({ top, bottom } = measure(u));
     u.top = top;
     u.page = k;
 
     if (u.kind === "p") {
       const res = layoutParagraph(u, top, bottom);
       if (res === "move") moveWhole(i, top);
-    } else if (bottom > bodyEnd(k) + EPS && top > pageStart(k) + EPS) {
-      moveWhole(i, top);
-    } else if (bottom > bodyEnd(k) + EPS) {
-      // Taller than a page: let it overflow; following content starts after it.
+    } else {
+      const own = refsIn(u, u.pos, u.end);
+      if (bottom > limitWith(k, own) + EPS && top > pageStart(k) + EPS) moveWhole(i, top);
+      // (Taller than a page: it overflows; following content starts after it.)
+      commit(u, u.pos, u.end, k);
     }
 
     if (u.sectPr) {
@@ -362,6 +426,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       for (let x = j; x < i; x++) {
         units[x].top = (units[x].top ?? 0) + (spacers[spacers.length - 1].height * scale);
         units[x].page = k;
+        commit(units[x], units[x].pos, units[x].end, k);
       }
       const { top: t2, bottom: b2 } = measure(units[i]);
       units[i].top = t2;
@@ -390,16 +455,19 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const breaks = pageBreakPositions(u.node, start);
     const widowControl = onOff(pPr, "w:widowControl") !== false;
     const keepLines = onOff(pPr, "w:keepLines") === true;
-    if (bottom <= bodyEnd(k) + EPS && !breaks.length) return "ok";
+    if (!breaks.length && bottom <= limitWith(k, refsIn(u, start, end)) + EPS) {
+      commit(u, start, end, k);
+      return "ok";
+    }
     if (start === end) return bottom > bodyEnd(k) + EPS && !atPageTop && top > pageStart(k) + EPS ? "move" : "ok";
 
     let from = start;
     for (let guard = 0; guard < 500; guard++) {
       const forcedAt = breaks.find((b) => b > from);
       const segEnd = forcedAt ?? end;
-      const limit = bodyEnd(k);
       const segBottom = caret(segEnd, -1).bottom;
-      if (segBottom <= limit + EPS) {
+      if (segBottom <= limitWith(k, refsIn(u, from, segEnd)) + EPS) {
+        commit(u, from, segEnd, k);
         if (forcedAt === undefined) return "ok";
         // Forced page break: what follows starts the next page.
         if (forcedAt >= end) {
@@ -412,25 +480,33 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       }
       if (keepLines && from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
 
-      // First position whose line overflows the page: the start of that line.
-      let lo = from;
-      let hi = segEnd;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (caret(mid, 1).bottom > limit + EPS) hi = mid;
-        else lo = mid + 1;
-      }
-      let split = lo;
+      // First position whose line overflows the page (with the notes referenced up to it).
+      const overflows = (pos: number, withNotes: boolean) => caret(pos, 1).bottom > (withNotes ? limitWith(k, refsIn(u, from, pos + 1)) : bodyEnd(k)) + EPS;
+      const firstOverflow = (withNotes: boolean) => {
+        let lo = from;
+        let hi = segEnd;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (overflows(mid, withNotes)) hi = mid;
+          else lo = mid + 1;
+        }
+        return lo;
+      };
+      let split = lineStart(firstOverflow(true), from);
+      // A line whose notes cannot fit even on an empty page: place it anyway (its notes overflow).
+      if (split <= from && caret(from, 1).top <= pageStart(k) + EPS) split = lineStart(firstOverflow(false), from);
       const firstTop = caret(from, 1).top;
       const splitTop = caret(split, 1).top;
       if (split <= from || splitTop <= firstTop + EPS) {
         // Not even one line fits.
         if (from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
-        if (from === start) {
-          // A single line taller than the page: let it overflow.
+        // At the top of a page, the line is taller than the page: keep it (it overflows) and go on after it.
+        const next = nextLineStart(from, segEnd);
+        if (next >= segEnd) {
+          commit(u, from, end, k);
           return "ok";
         }
-        split = from;
+        split = next;
       }
       if (widowControl && from === start) {
         const linesBefore = countLines(from, split);
@@ -451,10 +527,37 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
           return "move";
         }
       }
+      commit(u, from, split, k);
       addSpacer(split, "inline", caret(split, 1).top);
       from = split;
     }
     return "ok";
+  }
+
+  /** The first position after `from`'s line (up to `max`). */
+  function nextLineStart(from: number, max: number): number {
+    const top = caret(from, 1).top;
+    let a = from + 1;
+    let b = max;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (caret(mid, 1).top > top + EPS) b = mid;
+      else a = mid + 1;
+    }
+    return a;
+  }
+
+  /** The first position (not before `min`) on the same line as `pos`. */
+  function lineStart(pos: number, min: number): number {
+    const top = caret(pos, 1).top;
+    let a = min;
+    let b = pos;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (caret(mid, 1).top >= top - EPS) b = mid;
+      else a = mid + 1;
+    }
+    return a;
   }
 
   /** Number of lines from the line of `a` to the line ending at `b`. */
@@ -467,7 +570,11 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   }
 
   if (!pages.length) pages.push({ section: 0, sectionStart: true });
-  return { pages, sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
+  const footnotes: string[][] = pages.map(() => []);
+  for (const r of [...refs].sort((a, b) => a.pos - b.pos)) {
+    if (r.page >= 0 && r.page < pages.length && !footnotes[r.page].includes(r.id)) footnotes[r.page].push(r.id);
+  }
+  return { pages, footnotes, sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
 }
 
 /** Positions just after each page-break atom in a paragraph. */
@@ -489,7 +596,7 @@ function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
     if (!dom || dom.nodeType !== 1) return;
     if (node.type.name === "paragraph") {
       const pPr = effectivePPr(ctx, node);
-      units.push({ kind: "p", pos, node, doms: [dom], pPr, sectPr: getProp(node.attrs.pPr as PropList | null, "w:sectPr") });
+      units.push({ kind: "p", pos, end: pos + node.nodeSize, node, doms: [dom], pPr, sectPr: getProp(node.attrs.pPr as PropList | null, "w:sectPr") });
     } else if (node.type.name === "table") {
       const cols = gridCols(node);
       // Rows joined by vertical merges move together.
@@ -501,13 +608,14 @@ function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
         const continues = rowContinuesMerge(row);
         if (group && continues) {
           group.doms.push(rowDom);
+          group.end = rowPos + row.nodeSize;
         } else {
-          group = { kind: "rows", pos: rowPos, node: row, doms: [rowDom], cols };
+          group = { kind: "rows", pos: rowPos, end: rowPos + row.nodeSize, node: row, doms: [rowDom], cols };
           units.push(group);
         }
       });
     } else {
-      units.push({ kind: "block", pos, node, doms: [dom] });
+      units.push({ kind: "block", pos, end: pos + node.nodeSize, node, doms: [dom] });
     }
   });
   return units;

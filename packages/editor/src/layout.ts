@@ -7,8 +7,10 @@
 import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
-import { NumberingTracker, getProp, getPropVal, attr, twipsToPt, elements, type PropList } from "@essman/ooxml";
-import { rPrCss, cssText, indCss } from "@essman/model";
+import { NumberingTracker, getProp, getPropVal, attr, twipsToPt, elements, onOff, type PropList } from "@essman/ooxml";
+import { rPrCss, cssText, indCss, strutSizePt, noteReference } from "@essman/model";
+import type { XElement } from "@essman/ooxml";
+import { noteLabels } from "./notes.js";
 import type { DocumentContext } from "@essman/docx";
 import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
 import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
@@ -40,11 +42,23 @@ export function layoutPlugin(getContext: () => DocumentContext): Plugin<Decorati
 export function computeDecorations(doc: PMNode, ctx: DocumentContext): DecorationSet {
   const decos: Decoration[] = [];
   const tracker = new NumberingTracker(ctx.numbering, (styleId) => numIdOfStyle(ctx, styleId));
+  const notes = noteLabels(doc, ctx);
 
-  doc.descendants((node, pos) => {
+  doc.descendants((node, pos, parent, index) => {
     if (node.type.name === "paragraph") {
       numberParagraph(node, pos, ctx, tracker, decos);
+      contextualSpacing(node, pos, parent, index, ctx, decos);
       tabParagraph(node, pos, ctx, decos);
+      // Note references show their number (computed in document order).
+      node.forEach((child, offset) => {
+        const ref = child.type.name === "opaque_inline" ? noteReference(child.attrs.x as XElement) : null;
+        if (!ref) return;
+        const label = (ref.kind === "footnote" ? notes.footnotes : notes.endnotes).get(ref.id) ?? "";
+        const at = pos + 1 + offset;
+        decos.push(Decoration.node(at, at + child.nodeSize, { "data-note": label }));
+      });
+      const strut = strutSizePt(node);
+      if (strut !== undefined) decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `font-size:${strut}pt` }));
       return false;
     }
     if (node.type.name === "table") {
@@ -53,6 +67,23 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
     return true;
   });
   return DecorationSet.create(doc, decos);
+}
+
+/**
+ * w:contextualSpacing ("don't add space between paragraphs of the same
+ * style"): a paragraph drops its space before when the previous paragraph has
+ * the same style, and its space after when the next one does.
+ */
+function contextualSpacing(p: PMNode, pos: number, parent: PMNode | null, index: number, ctx: DocumentContext, decos: Decoration[]) {
+  if (!parent || onOff(effectivePPr(ctx, p), "w:contextualSpacing") !== true) return;
+  const styleOf = (n: PMNode) => getPropVal(paragraphPPr(n), "w:pStyle") ?? ctx.styles.defaultParagraphStyle;
+  const mine = styleOf(p);
+  const prev = index > 0 ? parent.child(index - 1) : null;
+  const next = index + 1 < parent.childCount ? parent.child(index + 1) : null;
+  const css: string[] = [];
+  if (prev?.type.name === "paragraph" && styleOf(prev) === mine) css.push("padding-top:0");
+  if (next?.type.name === "paragraph" && styleOf(next) === mine) css.push("padding-bottom:0");
+  if (css.length) decos.push(Decoration.node(pos, pos + p.nodeSize, { style: css.join(";") }));
 }
 
 /** Wrap each "\t" so fitTabs can size it, and record the paragraph's tab stops. */

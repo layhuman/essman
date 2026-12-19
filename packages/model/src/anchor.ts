@@ -9,9 +9,9 @@
  * - no wrapping ("in front of text" / "behind text") becomes an absolutely
  *   positioned box relative to the anchoring paragraph.
  *
- * Vertical positions relative to the page or margin cannot be expressed
- * relative to the paragraph without knowing where it lands on the page, so
- * they currently fall back to the top of the anchoring paragraph.
+ * Vertical positions relative to the page or margins need to know where the
+ * paragraph landed on its page: `anchorCss` places them at the paragraph's top,
+ * and the editor moves them once laid out, using `anchorPageTopPt`.
  */
 import { type XElement, attr, child, elements, findDeep, emuToPt, textContent } from "@essman/ooxml";
 import type { CssDecls } from "./css.js";
@@ -152,4 +152,41 @@ export function anchorCss(p: AnchorPlacement, f: AnchorFrame): { className: stri
     css["margin-left"] = pt(p.dist.l);
   }
   return { className: "essman-anchor-float", css };
+}
+
+export interface AnchorPage {
+  heightPt: number;
+  marginTopPt: number;
+  marginBottomPt: number;
+}
+
+/**
+ * For a picture positioned vertically relative to the page or its margins:
+ * the distance from the top of the paper to the picture's top edge, in
+ * points. Null for paragraph- and line-relative positions.
+ */
+export function anchorPageTopPt(p: AnchorPlacement, page: AnchorPage): number | null {
+  const { relativeFrom, align, offsetPt } = p.v;
+  let start: number;
+  let height: number;
+  switch (relativeFrom) {
+    case "page":
+      [start, height] = [0, page.heightPt];
+      break;
+    case "margin":
+      [start, height] = [page.marginTopPt, page.heightPt - page.marginTopPt - page.marginBottomPt];
+      break;
+    case "topMargin":
+      [start, height] = [0, page.marginTopPt];
+      break;
+    case "bottomMargin":
+      [start, height] = [page.heightPt - page.marginBottomPt, page.marginBottomPt];
+      break;
+    default:
+      return null;
+  }
+  if (align === "bottom" || align === "outside") return start + height - p.heightPt;
+  if (align === "center") return start + (height - p.heightPt) / 2;
+  if (align === "top" || align === "inside") return start;
+  return start + (offsetPt ?? 0);
 }

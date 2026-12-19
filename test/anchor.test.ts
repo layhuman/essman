@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { parseXml } from "@essman/ooxml";
-import { anchorPlacement, anchorCss, anchorLeftPt } from "@essman/model";
+import { anchorPlacement, anchorCss, anchorLeftPt, anchorPageTopPt } from "@essman/model";
 
 const WP = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
 const anchor = (inner: string, behind = false) =>
@@ -42,5 +42,16 @@ describe("floating picture placement", () => {
     expect(behind.className).toBe("essman-anchor-abs");
     expect(behind.css["z-index"]).toBe("-1");
     expect(behind.css.top).toBe("20pt");
+  });
+
+  it("resolves vertical positions against the page and margins", () => {
+    const page = { heightPt: 792, marginTopPt: 72, marginBottomPt: 90 };
+    const at = (v: string) => anchorPageTopPt(anchorPlacement(anchor(v))!, page); // the picture is 50pt tall
+    expect(at(`<wp:positionV relativeFrom="page"><wp:posOffset>127000</wp:posOffset></wp:positionV>`)).toBe(10);
+    expect(at(`<wp:positionV relativeFrom="page"><wp:align>bottom</wp:align></wp:positionV>`)).toBe(742);
+    expect(at(`<wp:positionV relativeFrom="margin"><wp:align>top</wp:align></wp:positionV>`)).toBe(72);
+    expect(at(`<wp:positionV relativeFrom="margin"><wp:align>center</wp:align></wp:positionV>`)).toBe(72 + (630 - 50) / 2);
+    expect(at(`<wp:positionV relativeFrom="bottomMargin"><wp:posOffset>0</wp:posOffset></wp:positionV>`)).toBe(702);
+    expect(at(`<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>`)).toBeNull();
   });
 });

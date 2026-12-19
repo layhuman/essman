@@ -112,13 +112,16 @@ export const BASE_CSS = `
 .essman-paged .essman-page{background:transparent;box-shadow:none;position:relative}
 .essman-paged .essman-page>.ProseMirror{position:relative;z-index:1}
 .essman-frames{position:absolute;inset:0;z-index:0;pointer-events:none}
-.essman-frame{position:absolute;left:0;right:0;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 4px 16px rgba(0,0,0,.08)}
+.essman-frame{position:absolute;left:0;right:0;background:#fff;isolation:isolate;box-shadow:0 1px 3px rgba(0,0,0,.12),0 4px 16px rgba(0,0,0,.08)}
 .essman-hf{position:absolute;overflow:visible;white-space:pre-wrap;word-wrap:break-word}
 .essman-hf p{margin:0}
 .essman-root:not(.essman-printing) .essman-hf{opacity:.6}
+.essman-root:not(.essman-printing) .essman-hf.essman-notes{opacity:1}
+.essman-root .essman-note-sep{display:inline-block;width:144pt;max-width:100%;border-top:.5pt solid currentColor;vertical-align:middle}
+.essman-root .essman-note-sep-cont{width:100%}
 .essman-spacer{display:block;pointer-events:none;user-select:none}
 .essman-spacer-inline{display:inline-block;width:100%;vertical-align:top;line-height:0}
-div.essman-spacer-tail{text-indent:0}
+span.essman-spacer-tail{display:block;text-indent:0}
 tr.essman-spacer-row>td{border:none!important;padding:0!important;background:transparent!important}
 .essman-root.essman-paged .essman-page-break{display:inline;border:0;margin:0;height:auto}
 .essman-root.essman-paged .essman-page-break::after{display:none}
@@ -130,10 +133,7 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .essman-page-break::after{content:"Page break";position:absolute;left:50%;transform:translate(-50%,-55%);background:#fff;color:#6b7480;font:9px/1 system-ui,sans-serif;padding:0 6px}
 .essman-root .essman-column-break::after{content:"Column break"}
 .essman-root p.essman-pbb{border-top:1px dashed #9aa3ad}
-.essman-root .essman-opaque[data-kind="footnoteReference"]{vertical-align:super;font-size:.7em}
-.essman-root .essman-opaque[data-kind="footnoteReference"]::after{counter-increment:essman-fn;content:counter(essman-fn)}
-.essman-root .essman-opaque[data-kind="endnoteReference"]{vertical-align:super;font-size:.7em}
-.essman-root .essman-opaque[data-kind="endnoteReference"]::after{counter-increment:essman-en;content:counter(essman-en,lower-roman)}
+.essman-root .essman-opaque[data-kind="footnoteReference"]::after,.essman-root .essman-opaque[data-kind="endnoteReference"]::after,.essman-root .essman-note-ref::after{content:attr(data-note)}
 .essman-root .essman-opaque[data-kind="commentReference"]::after{content:"";display:inline-block;width:.55em;height:.55em;background:#f2b600;border-radius:2px;margin:0 1px;vertical-align:super}
 .essman-root .essman-opaque[data-kind="sdt"]{background:rgba(66,133,244,.10);border-bottom:1px solid rgba(66,133,244,.5)}
 .essman-root .essman-opaque[data-kind="customXml"],.essman-root .essman-opaque[data-kind="smartTag"]{border-bottom:1px dotted #9aa3ad}
@@ -147,7 +147,6 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .ProseMirror-selectednode{outline:2px solid #4c8bf5}
 .essman-root .essman-opaque-block{background:rgba(66,133,244,.06);border-left:2px solid rgba(66,133,244,.5);padding:2pt 4pt;white-space:pre-wrap}
 .essman-root .essman-opaque-block.essman-invisible{height:0;padding:0;border:0;overflow:hidden}
-.essman-page .ProseMirror{counter-reset:essman-fn essman-en}
 table.essman-table{border-collapse:collapse;--tb-top:none;--tb-left:none;--tb-bottom:none;--tb-right:none;--tb-insideH:none;--tb-insideV:none;--tc-pad-top:0pt;--tc-pad-bottom:0pt;--tc-pad-left:5.4pt;--tc-pad-right:5.4pt;text-indent:0}
 table.essman-table>tbody>tr>td{vertical-align:top;padding:var(--tc-pad-top) var(--tc-pad-right) var(--tc-pad-bottom) var(--tc-pad-left);border-top:var(--tb-insideH);border-bottom:var(--tb-insideH);border-left:var(--tb-insideV);border-right:var(--tb-insideV)}
 table.essman-table>tbody>tr:first-child>td{border-top:var(--tb-top)}
