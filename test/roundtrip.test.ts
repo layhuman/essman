@@ -49,7 +49,10 @@ describe("DOCX round trip", () => {
 
   const privateDir = join(__dirname, "../fixtures/private");
   const corpus = existsSync(privateDir) ? (readdirSync(privateDir, { recursive: true }) as string[]).filter((f) => f.toLowerCase().endsWith(".docx")).sort() : [];
-  for (const f of corpus) {
+  // ESSMAN_CORPUS_PART="2/3" runs every third document, so parts can run side by side.
+  const [part, parts] = (process.env.ESSMAN_CORPUS_PART ?? "1/1").split("/").map(Number);
+  if (!(part >= 1 && part <= parts)) throw new Error(`ESSMAN_CORPUS_PART must look like "1/3", got "${process.env.ESSMAN_CORPUS_PART}"`);
+  for (const f of corpus.filter((_, i) => i % parts === part - 1)) {
     it(`is lossless on fixtures/private/${f}`, () => {
       assertLossless(new Uint8Array(readFileSync(join(privateDir, f))));
     });

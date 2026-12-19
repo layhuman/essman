@@ -68,6 +68,7 @@ essman takes a different approach:
 pnpm install
 pnpm dev        # playground at http://localhost:5173
 pnpm test       # round-trip, editor, layout and PDF tests
+pnpm verify     # the checks your change needs
 ```
 
 Layout and PDF tests run in headless Chromium and are skipped when none is
@@ -178,7 +179,16 @@ Known gaps in the page layout today:
 - Multiple text columns are not laid out.
 - Text-wrapped floating pictures positioned vertically relative to the page are placed relative to their paragraph (pictures in front of or behind text are placed on the page correctly); text wraps around the picture's box rather than its outline.
 
+The detailed queue is in [docs/roadmap/roadmap.md](docs/roadmap/roadmap.md).
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
+
+## Contributing
+
+Run `pnpm verify` before you open a pull request. [AGENTS.md](AGENTS.md) has
+the rules for people and coding agents alike;
+[docs/testing-and-debugging.md](docs/testing-and-debugging.md) covers the
+tests and [docs/DOCUMENTATION_STANDARD.md](docs/DOCUMENTATION_STANDARD.md)
+says where each document lives.
 
 ## License
 

@@ -8,3 +8,14 @@ fixtures/private/*
 !fixtures/private/README.md
 test-output/
 *.tsbuildinfo
+
+# Environment files and secrets
+.env
+.env.*
+*.env
+!.env.example
+
+# Personal agent settings (shared config lives in .agents/ and .claude/)
+.claude/settings.local.json
+CLAUDE.local.md
+.kilo/

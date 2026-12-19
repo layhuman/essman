@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  AREAS,
+  agentConfigProblems,
+  buildPlan,
+  expandDependents,
+  frontmatterName,
+  globToRegExp,
+  hygieneViolations,
+  linkTargets,
+  parseArgs,
+  resolveAreas,
+  runCheck,
+  skippedTests,
+  stripCode,
+} from "../verify.mjs";
+
+const planFor = (changed, extra = {}) => buildPlan({ changed, testFiles: [], ...extra });
+const checksOf = (plan, area) => plan.checks.filter((check) => check.area === area).map((check) => check.id);
+const checkedAreas = (plan) => [...new Set(plan.checks.map((check) => check.area))];
+const CODE_AREAS = ["typecheck", "roundtrip", "editor", "layout", "pdf", "playground"];
+
+test("glob patterns match like pathspecs", () => {
+  assert.equal(globToRegExp("*.md").test("README.md"), true);
+  assert.equal(globToRegExp("*.md").test("docs/README.md"), false);
+  assert.equal(globToRegExp("**/*.md").test("docs/roadmap/roadmap.md"), true);
+  assert.equal(globToRegExp("packages/pdf/**").test("packages/pdf/src/index.ts"), true);
+  assert.equal(globToRegExp("packages/pdf/**").test("packages/pdfx/src/index.ts"), false);
+  assert.equal(globToRegExp("package.json").test("package.json"), true);
+  assert.equal(globToRegExp("package.json").test("packages/pdf/package.json"), false);
+});
+
+test("a docs-only change selects no runnable check", () => {
+  const plan = planFor(["docs/roadmap/roadmap.md", "README.md"]);
+  assert.deepEqual(plan.areas, ["docs"]);
+  assert.deepEqual(plan.checks, []);
+  assert.deepEqual(plan.hygiene, []);
+});
+
+test("a change to a document layer or the engine runs every code check once", () => {
+  for (const file of ["packages/ooxml/src/units.ts", "packages/docx/src/import.ts", "packages/editor/src/pagination.ts", "fixtures/samples.ts"]) {
+    const plan = planFor([file]);
+    assert.deepEqual(checkedAreas(plan), CODE_AREAS, file);
+  }
+});
+
+test("a toolbar change runs the typecheck and the playground build", () => {
+  const plan = planFor(["packages/react/src/Toolbar.tsx"]);
+  assert.deepEqual(plan.areas, ["typecheck", "playground"]);
+  assert.deepEqual(plan.checks[1].commands, [["pnpm", "--filter", "playground", "build"]]);
+});
+
+test("a PDF package change runs the typecheck and the PDF tests", () => {
+  assert.deepEqual(planFor(["packages/pdf/src/renderer.ts"]).areas, ["typecheck", "pdf"]);
+});
+
+test("a single test file runs the typecheck and itself", () => {
+  const plan = planFor(["test/roundtrip.test.ts"]);
+  assert.deepEqual(plan.areas, ["typecheck", "roundtrip"]);
+  assert.deepEqual(plan.checks[1].commands, [["pnpm", "exec", "vitest", "run", "test/roundtrip.test.ts"]]);
+  const parts = checksOf(plan, "roundtrip").length;
+  assert.deepEqual(
+    plan.checks.slice(1).map((check) => check.env.ESSMAN_CORPUS_PART),
+    Array.from({ length: parts }, (_, index) => `${index + 1}/${parts}`),
+  );
+});
+
+test("every test file belongs to the area that runs it", () => {
+  const files = readdirSync(new URL("../../test", import.meta.url), { recursive: true }).map(String);
+  for (const file of files.filter((name) => name.endsWith(".test.ts"))) {
+    const plan = planFor([`test/${file}`]);
+    const ran = plan.checks.flatMap((check) => (check.commands ?? []).flat());
+    assert.ok(ran.some((arg) => arg.startsWith("test/") && `test/${file}`.startsWith(arg)), file);
+  }
+});
+
+test("markdown inside a package only selects the docs area", () => {
+  assert.deepEqual(resolveAreas(["packages/pdf/README.md"]).areas, ["docs"]);
+  assert.deepEqual(resolveAreas(["AGENTS.md"]).areas, ["agent-config", "docs"]);
+  assert.deepEqual(resolveAreas([".claude/settings.json"]).areas, ["agent-config"]);
+});
+
+test("agent config changes run the built-in check", () => {
+  const plan = planFor([".agents/skills/verify/SKILL.md"]);
+  assert.deepEqual(plan.areas, ["agent-config", "docs"]);
+  assert.equal(typeof plan.checks[0].run, "function");
+});
+
+test("a workflow, dependency or compiler setting change selects every area", () => {
+  for (const file of [".github/workflows/ci.yml", "package.json", "packages/docx/package.json", "pnpm-lock.yaml", "tsconfig.json"]) {
+    assert.deepEqual(resolveAreas([file]).areas, AREAS.map((area) => area.id), file);
+  }
+});
+
+test("paths outside every area are reported, never dropped", () => {
+  const resolved = resolveAreas([".gitignore", ".mcp.json", "apps/playground/src/App.tsx"]);
+  assert.deepEqual(resolved.areas, ["typecheck", "playground"]);
+  assert.deepEqual(resolved.unmapped, [".gitignore", ".mcp.json"]);
+});
+
+test("--all selects every area including the tooling tests", () => {
+  const plan = planFor([], { all: true, testFiles: ["/repo/scripts/__tests__/verify.test.mjs"] });
+  assert.deepEqual(plan.areas, AREAS.map((area) => area.id));
+  assert.deepEqual(checkedAreas(plan), [...CODE_AREAS, "tooling", "agent-config"]);
+});
+
+test("--only runs exactly the named areas, without dependents", () => {
+  const plan = planFor(["docs/roadmap/roadmap.md"], { only: ["layout", "docs"] });
+  assert.deepEqual(plan.areas, ["layout", "docs"]);
+  assert.equal(plan.checks.length, 1);
+});
+
+test("dependents expand transitively and stop on cycles", () => {
+  const areas = [
+    { id: "a", paths: [], checks: [], dependents: ["b"] },
+    { id: "b", paths: [], checks: [], dependents: ["c"] },
+    { id: "c", paths: [], checks: [], dependents: ["a"] },
+  ];
+  assert.deepEqual(expandDependents(["a"], areas), ["a", "b", "c"]);
+  assert.deepEqual(expandDependents(["c"], areas), ["a", "b", "c"]);
+});
+
+test("hygiene flags private documents, document files, stray output and secrets", () => {
+  assert.deepEqual(
+    hygieneViolations(["fixtures/private/README.md", "fixtures/samples.ts", ".env.example", "packages/docx/src/import.ts", "scripts/verify.mjs"]),
+    [],
+  );
+  const bad = [
+    "fixtures/private/notes.txt",
+    "fixtures/private/a/b.docx",
+    "test/contract.DOCX",
+    "out.pdf",
+    "packages/docx/src/import.js",
+    "packages/docx/src/import.d.ts",
+    ".env",
+    "cert.pem",
+    "config/secrets.yaml",
+  ];
+  assert.deepEqual(hygieneViolations(bad).map((violation) => violation.file), bad);
+  assert.match(hygieneViolations([bad[0]])[0].reason, /private document/);
+});
+
+test("hygiene runs on the changed set even with --all", () => {
+  assert.equal(planFor(["fixtures/private/x.docx"], { all: true }).hygiene.length, 1);
+});
+
+test("a check passes only when its command exits 0", async () => {
+  const logDir = mkdtempSync(path.join(os.tmpdir(), "verify-run-"));
+  const run = (code) =>
+    runCheck(
+      { area: "a", id: String(code), commands: [[process.execPath, "-e", `console.log("output"); process.exit(${code})`]] },
+      { logDir, timeoutMs: 20_000 },
+    );
+  try {
+    const [passed, failed] = await Promise.all([run(0), run(1)]);
+    assert.equal(passed.ok, true);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.hint, null);
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+});
+
+test("skipped tests are counted from vitest's summary", () => {
+  assert.equal(skippedTests("\n Test Files  1 skipped (1)\n      Tests  25 skipped (25)\n"), 25);
+  assert.equal(skippedTests("\u001b[2m      Tests \u001b[22m \u001b[32m5 passed\u001b[39m | \u001b[33m3 skipped\u001b[39m (8)\n"), 3);
+  assert.equal(skippedTests("      Tests  5 passed (5)\n"), 0);
+});
+
+test("arguments parse into modes and values", () => {
+  const defaults = parseArgs([]);
+  assert.equal(defaults.all, false);
+  assert.equal(defaults.list, false);
+  assert.equal(defaults.timeoutMinutes, 10);
+  assert.equal(defaults.concurrency, 4);
+
+  const full = parseArgs(["--base", "origin/main", "--only=layout,pdf", "--timeout", "20", "--concurrency=2", "--list", "docs/x.md"]);
+  assert.equal(full.base, "origin/main");
+  assert.deepEqual(full.only, ["layout", "pdf"]);
+  assert.equal(full.timeoutMinutes, 20);
+  assert.equal(full.concurrency, 2);
+  assert.equal(full.list, true);
+  assert.deepEqual(full.paths, ["docs/x.md"]);
+
+  assert.equal(parseArgs(["--all"]).all, true);
+  assert.equal(parseArgs(["-h"]).help, true);
+  assert.throws(() => parseArgs(["--nope"]), /unknown option --nope/);
+  assert.throws(() => parseArgs(["--base"]), /--base needs a value/);
+  assert.throws(() => parseArgs(["--timeout", "abc"]), /--timeout needs a number > 0/);
+  assert.throws(() => parseArgs(["--concurrency", "1.5"]), /--concurrency needs an integer > 0/);
+});
+
+test("markdown links ignore code blocks, inline code, anchors and URLs", () => {
+  const text = [
+    "See [guide](../GUIDE.md) and [section](#section) and [site](https://example.com/x).",
+    "Link `[<slug>.md](../plans/<slug>.md)` on the row.",
+    "```markdown",
+    "[template](../TEMPLATE.md)",
+    "```",
+    "`[inline](../INLINE.md)`",
+  ].join("\n");
+  assert.deepEqual(linkTargets(stripCode(text)), ["../GUIDE.md", "#section", "https://example.com/x"]);
+  assert.equal(frontmatterName("---\nname: review\ndescription: x\n---\n# Body"), "review");
+  assert.equal(frontmatterName("---\ndescription: x\n---\n"), null);
+  assert.equal(frontmatterName("# No frontmatter"), null);
+});
+
+test("agent config problems cover links, imports, names and wrappers", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "verify-agent-config-"));
+  const write = (relative, content) => {
+    const absolute = path.join(root, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, content);
+  };
+  try {
+    write("AGENTS.md", "# Agents\n[stale](docs/missing.md)\n");
+    write(".agents/skills/good/SKILL.md", "---\nname: good\n---\nSee [rule](../../rules/rule.md).\n");
+    write(".agents/rules/rule.md", "# Rule\n");
+    write(".claude/skills/good/SKILL.md", "wrapper\n");
+    write(".agents/skills/misnamed/SKILL.md", "---\nname: other\n---\n[broken](../../missing.md)\n");
+    write(".claude/skills/orphan/SKILL.md", "wrapper\n");
+    write("CLAUDE.md", "@AGENTS.md\n@.agents/rules/rule.md\n@.agents/rules/gone.md\n");
+    assert.deepEqual(agentConfigProblems(root), [
+      "AGENTS.md: broken link to docs/missing.md",
+      "CLAUDE.md: broken import @.agents/rules/gone.md",
+      ".agents/skills/misnamed/SKILL.md: broken link to ../../missing.md",
+      ".agents/skills/misnamed/SKILL.md: frontmatter name is \"other\"",
+      ".claude/skills/misnamed: missing wrapper",
+      ".claude/skills/orphan: wrapper without a canonical skill",
+    ]);
+    write(".agents/skills/misnamed/SKILL.md", "---\nname: misnamed\n---\n[rule](../../rules/rule.md)\n");
+    write(".claude/skills/misnamed/SKILL.md", "wrapper\n");
+    rmSync(path.join(root, ".claude/skills/orphan"), { recursive: true });
+    write("AGENTS.md", "# Agents\n[ok](docs/DOCUMENTATION_STANDARD.md) [anchor](#x)\n");
+    write("docs/DOCUMENTATION_STANDARD.md", "# Standard\n");
+    write("CLAUDE.md", "@AGENTS.md\n@.agents/rules/rule.md\n");
+    assert.deepEqual(agentConfigProblems(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the repository's own agent config is consistent", () => {
+  assert.deepEqual(agentConfigProblems(), []);
+});

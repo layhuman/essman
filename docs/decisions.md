@@ -1,0 +1,17 @@
+# Decision Log
+
+Product, UX, and workflow decisions the user has made, so no agent asks twice. This is the product counterpart of an ADR: an ADR records an architectural rule with its context and consequences ([docs/adr/](adr/)); a row here records one settled choice in one line.
+
+- **When a row is added:** an Open question in [docs/roadmap/roadmap.md](roadmap/roadmap.md) is answered (the row is written before the question leaves that table), or the user settles a product, UX, or workflow choice while planning, building, or discussing an idea (an idea's verdict included).
+- **Who reads it:** any agent, before asking the user anything; a recorded decision is not re-asked or re-opened without naming its ID.
+- **Reversals:** never edit or delete a row; a new row names the one it replaces in `Replaces`.
+- **IDs:** `PD-1`, `PD-2`, … in order; `Source` links where the decision was made.
+
+| ID | Date | Decision | Why | Replaces | Source |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| PD-1 | 2026-12-18 | Build our own editor instead of embedding an existing office suite. | Not recorded. | — | User, 2026-12-18 |
+| PD-2 | 2026-12-18 | The name is `essman`; the licence is MIT or Apache-2.0, at the user's choice. | The work is to be published as open source. | — | User, 2026-12-18 |
+| PD-3 | 2026-12-18 | Real-time collaboration is needed early. | Not recorded. | — | User, 2026-12-18 |
+| PD-4 | 2026-12-19 | UI quality comes from written rules plus an agent browser check with the `agent-browser` CLI. | Part of the adopted methodology (PD-6). | — | User, 2026-12-19 |
+| PD-5 | 2026-12-18 | The known layout gaps are closed as phase 2.5, before phase 3: footnotes, table header rows and row splitting, editable headers and footers, per-section page size, then content controls in the body. Columns and outline wrapping are deferred. | Not recorded. | — | User, 2026-12-18 |
+| PD-6 | 2026-12-19 | This repository uses the same agent methodology as the user's other platform: portable core files copied unchanged, plus its own profile. It includes delegated local commits for roadmap items and no AI attribution in commits. | One way of working across repositories. | — | User, 2026-12-19 |
