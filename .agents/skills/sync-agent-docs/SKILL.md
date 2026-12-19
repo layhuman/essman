@@ -23,7 +23,7 @@ Rules: [roadmap-workflow.md](../../rules/roadmap-workflow.md) (Definition of Don
 ## The seam (core vs. profile)
 
 - **Core** files are liftable verbatim into another repository: `roadmap-workflow.md` and the skills `idea`, `roadmap-{setup,intake,plan,item,release,tracker}`, `edit`, `review`, `ui-check`, `verify`, `commit`, `sync-agent-docs`.
-- **Profile** files are rewritten per repository: `platform-principles.md`, `ui-ux.md`, `mcp-servers.md`, the skills `schema-change` and `add-microservice-endpoint`, the gate's path map, and the tracker block at the top of the roadmap.
+- **Profile** files are rewritten per repository: `platform-principles.md`, `ui-ux.md`, `mcp-servers.md`, the skills `schema-change` and `fidelity-check`, the gate's path map, and the tracker block at the top of the roadmap.
 - **A core file never names** this repository's source paths, frameworks, services, test or build commands, ADR numbers, or tracker keys. It names a slot instead ("the shared libraries the profile names", "the profile's `schema-change` skill").
 - **Allowed in core:** `pnpm verify` (the gate is part of the contract); the methodology's own files (`AGENTS.md`, `.agents/`, the agent wrapper folders, `docs/roadmap/`, `docs/ideas/`, `docs/plans/`, `docs/decisions.md`, `docs/DOCUMENTATION_STANDARD.md`); and the methodology's own tooling — `git`, the supported tracker adapters (YouTrack MCP, GitHub `gh`), the browser tool `agent-browser` ([PD-4](../../../docs/decisions.md)), and the agent products it runs on.
 

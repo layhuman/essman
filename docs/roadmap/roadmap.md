@@ -13,13 +13,11 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 
 ## Order of work
 
-Proposed 2026-12-19, to be confirmed by the owner:
+Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
 
-1. **S1** unsafe link targets: a small security fix.
-2. **L1** content controls in the body, the last item of phase 2.5 ([PD-5](../decisions.md)).
-3. **U1** context menu.
-4. **R1** package builds, so the packages can be published.
-5. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
+1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
+2. **L1** content controls in the body, the last item of phase 2.5 ([PD-5](../decisions.md)). After `S1`, because both change the schema; its plan comes first.
+3. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
 
 Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 steps 1–4 (footnotes; table header rows and row splitting; editing headers and footers; page size per section). See `git log`.
 
@@ -29,7 +27,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| S1 | **Check link targets.** The `link` mark writes a file's hyperlink target straight into `href` (`packages/model/src/schema.ts`), and `setLink` and pasted links accept any target. Allow known safe schemes and in-document anchors, render others without an active `href`, and keep the original target for export. [#1] | Todo |
+| S1 | **Check link targets.** The `link` mark writes a file's hyperlink target straight into `href` (`packages/model/src/schema.ts`), and `setLink` and pasted links accept any target. Allow known safe schemes and in-document anchors, render others without an active `href`, and keep the original target for export. Plan: [batch 1](../plans/links-builds-context-menu.md). [#1] | Todo |
 
 ## L. Layout and document features (phase 2.5 and its leftovers)
 
@@ -49,7 +47,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| U1 | **Context menu** in `@essman/react`: cut, copy, paste, link, table and header/footer actions through the public API; Ctrl+right-click keeps the browser's own menu; paste explains itself when the browser refuses clipboard access. [#3] | Todo |
+| U1 | **Context menu** in `@essman/react`: cut, copy, paste, link, table and header/footer actions through the public API; Ctrl+right-click keeps the browser's own menu; paste explains itself when the browser refuses clipboard access. Plan: [batch 1](../plans/links-builds-context-menu.md). [#3] | Todo |
 
 ## T. Legal drafting (phase 3)
 
@@ -79,7 +77,7 @@ Needs `roadmap-plan` before any code; the rows are the known scope, not yet comm
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| R1 | **Package builds fail.** `pnpm build` writes the JavaScript but no type declarations: tsup needs the TypeScript compiler API, which TypeScript 7 does not include. Either add `@typescript/typescript6` as a dev dependency or emit declarations with `tsc`. Then add the build to `pnpm verify`. [#4] | Todo |
+| R1 | **Package builds fail.** `pnpm build` writes the JavaScript but no type declarations: tsup needs the TypeScript compiler API, which TypeScript 7 does not include. Either add `@typescript/typescript6` as a dev dependency or emit declarations with `tsc`. Then add the build to `pnpm verify`. Plan: [batch 1](../plans/links-builds-context-menu.md). [#4] | Todo |
 | R2 | **Publish to npm.** [#20] | Decide |
 
 ---

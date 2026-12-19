@@ -51,8 +51,25 @@ Chosen once per project by `roadmap-setup` and recorded near the top of `docs/ro
 3. **Hotfixes:**
     - **Urgent fix without a roadmap row:** run it through the `edit` lane (see [Direct Edits](#direct-edits-edit-skill)) — never as a bare edit — and commit it at a checkpoint the user approves.
     - **Urgent hotfix in-flight:** Pause/stash or commit the current safe step, put the hotfix at the top of **Order of work** (or run it through `edit` if it needs no row), verify, review when required, and commit, then note `Next: resume <ID>` in the log.
-4. **Parallel Execution (Agent Manager worktrees):** Only parallelize *independent* roadmap items (separate services/tools/modules) using isolated worktrees under `.kilo/worktrees/`. **Single-writer rule:** workers never edit `docs/roadmap/roadmap.md` or `docs/roadmap/worklog.md`; only the Coordinator verifies, lands, updates statuses, and writes log entries.
+4. **Parallel Execution:** only independent items run side by side, each in its own worktree. See [Roles](#roles-coordinator-and-implementers).
 5. **Rotate & Archive (`roadmap-release`):** Keep one active roadmap (`docs/roadmap/roadmap.md`) and one active worklog (`docs/roadmap/worklog.md`). When `Live` / `Dropped` sections or older log entries push either file past ~500 lines, archive completed sections/entries to `docs/roadmap/archive/`.
+
+## Roles: Coordinator and Implementers
+
+The **coordinator** (Claude Code) plans, writes briefs, reviews and lands; it never writes or fixes code or tests. **Implementers** (Kilo Code sessions, one per item) write code, tests and the product docs their brief names. In every mode, including `edit`, code is written by an implementer.
+
+**Implementer**
+1. Work in your own worktree on `item/<ID>`, created from the base the plan names; run `pnpm install`. Build the item's section of the approved plan and do not plan it again. If you need a file, dependency or decision the brief does not give, stop and ask the user.
+2. Never edit `docs/roadmap/`, `docs/plans/`, `docs/decisions.md`, the agent files or the tracker. Never merge or push.
+3. Every acceptance point has a test that fails without the change. `pnpm verify --base <base>` passes with no `NOT RUN` line.
+4. Commit once. The body says what changed and why, which checks ran with their results, and anything unfinished, uncertain or different from the brief.
+5. Run `git branch -f ready/<ID>` and stop: that branch is the completion signal. After a review, fix the findings in a new commit and move the branch.
+
+**Coordinator**
+1. Give each item a brief in `docs/plans/`: scope, files, decisions, acceptance points, traps. Parallel items share as few files as possible.
+2. On `ready/<ID>`: run the `review` checklist on the diff without relying on the commit message, then the gate, and the checks an implementer's worktree cannot run (real documents).
+3. Findings and code conflicts go back to the implementer as a numbered list.
+4. Land a clean item as one commit with its roadmap status and log entry, update the tracker, and delete its two branches.
 
 ## Direct Edits (`edit` skill)
 

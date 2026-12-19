@@ -49,4 +49,4 @@ Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and
 | asks for a review of pending work | `review` | none (read-only) |
 | says a release happened, or roadmap or log pass ~500 lines | `roadmap-release` | delegated, local |
 
-Anything that changes code goes through `edit` or `roadmap-item`; unsure which lane, ask before editing. The rules of each mode are in `.agents/rules/roadmap-workflow.md`.
+Anything that changes code goes through `edit` or `roadmap-item`; unsure which lane, ask before editing. **Roles:** Claude Code coordinates and writes no code; Kilo Code sessions implement (`.agents/rules/roadmap-workflow.md`, "Roles"; read it before taking an item). The rules of each mode are in `.agents/rules/roadmap-workflow.md`.

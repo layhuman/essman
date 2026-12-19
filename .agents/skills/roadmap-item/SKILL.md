@@ -7,6 +7,8 @@ description: Take the next item from docs/roadmap/roadmap.md and carry it throug
 
 Rules: [.agents/rules/roadmap-workflow.md](../../rules/roadmap-workflow.md) (lifecycle, commits, log) and the profile, [.agents/rules/platform-principles.md](../../rules/platform-principles.md) (server gates, shared libraries, how-to skills, docs).
 
+**Implementer sessions** (see [Roles](../../rules/roadmap-workflow.md#roles-coordinator-and-implementers)) take the item the user names, skip steps 1, 3, 4, 8, 9 and 11, and end with the `ready/<ID>` branch. The coordinator does the skipped steps.
+
 1. **Pick.** Read the newest entry in `docs/roadmap/worklog.md`. If its `Next` names unfinished work owned by the current developer, continue it. Otherwise take the first item in `docs/roadmap/roadmap.md`'s "Order of work" whose Status is `Todo` **and** is owned by the supervising human developer (skip items tagged with another teammate's `@handle` unless the user explicitly asks to work on them). Skip `Decide` items (they wait on the user) and say which answer is missing.
 2. **Understand & Plan.** Read the item's row and section (plus any linked `docs/plans/<slug>.md`). Open every file it names; search for the symbols before assuming they exist. Follow the how-to pointers the profile gives for the work at hand (framework guides, new endpoints, schema changes).
    - **Tier 1 check (epics, schema, `ADR`, auth, or credits/billing/metering invariants):** If no approved `docs/plans/<slug>.md` blueprint covers this item yet, run `roadmap-plan` and get user approval before editing code.

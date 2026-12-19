@@ -9,6 +9,15 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-19 Direct: coordinator and implementer roles; batch 1 planned
+
+- **What changed:** The workflow rule has a "Roles" section: Claude Code plans, reviews and lands; Kilo Code sessions implement and signal with a `ready/<ID>` branch (PD-9, PD-10). The plan for `S1`, `R1` and `U1` is approved.
+- **Verification:** `pnpm verify` (agent config and hygiene).
+- **Review:** author's second pass; no independent reviewer.
+- **Next:** implementers build `S1`, `R1` and `U1`; the coordinator plans `L1`.
+
+---
+
 ## 2026-12-19 Direct: GitHub tracker
 
 - **What changed:** `origin` added; the board `essman` (project 2) created with the roadmap's statuses; issues #1–#20 created, one for every roadmap row. IDs are in the roadmap's tracker block. The AI credit lines were removed from the five earlier commits, so their hashes changed.
