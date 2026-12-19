@@ -14,6 +14,7 @@ import { noteLabels } from "./notes.js";
 import type { DocumentContext } from "@essman/docx";
 import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
 import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
+import { documentSections, columnFrame, blockSections } from "./sections.js";
 
 export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
 
@@ -66,6 +67,15 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
     }
     return true;
   });
+  // Sections of different widths or margins: inset each block to its section's text column.
+  const frame = columnFrame(documentSections(doc, ctx.sectPr));
+  if (frame.varies) {
+    const secs = blockSections(doc);
+    doc.forEach((n, pos, i) => {
+      const ins = frame.insets[secs[i]];
+      if (ins && (ins.left > 0.01 || ins.right > 0.01)) decos.push(Decoration.node(pos, pos + n.nodeSize, { style: `--es-l:${ins.left.toFixed(2)}pt;--es-r:${ins.right.toFixed(2)}pt` }));
+    });
+  }
   return DecorationSet.create(doc, decos);
 }
 

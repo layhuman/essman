@@ -156,3 +156,16 @@ describe("number formats", () => {
     expect(formatNumber(42, "hindiNumbers")).toBe("٤٢");
   });
 });
+
+describe("units", () => {
+  it("reads universal measures (Strict OOXML) as well as twips and half-points", async () => {
+    const { twipsToPt, halfPtToPt } = await import("@essman/ooxml");
+    expect(twipsToPt("1440")).toBe(72);
+    expect(twipsToPt("612pt")).toBe(612);
+    expect(twipsToPt("8.5in")).toBe(612);
+    expect(twipsToPt("-36pt")).toBe(-36);
+    expect(twipsToPt("2.54cm")).toBeCloseTo(72, 6);
+    expect(halfPtToPt("24")).toBe(12);
+    expect(halfPtToPt("11pt")).toBe(11);
+  });
+});

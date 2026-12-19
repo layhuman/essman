@@ -150,10 +150,11 @@ const nodes: Record<string, NodeSpec> = {
       if (width?.pt) d.width = `${width.pt}pt`;
       else if (width?.pct) d.width = `${width.pct}%`;
       const ind = getProp(tblPr, "w:tblInd");
-      if (ind && (attr(ind, "w:type") ?? "dxa") === "dxa") d["margin-left"] = `${twipsToPt(attr(ind, "w:w"))}pt`;
+      // --es-l / --es-r: the section's inset from the body column (see the editor's sections.ts).
+      if (ind && (attr(ind, "w:type") ?? "dxa") === "dxa") d["margin-left"] = `calc(var(--es-l, 0pt) + ${twipsToPt(attr(ind, "w:w"))}pt)`;
       const jc = getPropVal(tblPr, "w:jc");
       if (jc === "center") { d["margin-left"] = "auto"; d["margin-right"] = "auto"; }
-      else if (jc === "right" || jc === "end") d["margin-left"] = "auto";
+      else if (jc === "right" || jc === "end") { d["margin-left"] = "auto"; d["margin-right"] = "var(--es-r, 0pt)"; }
       if (getPropVal(tblPr, "w:tblLayout") === "fixed") d["table-layout"] = "fixed";
       const out: Record<string, string> = { class: "essman-table", ...style(d), ...dataAttrs(node.attrs) };
       const tStyle = getPropVal(tblPr, "w:tblStyle");

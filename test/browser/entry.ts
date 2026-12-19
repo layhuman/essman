@@ -15,14 +15,20 @@ function inspect(editor: EssmanEditor) {
   const px = 96 / 72;
   const P = g.heightPt * px + editor.pageGap;
   const bodyH = (g.heightPt - g.marginTopPt - g.marginBottomPt) * px;
+  // Each page's body, relative to the body's top (pages may differ in size).
+  const geos = editor.pageGeometries();
+  const frames = [...editor.root.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect().top - pmTop);
+  const bodies = geos.map((pg, k) => ({ top: frames[k] + pg.marginTopPt * px, bottom: frames[k] + (pg.heightPt - pg.marginBottomPt) * px, paper: frames[k] }));
   const spacerRects = [...pm.querySelectorAll(".essman-spacer")].map((s) => s.getBoundingClientRect());
   const isSpacer = (r: DOMRect) => spacerRects.some((s) => Math.abs(s.top - r.top) < 0.5 && Math.abs(s.height - r.height) < 0.5);
   const lines: Line[] = [];
   const violations: string[] = [];
   const place = (top: number, bottom: number, block: number, what: string) => {
-    const page = Math.floor((top + 1) / P);
-    const ok = top >= page * P - 1 && bottom <= page * P + bodyH + 1;
-    if (!ok) violations.push(`${what} [${top.toFixed(1)}, ${bottom.toFixed(1)}] page ${page} body [${(page * P).toFixed(1)}, ${(page * P + bodyH).toFixed(1)}]`);
+    let page = bodies.length - 1;
+    while (page > 0 && bodies[page].paper > top + 1) page--;
+    const b = bodies[page] ?? { top: page * P, bottom: page * P + bodyH };
+    const ok = top >= b.top - 1 && bottom <= b.bottom + 1;
+    if (!ok) violations.push(`${what} [${top.toFixed(1)}, ${bottom.toFixed(1)}] page ${page} body [${b.top.toFixed(1)}, ${b.bottom.toFixed(1)}]`);
     lines.push({ top, bottom, block, page });
   };
   /** Lines of a paragraph element. */

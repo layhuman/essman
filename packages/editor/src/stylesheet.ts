@@ -3,7 +3,7 @@
  * runs render with Word's style inheritance (docDefaults → style chain →
  * direct formatting, the last of which is inline CSS from the schema).
  */
-import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, attr, twipsToPt, halfPtToPt, elements } from "@essman/ooxml";
+import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, attr, twipsToPt, halfPtToPt, elements, type XElement } from "@essman/ooxml";
 import { pPrCss, rPrCss, cssText, tableBorderVars, cellMarginVars, fontStack, type CssDecls } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
 
@@ -83,7 +83,11 @@ export interface PageGeometry {
 }
 
 export function pageGeometry(ctx: DocumentContext): PageGeometry {
-  const sect = ctx.sectPr;
+  return sectionGeometry(ctx.sectPr);
+}
+
+/** Page size and margins of a section (w:sectPr), in points. */
+export function sectionGeometry(sect: XElement | undefined): PageGeometry {
   const sz = getProp(elements(sect), "w:pgSz");
   const mar = getProp(elements(sect), "w:pgMar");
   const t = (v: string | undefined, dflt: number) => (v === undefined ? dflt : twipsToPt(v));
@@ -123,6 +127,8 @@ export const BASE_CSS = `
 .essman-spacer-inline{display:inline-block;width:100%;vertical-align:top;line-height:0}
 span.essman-spacer-tail{display:block;text-indent:0}
 tr.essman-repeat-header{pointer-events:none;user-select:none}
+.essman-root .essman-page>.ProseMirror>*{margin-left:var(--es-l,0pt);margin-right:var(--es-r,0pt)}
+.essman-root .ProseMirror td{--es-l:0pt;--es-r:0pt}
 .essman-story-layer{position:absolute;inset:0;z-index:2;pointer-events:none}
 .essman-hf.essman-hf-editing{pointer-events:auto;opacity:1!important;outline:1px dashed #5b8def;outline-offset:4px}
 .essman-hf-editing::after{content:attr(data-label);position:absolute;right:100%;margin-right:10px;font:11px/18px system-ui,sans-serif;background:#e8f0fe;color:#1a4fb5;padding:0 6px;border-radius:2px;pointer-events:none;white-space:nowrap}

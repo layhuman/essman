@@ -46,7 +46,7 @@ essman takes a different approach:
 | Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures |
 | Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
 | Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
-| Pages | Live pagination as you type: page size and margins, page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables split between rows and inside rows, with header rows repeated on each page |
+| Pages | Live pagination as you type: page size, orientation and margins per section (printed and exported to PDF at each page's size), page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables split between rows and inside rows, with header rows repeated on each page |
 | Headers and footers | Edited in place: double-click a header or footer (or call `editHeaderFooter`) to edit it on every page that shows it, Esc or a double-click on the body to return; a page without one gets a new one. Default, first-page and even-page headers/footers with inheritance between sections; pictures (inline, in front of and behind text); tall headers and footers push the body as in Word; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
 | PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
 | Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
@@ -171,7 +171,7 @@ reproduction.
 
 Known gaps in the page layout today:
 
-- One page size and margin setting for the whole document (the last section's); sections with different page sizes are laid out with it.
+- Floating pictures positioned relative to the page edge, and new tables and pictures sized to the text width, use the last section's page size and margins, even in sections with another size.
 - Table rows split across pages between lines, and header rows repeat on each page a table continues to, but not above the continuation of a split row (so in tables with header rows, a row that fits on a page moves to the next page instead of splitting). Vertically merged rows are never split, and widow/orphan control does not apply inside cells.
 - Footnotes are laid out at the bottom of the page that references them, numbered with the document's format and restart setting, but a long note is never continued onto the next page, per-page numbering restart is not applied, and endnotes are numbered but not yet shown at the end of the document. Notes are displayed, not yet editable.
 - Headers and footers are edited as a whole part in collaboration: edits sync when typed, but two people editing the same header at once overwrite each other rather than merge. There is no option yet to switch "different first page" or "different odd and even pages" on or off (existing ones are editable).

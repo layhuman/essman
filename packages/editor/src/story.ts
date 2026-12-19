@@ -26,11 +26,12 @@ export interface StoryTarget {
 
 export interface StoryHost {
   document(): EssmanDocument;
+  /** The edited page's size and margins. */
   geometry(): PageGeometry;
   /** Distance of the page's header/footer from the paper edge, in points. */
   distancePt(): number;
-  /** Page pitch (page height + gap), in px. */
-  pitchPx(): number;
+  /** Top of the edited page's paper, in px from the first page's top. */
+  pageTopPx(): number;
   /** Field values on the edited page. */
   fields(): { page: string; numPages: string };
   plugins(): Plugin[];
@@ -87,9 +88,10 @@ export class StoryEditor {
   /** Position the box over page `target.page`'s header or footer area. */
   place() {
     const g = this.host.geometry();
-    const top = this.target.page * this.host.pitchPx();
+    const top = this.host.pageTopPx();
     const dist = this.host.distancePt();
-    Object.assign(this.box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt` });
+    // Pages are centred over the layer (see sections.ts).
+    Object.assign(this.box.style, { left: `calc(50% - ${g.widthPt / 2}pt + ${g.marginLeftPt}pt)`, width: `${g.widthPt - g.marginLeftPt - g.marginRightPt}pt`, right: "auto" });
     if (this.target.kind === "header") Object.assign(this.box.style, { top: `calc(${top}px + ${dist}pt)`, transform: "" });
     else Object.assign(this.box.style, { top: `calc(${top}px + ${g.heightPt - dist}pt)`, transform: "translateY(-100%)" });
   }
@@ -109,7 +111,7 @@ export class StoryEditor {
     fitTabs(this.view.dom as HTMLElement, this.host.tabSheet());
     const g = this.host.geometry();
     const layer = this.box.parentElement;
-    if (layer) placePageAnchors(this.box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => layer.getBoundingClientRect().top + this.target.page * this.host.pitchPx());
+    if (layer) placePageAnchors(this.box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => layer.getBoundingClientRect().top + this.host.pageTopPx());
   }
 
   private mediaUrl(rId: string): string | undefined {

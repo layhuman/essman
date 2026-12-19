@@ -47,9 +47,13 @@ describe("EssmanEditor", () => {
     expect(editor.root.querySelector('td[rowspan="2"]')).not.toBeNull();
     expect(editor.root.querySelector("td.essman-vmerge-cont")).not.toBeNull();
     expect(editor.root.querySelector(".essman-picture img")).not.toBeNull();
-    // A4 page with a 1800-twip left margin.
-    expect(editor.page.style.width).toBe("595.3pt");
-    expect(editor.page.style.padding).toBe("72pt 72pt 72pt 90pt");
+    // A Letter section, then an A4 one with a 1800-twip left margin: the page
+    // element is as wide as the widest page, and the A4 section's blocks are
+    // inset to its text column (pages are centred).
+    expect(editor.page.style.width).toBe("612pt");
+    expect(editor.page.style.padding).toBe("72pt");
+    const last = editor.view.dom.lastElementChild as HTMLElement;
+    expect(last.style.getPropertyValue("--es-l")).toBe(`${((612 - 595.3) / 2 + 90 - 72).toFixed(2)}pt`);
     editor.destroy();
   });
 

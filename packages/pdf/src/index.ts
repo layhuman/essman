@@ -29,6 +29,8 @@ export interface PdfResult {
   /** Page size of the document's (final) section, in points. */
   widthPt: number;
   heightPt: number;
+  /** Each page's size, in points (sections may differ). */
+  pageSizes: { widthPt: number; heightPt: number }[];
 }
 
 const here = dirname(fileURLToPath(import.meta.url));

@@ -25,11 +25,12 @@ import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr,
 } from "@essman/docx";
-import { BASE_CSS, documentCss, pageGeometry, type PageGeometry } from "./stylesheet.js";
+import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
+import { documentSections, columnFrame } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
 import { PageFrames } from "./pages.js";
-import { printDocumentHtml, printCss, inlineBlobUrls } from "./print.js";
+import { printDocumentHtml, printCss, printRuns, runStyles, inlineBlobUrls } from "./print.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
@@ -297,13 +298,30 @@ export class EssmanEditor implements C.CommandHost {
 
   private renderDocumentChrome() {
     this.styleEl.textContent = documentCss(this.ctx, `.${this.scopeClass}`);
+    this.columnKey = "";
+    this.placeColumn();
+    this.frames?.invalidate();
+  }
+
+  private columnKey = "";
+
+  /**
+   * Size the page element for the document's sections: as wide as the widest
+   * page, the body column inset by the smallest margins (sections.ts).
+   */
+  private placeColumn() {
+    const doc = this.view?.state.doc ?? this.documentState.doc;
+    const sections = documentSections(doc, this.ctx.sectPr);
+    const key = JSON.stringify(sections);
+    if (key === this.columnKey) return;
+    this.columnKey = key;
+    const f = columnFrame(sections);
     const g = this.geometry;
     Object.assign(this.page.style, {
-      width: `${g.widthPt}pt`,
+      width: `${f.widthPt}pt`,
       minHeight: `${g.heightPt}pt`,
-      padding: `${g.marginTopPt}pt ${g.marginRightPt}pt ${g.marginBottomPt}pt ${g.marginLeftPt}pt`,
+      padding: `${f.topPt}pt ${f.rightPt}pt ${g.marginBottomPt}pt ${f.leftPt}pt`,
     });
-    this.frames?.invalidate();
   }
 
   private paginationHost(): PaginationHost {
@@ -312,9 +330,8 @@ export class EssmanEditor implements C.CommandHost {
       finalSectPr: () => this.ctx.sectPr,
       metrics: () => {
         if (!this.paged) return null;
-        const g = this.geometry;
-        const px = 96 / 72;
-        return { pageHeight: g.heightPt * px, marginTop: g.marginTopPt * px, marginBottom: g.marginBottomPt * px, gap: this.gap };
+        this.placeColumn(); // sections may have changed
+        return { gap: this.gap, geometry: (sectPr) => sectionGeometry(sectPr ?? this.ctx.sectPr) };
       },
       tabSheet: () => this.tabSheet(),
       pageExtents: (pages, k, sections) => this.frames?.extents(pages, k, sections) ?? { top: 0, bottom: 0 },
@@ -342,6 +359,16 @@ export class EssmanEditor implements C.CommandHost {
       this.root.appendChild(this.tabStyleEl);
     }
     return this.tabStyleEl.sheet!;
+  }
+
+  /** Width of the page element (the widest page), in points. */
+  private pageWidthPt(): number {
+    return columnFrame(documentSections(this.view.state.doc, this.ctx.sectPr)).widthPt;
+  }
+
+  /** Each page's size and margins (its section's), in points. */
+  pageGeometries(): PageGeometry[] {
+    return (this.lastLayout?.pages ?? []).map((p) => ({ ...p.geometry }));
   }
 
   /** Page size and margins (from the body's final section), in points. */
@@ -383,7 +410,8 @@ export class EssmanEditor implements C.CommandHost {
       this.relayout();
       await this.layoutSettled();
       const tabRules = [...this.tabSheet().cssRules].map((r) => r.cssText).join("\n");
-      return printDocumentHtml(await inlineBlobUrls(this.page.outerHTML), `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, this.geometry, this.pageCount);
+      const runs = printRuns(this.lastLayout?.pages ?? []);
+      return printDocumentHtml(await inlineBlobUrls(this.page.outerHTML), `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, runs, this.pageWidthPt());
     } finally {
       this.gap = prevGap;
       this.root.classList.remove("essman-printing");
@@ -406,10 +434,30 @@ export class EssmanEditor implements C.CommandHost {
     this.relayout();
     await this.layoutSettled();
     const doc = this.root.ownerDocument;
+    const runs = printRuns(this.lastLayout?.pages ?? []);
     const style = doc.createElement("style");
-    style.textContent = printCss(this.geometry, this.pageCount);
+    style.textContent = printCss(runs);
     doc.head.appendChild(style);
+    // Several page sizes: a copy of the page stack per run of equal pages (see print.ts).
+    const copies: HTMLElement[] = [];
+    if (runs.length > 1) {
+      runs.forEach((r, i) => {
+        const st = runStyles(r, i, this.pageWidthPt());
+        const box = doc.createElement("div");
+        box.className = "essman-print-run";
+        box.style.cssText = st.container;
+        const shift = doc.createElement("div");
+        shift.style.cssText = st.shift;
+        shift.appendChild(this.page.cloneNode(true));
+        box.appendChild(shift);
+        this.root.appendChild(box);
+        copies.push(box);
+      });
+      this.page.style.display = "none";
+    }
     return () => {
+      for (const c of copies) c.remove();
+      this.page.style.display = "";
       style.remove();
       this.gap = prevGap;
       this.root.classList.remove("essman-printing");
@@ -586,9 +634,9 @@ export class EssmanEditor implements C.CommandHost {
     frames.hold({ page, kind });
     this.story = new StoryEditor(this.storyLayer, { kind, page, part }, {
       document: () => this.documentState,
-      geometry: () => this.geometry,
+      geometry: () => this.lastLayout?.pages[page]?.geometry ?? this.geometry,
       distancePt: () => (this.lastLayout ? frames.distanceAt(this.lastLayout, page, kind) : 36),
-      pitchPx: () => this.geometry.heightPt * (96 / 72) + this.gap,
+      pageTopPx: () => this.lastLayout?.pages[page]?.top ?? 0,
       fields: () => ({ page: slot.number, numPages: String(layout.pages.length) }),
       plugins: () => this.storyPlugins(),
       tabSheet: () => this.tabSheet(),
@@ -674,11 +722,12 @@ export class EssmanEditor implements C.CommandHost {
     const scale = this.page.offsetHeight ? rect.height / this.page.offsetHeight || 1 : 1;
     const y = (e.clientY - rect.top) / scale;
     const px = 96 / 72;
-    const g = this.geometry;
+    let k = layout.pages.length - 1;
+    while (k > 0 && layout.pages[k].top > y) k--;
+    const g = layout.pages[k].geometry;
     const pageH = g.heightPt * px;
-    const k = Math.floor(y / (pageH + this.gap));
-    const yIn = y - k * (pageH + this.gap);
-    if (k < 0 || k >= layout.pages.length || yIn > pageH) return null;
+    const yIn = y - layout.pages[k].top;
+    if (yIn < 0 || yIn > pageH) return null;
     const ext = this.frames.extents(layout.pages, k, layout.sections);
     const zone = yIn < g.marginTopPt * px + ext.top ? "header" : yIn > pageH - g.marginBottomPt * px - ext.bottom ? "footer" : "body";
     return { page: k, zone };

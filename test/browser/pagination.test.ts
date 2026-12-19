@@ -223,6 +223,57 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     for (const t of copies) expect(t).toBe("EDITED HEADONE A");
   });
 
+  it("lays out sections with different page sizes and orientations", async () => {
+    const sect = (w: number, h: number, extra = "", orient = "") => `<w:sectPr>${extra}<w:pgSz w:w="${w}" w:h="${h}"${orient ? ` w:orient="${orient}"` : ""}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const cell = (t: string) => `<w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/></w:tcPr>${p(t)}</w:tc>`;
+    const wide = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="12500" w:type="dxa"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="2500"/>'.repeat(5)}</w:tblGrid>${Array.from({ length: 6 }, (_, i) => `<w:tr>${[1, 2, 3, 4, 5].map((c) => cell(`R${i}C${c}`)).join("")}</w:tr>`).join("")}</w:tbl>`;
+    const body =
+      Array.from({ length: 6 }, (_, i) => p(text(i, 80))).join("") +
+      p("End of portrait", sect(12240, 15840)) +
+      // A continuous break to another page size still starts a new page.
+      wide + Array.from({ length: 10 }, (_, i) => p(`LANDSCAPE ${text(i + 20, 60)}`)).join("") +
+      p("End of landscape", sect(15840, 12240, '<w:type w:val="continuous"/>', "landscape")) +
+      p("BACK TO PORTRAIT " + text(40, 50));
+    const r = await render(page, body);
+    expect(r.violations).toEqual([]);
+    const info = await page.evaluate(() => {
+      const ed = (window as any).ed;
+      const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+      const pageOf = (el: Element) => { const b = el.getBoundingClientRect(); return frames.findIndex((f) => b.top >= f.top - 1 && b.bottom <= f.bottom + 1); };
+      const paras = [...document.querySelectorAll(".ProseMirror > p")] as HTMLElement[];
+      const land = paras.filter((x) => x.textContent!.startsWith("LANDSCAPE"));
+      const back = paras.find((x) => x.textContent!.startsWith("BACK TO PORTRAIT"))!;
+      const table = document.querySelector(".ProseMirror > table")!;
+      const firstPortrait = paras[0].getBoundingClientRect();
+      const landRect = land[0].getBoundingClientRect();
+      const lf = frames[pageOf(land[0])];
+      return {
+        sizes: ed.pageGeometries().map((g: any) => `${g.widthPt}x${g.heightPt}`),
+        frameWidths: frames.map((f) => Math.round(f.width * 0.75)),
+        centres: frames.map((f) => Math.round(f.left + f.width / 2)),
+        tablePage: pageOf(table),
+        landPages: [...new Set(land.map(pageOf))],
+        backPage: pageOf(back),
+        portraitText: [Math.round((firstPortrait.left - frames[0].left) * 0.75), Math.round(firstPortrait.width * 0.75)],
+        landscapeText: [Math.round((landRect.left - lf.left) * 0.75), Math.round(landRect.width * 0.75)],
+        tableInside: table.getBoundingClientRect().right <= lf.right - 72 / 0.75 + 2,
+      };
+    });
+    const pages = info.sizes;
+    const first = pages.indexOf("792x612");
+    expect(pages[0]).toBe("612x792");
+    expect(first).toBeGreaterThan(0);
+    expect(info.tablePage).toBe(first); // the landscape section starts a page
+    expect(pages[info.backPage]).toBe("612x792");
+    for (const k of info.landPages) expect(pages[k]).toBe("792x612");
+    expect(info.frameWidths).toEqual(pages.map((x: string) => +x.split("x")[0]));
+    expect(new Set(info.centres).size).toBe(1); // pages centred on one axis
+    // Each section's text runs between its own page's margins.
+    expect(info.portraitText).toEqual([72, 468]);
+    expect(info.landscapeText).toEqual([72, 648]);
+    expect(info.tableInside).toBe(true);
+  });
+
   describe("editing headers and footers", () => {
     /** Double-click inside page k's frame, `dy` px from its top (negative: from its bottom). */
     const dblclickPage = async (k: number, dy: number) => {

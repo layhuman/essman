@@ -173,6 +173,17 @@ the Header/Footer style; a default one is referenced from the first section,
 so later sections inherit it as Word links sections to the previous one.
 Commands, `formatState` and undo act on whichever view is being edited.
 
+## Sections of different sizes
+
+Each section has its own page size, orientation and margins. Pages carry
+their section's geometry and paper top (`PageInfo.top`, `PageInfo.geometry`),
+so pagination, frames, headers and the header/footer editor place each page
+by its own size; a continuous section break that changes the page size starts
+a new page, as in Word. Horizontally the body is still one column: the page
+element is as wide as the widest page, pages are centred on it, and each
+top-level block is inset to its section's text column with `--es-l` /
+`--es-r` (sections.ts; tables use them in their margins, cells reset them).
+
 ## Printing and PDF
 
 Print layout is the screen layout with a zero gap: `printLayout()` (used by
@@ -180,6 +191,11 @@ Print layout is the screen layout with a zero gap: `printLayout()` (used by
 adds an `@page` rule with the document's page size, so page `n` of the layout
 is page `n` of the PDF. `printableHtml()` / `print()` do the same into a
 standalone document for the browser's print dialog.
+
+With several page sizes, consecutive pages of one size form a run
+(`printRuns`), and each run is printed as a CSS named page of its size
+holding a copy of the page stack shifted to that run's first page and clipped
+to its pages, so one PDF mixes portrait and landscape pages.
 
 Chromium cannot split a line box or table row across printed pages; it moves
 it to the next page instead. That is why inline and row spacers are split at

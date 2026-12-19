@@ -6,7 +6,7 @@ import { EssmanEditor, importDocx } from "@essman/editor";
 
 declare global {
   interface Window {
-    essmanRender(base64: string): Promise<{ pages: number; widthPt: number; heightPt: number }>;
+    essmanRender(base64: string): Promise<{ pages: number; widthPt: number; heightPt: number; pageSizes: { widthPt: number; heightPt: number }[] }>;
   }
 }
 
@@ -20,5 +20,6 @@ window.essmanRender = async (base64: string) => {
   // Pictures must finish decoding before Chromium prints.
   await Promise.all([...document.images].map((img) => img.decode().catch(() => undefined)));
   const g = editor.pageGeometry();
-  return { pages: editor.pageCount, widthPt: g.widthPt, heightPt: g.heightPt };
+  const pageSizes = editor.pageGeometries().map((p) => ({ widthPt: p.widthPt, heightPt: p.heightPt }));
+  return { pages: editor.pageCount, widthPt: g.widthPt, heightPt: g.heightPt, pageSizes };
 };

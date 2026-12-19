@@ -48,7 +48,7 @@ export function darkPixelsOnLine(pdf: Uint8Array, page: number, yPt: number, dpi
   }
 }
 
-export interface Word { page: number; text: string; yMin: number; yMax: number; pageH: number }
+export interface Word { page: number; text: string; xMin: number; xMax: number; yMin: number; yMax: number; pageW: number; pageH: number }
 
 /** Word boxes per page, via poppler's pdftotext -bbox. */
 export function words(pdf: Uint8Array): Word[] {
@@ -57,10 +57,10 @@ export function words(pdf: Uint8Array): Word[] {
     writeFileSync(join(dir, "a.pdf"), pdf);
     const html = execFileSync("pdftotext", ["-bbox", join(dir, "a.pdf"), "-"], { encoding: "utf8" });
     const out: Word[] = [];
-    let page = -1, pageH = 0;
-    for (const m of html.matchAll(/<page width="[\d.]+" height="([\d.]+)">|<word xMin="[\d.]+" yMin="([\d.]+)" xMax="[\d.]+" yMax="([\d.]+)">([^<]*)<\/word>/g)) {
-      if (m[1]) { page++; pageH = +m[1]; continue; }
-      out.push({ page, text: m[4], yMin: +m[2], yMax: +m[3], pageH });
+    let page = -1, pageW = 0, pageH = 0;
+    for (const m of html.matchAll(/<page width="([\d.]+)" height="([\d.]+)">|<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)<\/word>/g)) {
+      if (m[1]) { page++; pageW = +m[1]; pageH = +m[2]; continue; }
+      out.push({ page, text: m[7], xMin: +m[3], yMin: +m[4], xMax: +m[5], yMax: +m[6], pageW, pageH });
     }
     return out;
   } finally {

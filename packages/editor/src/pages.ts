@@ -62,7 +62,7 @@ export class PageFrames {
   /** Forget one header/footer part's content (after it was edited). */
   invalidatePart(part: string) {
     this.partCache.delete(part);
-    this.partHeights.delete(part);
+    for (const k of [...this.partHeights.keys()]) if (k.startsWith(`${part}@`)) this.partHeights.delete(k);
     this.lastKey = "";
   }
 
@@ -111,19 +111,17 @@ export class PageFrames {
   }
 
   render(layout: LayoutResult) {
-    const g = this.host.geometry();
     const gap = this.host.gapPx();
-    const pageH = g.heightPt * PX;
-    const P = pageH + gap;
     const n = layout.pages.length;
-    this.surface.style.minHeight = `${n * P - gap}px`;
+    const last = layout.pages[n - 1];
+    this.surface.style.minHeight = `${last.top + last.geometry.heightPt * PX}px`;
 
     const d = this.host.document();
     const ctx = this.host.context();
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
     const noteLabels = layout.footnotes.map((ids) => ids.map((id) => this.host.footnoteLabel(id)));
-    const key = JSON.stringify([n, gap, g, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels, this.held]);
+    const key = JSON.stringify([n, gap, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels, this.held]);
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -136,9 +134,11 @@ export class PageFrames {
     while (this.frames.length > n) this.frames.pop()!.remove();
 
     this.frames.forEach((f, i) => {
-      Object.assign(f.style, { top: `${i * P}px`, height: `${pageH}px` });
-      f.replaceChildren();
       const page = layout.pages[i];
+      const g = page.geometry;
+      // Pages of different widths are centred over the page element.
+      Object.assign(f.style, { top: `${page.top}px`, height: `${g.heightPt * PX}px`, width: `${g.widthPt}pt`, left: `calc(50% - ${g.widthPt / 2}pt)`, right: "auto" });
+      f.replaceChildren();
       const fields = { page: numbers[i], numPages: String(n) };
       for (const kind of ["header", "footer"] as const) {
         const part = pickPart(infos, page.section, kind, page.sectionStart, ctx.evenAndOddHeaders, parseInt(numbers[i], 10) || i + 1);
@@ -162,7 +162,7 @@ export class PageFrames {
       const notes = layout.footnotes[i] ?? [];
       if (notes.length) {
         // Footnotes sit at the bottom of the body, above the bottom margin (and a tall footer).
-        const box = this.noteBox();
+        const box = this.noteBox(g);
         box.style.bottom = `calc(${g.marginBottomPt}pt + ${this.extents(layout.pages, i, layout.sections).bottom}px)`;
         box.appendChild(this.renderNote({ type: "separator" }, ctx));
         for (const id of notes) box.appendChild(this.renderNote({ id }, ctx));
@@ -182,8 +182,7 @@ export class PageFrames {
     return this.measureNote({ type: "separator" });
   }
 
-  private noteBox(): HTMLElement {
-    const g = this.host.geometry();
+  private noteBox(g = this.host.geometry()): HTMLElement {
     const box = this.surface.ownerDocument.createElement("div");
     box.className = "essman-hf essman-notes";
     Object.assign(box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt` });
@@ -236,13 +235,13 @@ export class PageFrames {
   extents(pages: PageInfo[], k: number, sections: (XElement | undefined)[]): { top: number; bottom: number } {
     const d = this.host.document();
     const ctx = this.host.context();
-    const g = this.host.geometry();
     let infos = this.infoCache.get(sections);
     if (!infos) {
       infos = sections.map((s) => sectionInfo(d, s));
       this.infoCache.set(sections, infos);
     }
     const page = pages[k];
+    const g = page.geometry;
     const numbers = pageNumbers({ pages: pages.slice(0, k + 1), footnotes: [], sections, spacers: [] }, infos);
     const pageNumber = parseInt(numbers[k], 10) || k + 1;
     const sectPr = infos[page.section]?.sectPr;
@@ -252,17 +251,18 @@ export class PageFrames {
       const exact = (attr(mar, kind === "header" ? "w:top" : "w:bottom") ?? "").startsWith("-");
       const part = exact ? undefined : pickPart(infos, page.section, kind, page.sectionStart, ctx.evenAndOddHeaders, pageNumber);
       if (!part) continue;
-      const reach = distance(sectPr, kind) * PX + this.partHeight(part, kind, ctx);
+      const reach = distance(sectPr, kind) * PX + this.partHeight(part, kind, ctx, g);
       const margin = (kind === "header" ? g.marginTopPt : g.marginBottomPt) * PX;
       out[kind === "header" ? "top" : "bottom"] = Math.max(0, reach - margin);
     }
     return out;
   }
 
-  private partHeight(part: string, kind: "header" | "footer", ctx: DocumentContext): number {
-    const cached = this.partHeights.get(part);
+  private partHeight(part: string, kind: "header" | "footer", ctx: DocumentContext, g: PageGeometry): number {
+    // Text wraps differently in sections of other widths.
+    const key = `${part}@${(g.widthPt - g.marginLeftPt - g.marginRightPt).toFixed(1)}`;
+    const cached = this.partHeights.get(key);
     if (cached !== undefined) return cached;
-    const g = this.host.geometry();
     const box = this.surface.ownerDocument.createElement("div");
     box.className = `essman-hf essman-${kind}`;
     Object.assign(box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt`, top: "0", visibility: "hidden" });
@@ -277,7 +277,7 @@ export class PageFrames {
       h = Math.max(h, el.offsetTop + el.offsetHeight + mb);
     }
     box.remove();
-    this.partHeights.set(part, h);
+    this.partHeights.set(key, h);
     return h;
   }
 

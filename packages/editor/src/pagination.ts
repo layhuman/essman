@@ -26,13 +26,13 @@ import { noteReference } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
+import type { PageGeometry } from "./stylesheet.js";
 
 export interface PageMetrics {
-  /** All in CSS pixels at zoom 1. */
-  pageHeight: number;
-  marginTop: number;
-  marginBottom: number;
+  /** Gap between pages, in CSS pixels at zoom 1. */
   gap: number;
+  /** Page size and margins of a section (points). */
+  geometry(sectPr: XElement | undefined): PageGeometry;
 }
 
 export interface Spacer {
@@ -69,6 +69,10 @@ export interface PageInfo {
   section: number;
   /** True if this is the first page of its section. */
   sectionStart: boolean;
+  /** Top of the paper, in CSS px from the top of the first page (pages of a section share a size). */
+  top: number;
+  /** The page's size and margins (its section's). */
+  geometry: PageGeometry;
 }
 
 export interface LayoutResult {
@@ -281,6 +285,9 @@ class PaginationView {
   private run() {
     const dom = this.view.dom as HTMLElement;
     if (!dom.isConnected || typeof dom.getBoundingClientRect !== "function") return this.settle();
+    // Not displayed (e.g. hidden while print copies stand in for it): keep the last layout.
+    // (jsdom, used in tests, never lays anything out.)
+    if (dom.getClientRects().length === 0 && !/jsdom/i.test(dom.ownerDocument.defaultView?.navigator.userAgent ?? "")) return this.settle();
     fitLabels(dom);
     fitTabs(dom, this.host.tabSheet());
     const metrics = this.host.metrics();
@@ -348,12 +355,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const pm = view.dom as HTMLElement;
   const pmRect = pm.getBoundingClientRect();
   const scale = pm.offsetHeight ? pmRect.height / pm.offsetHeight || 1 : 1;
-  const bodyH = (m.pageHeight - m.marginTop - m.marginBottom) * scale;
-  const P = (m.pageHeight + m.gap) * scale;
-  /** Paper edge between page k-1 and page k, minus the top margin (natural coordinates start at page 0's body). */
-  const pageBase = (k: number) => k * P;
-  /** Bottom edge of page k's paper. */
-  const paperEnd = (k: number) => k * P + bodyH + m.marginBottom * scale;
+  const PX = 96 / 72;
 
   // Existing spacers, to convert measurements to natural coordinates.
   const existing = [...pm.querySelectorAll<HTMLElement>(".essman-spacer, .essman-repeat-header")]
@@ -378,14 +380,33 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   sections.push(finalSectPr);
 
   const spacers: Spacer[] = [];
-  const pages: PageInfo[] = [{ section: 0, sectionStart: true }];
+  // Each section's page size and margins; pages take their section's.
+  const geos = new Map<number, PageGeometry>();
+  const geoOf = (section: number) => {
+    let g = geos.get(section);
+    if (!g) geos.set(section, (g = m.geometry(sections[Math.min(section, sections.length - 1)])));
+    return g;
+  };
+  /** Where natural coordinates start: the top of the body's first line box area, from the first paper's top. */
+  const origin = (pm.offsetTop || geoOf(0).marginTopPt * PX) * scale;
+  const pages: PageInfo[] = [{ section: 0, sectionStart: true, top: 0, geometry: geoOf(0) }];
+  /** Paper top of page k (screen px from the first paper's top). */
+  const paperTop = (k: number) => pages[k].top * scale;
+  /** Top of page k's body before any header push (natural coordinates). */
+  const pageBase = (k: number) => paperTop(k) + pages[k].geometry.marginTopPt * PX * scale - origin;
+  /** Bottom edge of page k's paper (natural coordinates). */
+  const paperEnd = (k: number) => paperTop(k) + pages[k].geometry.heightPt * PX * scale - origin;
+  /** Height of page k's body between its margins. */
+  const bodyHeight = (k: number) => (pages[k].geometry.heightPt - pages[k].geometry.marginTopPt - pages[k].geometry.marginBottomPt) * PX * scale;
+  /** Where the page after k would start its body, if it were of k's section. */
+  const nextBase = (k: number) => paperEnd(k) + m.gap * scale + pages[k].geometry.marginTopPt * PX * scale;
   // Header/footer pushes per page, fetched when the page is created.
   const ext: { top: number; bottom: number }[] = [];
   const extentOf = (k: number) => (ext[k] ??= extents && pages[k] ? extents(pages, k, sections) : { top: 0, bottom: 0 });
   /** Top of page k's body. */
   const pageStart = (k: number) => pageBase(k) + extentOf(k).top * scale;
   /** Bottom of page k's body, before footnotes. */
-  const bodyEnd = (k: number) => pageBase(k) + bodyH - extentOf(k).bottom * scale;
+  const bodyEnd = (k: number) => pageBase(k) + bodyHeight(k) - extentOf(k).bottom * scale;
 
   // Footnotes: each reference is assigned to the page its line lands on, and
   // that page's body ends above its notes.
@@ -428,7 +449,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   const newPage = () => {
     k++;
-    pages[k] = { section, sectionStart: newSection };
+    const prev = pages[k - 1];
+    pages[k] = { section, sectionStart: newSection, top: prev.top + prev.geometry.heightPt * PX + m.gap, geometry: geoOf(section) };
     newSection = false;
   };
   /** Header rows to repeat above unit u when it starts page k, and their height. */
@@ -467,7 +489,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   };
   // A unit that starts in the gap or below the body (after an oversized unit) belongs to a later page.
   const settle = (actualTop: number) => {
-    while (actualTop >= bodyEnd(k) - EPS && actualTop >= pageBase(k + 1) - EPS) newPage();
+    while (actualTop >= bodyEnd(k) - EPS && actualTop >= nextBase(k) - EPS) newPage();
   };
 
   const measure = (u: Unit) => {
@@ -482,16 +504,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
-    // Spacers inside a table (before its first row) do not move the table itself.
-    if (u.table && !tableTops.has(u.table.pos)) tableTops.set(u.table.pos, rel(u.table.dom.getBoundingClientRect().top) + offset);
     let { top, bottom } = measure(u);
     const pPr = u.pPr ?? [];
     const forced = forceNext || (u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true);
     forceNext = false;
+    const firstRow = u.table && u.pos === u.table.pos + 1;
     if (forced && top > pageStart(k) + EPS) {
-      addSpacer(u.pos, "block", top);
+      // Before a table, the spacer goes before the table (not inside it).
+      addSpacer(firstRow ? u.table!.pos : u.pos, "block", firstRow ? rel(u.table!.dom.getBoundingClientRect().top) + offset : top);
       ({ top, bottom } = measure(u));
     }
+    // Spacers inside a table (before its first row) do not move the table itself.
+    if (u.table && !tableTops.has(u.table.pos)) tableTops.set(u.table.pos, rel(u.table.dom.getBoundingClientRect().top) + offset);
     settle(top);
     if (pushToBody(u, top)) ({ top, bottom } = measure(u));
     u.top = top;
@@ -527,7 +551,11 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       section++;
       newSection = true;
       const type = attr(elements(u.sectPr).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
-      if (type !== "continuous" && type !== "nextColumn") forceNext = true;
+      // A continuous break to a different page size or orientation starts a new page (as in Word).
+      const a = geoOf(section - 1);
+      const b = geoOf(section);
+      const resized = Math.abs(a.widthPt - b.widthPt) > 0.5 || Math.abs(a.heightPt - b.heightPt) > 0.5;
+      if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = true;
       else newSection = false;
     }
   }
@@ -804,7 +832,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     return Math.round((t2.top - t1.top) / lh) + 1;
   }
 
-  if (!pages.length) pages.push({ section: 0, sectionStart: true });
+  if (!pages.length) pages.push({ section: 0, sectionStart: true, top: 0, geometry: geoOf(0) });
   const footnotes: string[][] = pages.map(() => []);
   for (const r of [...refs].sort((a, b) => a.pos - b.pos)) {
     if (r.page >= 0 && r.page < pages.length && !footnotes[r.page].includes(r.id)) footnotes[r.page].push(r.id);

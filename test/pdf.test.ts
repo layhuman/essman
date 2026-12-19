@@ -27,23 +27,49 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
   afterAll(async () => { await renderer?.close(); });
 
   it("renders a .docx to a PDF with the editor's page count and page size", async () => {
-    const { pdf, pages, widthPt, heightPt } = await renderer.render(legalAgreementDocx());
+    const { pdf, pages, pageSizes } = await renderer.render(legalAgreementDocx());
     expect(Buffer.from(pdf.slice(0, 5)).toString()).toBe("%PDF-");
     expect(pages).toBeGreaterThan(0);
     expect(pageCount(pdf)).toBe(pages);
     const boxes = [...Buffer.from(pdf).toString("latin1").matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)];
     expect(boxes.length).toBe(pages);
-    for (const [, w, h] of boxes) {
+    // A Letter section, then an A4 one: each page printed at its section's size.
+    expect(new Set(pageSizes.map((s) => s.widthPt))).toEqual(new Set([612, 595.3]));
+    boxes.forEach(([, w, h], i) => {
       // Chromium rounds the page size to whole device pixels.
-      expect(Math.abs(+w - widthPt)).toBeLessThan(1);
-      expect(Math.abs(+h - heightPt)).toBeLessThan(1);
-    }
+      expect(Math.abs(+w - pageSizes[i].widthPt)).toBeLessThan(1);
+      expect(Math.abs(+h - pageSizes[i].heightPt)).toBeLessThan(1);
+    });
     expect(streams(pdf).length).toBeGreaterThan(0);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("keeps every line inside the page body when printed", async () => {
     const { pdf, pages } = await renderer.render(fidelityDocx());
     expectCleanPages(pdf, pages);
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("prints each section at its own page size and orientation", async () => {
+    const sect = (w: number, h: number, orient = "") => `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"${orient ? ` w:orient="${orient}"` : ""}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const para = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`;
+    const filler = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ".repeat(5);
+    const body =
+      Array.from({ length: 12 }, (_, i) => para(`PORTRAIT${i} ${filler}`)).join("") + para("ENDP", sect(12240, 15840)) +
+      Array.from({ length: 12 }, (_, i) => para(`LANDSCAPE${i} ${filler}`)).join("") + para("ENDL", sect(15840, 12240, "landscape")) +
+      Array.from({ length: 4 }, (_, i) => para(`AGAIN${i} ${filler}`)).join("");
+    const { pdf, pages, pageSizes } = await renderer.render(buildDocx(body));
+    expect(pageSizes.map((s) => s.widthPt)).toContain(792);
+    const ws = words(pdf);
+    expect(new Set(ws.map((w) => w.page)).size).toBe(pages);
+    for (const w of ws) {
+      const size = pageSizes[w.page];
+      expect([Math.round(w.pageW), Math.round(w.pageH)], `page ${w.page + 1} size`).toEqual([Math.round(size.widthPt), Math.round(size.heightPt)]);
+      // Inside that page's margins.
+      expect(w.yMin >= 70 && w.yMax <= w.pageH - 70 && w.xMin >= 70 && w.xMax <= w.pageW - 70, `"${w.text}" on page ${w.page + 1}`).toBe(true);
+      if (/^PORTRAIT|^AGAIN/.test(w.text)) expect(w.pageW).toBeLessThan(700);
+      if (/^LANDSCAPE/.test(w.text)) expect(w.pageW).toBeGreaterThan(700);
+    }
+    // Nothing lost or doubled.
+    expect(ws.filter((w) => /^(PORTRAIT|LANDSCAPE|AGAIN)\d+$/.test(w.text)).length).toBe(28);
   }, 90_000);
 
   it.skipIf(!hasPdftotext())("prints rows split across pages inside the page bodies, without borders in the margins", async () => {
