@@ -4,8 +4,17 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ## Context for a new agent (read once)
 
-- **State (2026-12-19):** phases 1 and 2 are on `main`; phase 2.5 steps 1–4 are on the branch `phase-2.5`. Nothing is pushed or published, and no remote is configured.
+- **State (2026-12-19):** phases 1 and 2 are on `main`; phase 2.5 steps 1–4 are on the branch `phase-2.5`. Nothing is pushed or published; `origin` is `layhuman/essman`, which is public.
 - **Where to start:** [architecture.md](../architecture.md) for how it works, [testing-and-debugging.md](../testing-and-debugging.md) for checks and known failure modes.
+
+---
+
+## 2026-12-19 Direct: GitHub tracker
+
+- **What changed:** `origin` added; the board `essman` (project 2) created with the roadmap's statuses; issues #1–#20 created, one for every roadmap row. IDs are in the roadmap's tracker block. The AI credit lines were removed from the five earlier commits, so their hashes changed.
+- **Verification:** `pnpm verify`; every issue is on the board with its owner and the status of its row. After the rewrite, content, authors and dates of every commit are unchanged.
+- **Review:** author's second pass; no independent reviewer.
+- **Next:** `S1`.
 
 ---
 
