@@ -12,6 +12,8 @@ html,body{margin:0;padding:0;background:#fff}
 .essman-hf{opacity:1!important}
 .ProseMirror-gapcursor,.ProseMirror-yjs-cursor,.essman-page-break,.essman-column-break{display:none!important}
 .ProseMirror-selectednode{outline:none!important}
+.essman-root table{-webkit-mask-image:none!important;mask-image:none!important}
+.essman-table-covers{display:block!important}
 `;
 }
 

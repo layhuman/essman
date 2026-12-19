@@ -386,6 +386,20 @@ export const insertPageBreak: Command = (state, dispatch) => {
   return true;
 };
 
+/**
+ * Insert a field (w:fldSimple) such as "PAGE" or "NUMPAGES", showing
+ * `result` until it is updated (headers and footers fill page numbers in).
+ */
+export function insertField(instr: string, result = "1"): Command {
+  return (state, dispatch) => {
+    if (!result) return false;
+    const marks = state.storedMarks ?? state.selection.$from.marks();
+    const field = state.schema.marks.field.create({ a: { "w:instr": ` ${instr.trim()} ` } });
+    dispatch?.(state.tr.replaceSelectionWith(state.schema.text(result, field.addToSet(marks)), false).scrollIntoView());
+    return true;
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Tables, images, links
 // ---------------------------------------------------------------------------

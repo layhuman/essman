@@ -1,13 +1,14 @@
 /**
  * Page frames behind the text: white pages, headers and footers.
  *
- * Headers/footers are read-only renders of their parts (header1.xml, ...)
- * with PAGE / NUMPAGES fields filled in per page.
+ * Headers/footers are renders of their parts (header1.xml, ...) with PAGE /
+ * NUMPAGES fields filled in per page. The one being edited (see story.ts) is
+ * left empty here: its editor sits above the body at the same place.
  */
 import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
 import { formatNumber, type XElement, attr, textContent, getProp, twipsToPt } from "@essman/ooxml";
 import { schema, findImageRef, strutSizePt } from "@essman/model";
-import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, convertPartBlocks, convertNoteBlocks, getMedia } from "@essman/docx";
+import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, readStory, convertNoteBlocks, getMedia } from "@essman/docx";
 import type { LayoutResult } from "./pagination.js";
 import type { PageGeometry } from "./stylesheet.js";
 import { paragraphTabStops, effectivePPr } from "./format.js";
@@ -40,6 +41,8 @@ export class PageFrames {
   private noteCache = new Map<string, PMNode[]>();
   private infoCache = new WeakMap<object, SectionInfo[]>();
   private lastKey = "";
+  /** The header/footer being edited elsewhere: its box is left empty. */
+  private held?: { page: number; kind: "header" | "footer" };
 
   constructor(private surface: HTMLElement, private host: FramesHost) {
     this.el = surface.ownerDocument.createElement("div");
@@ -54,6 +57,46 @@ export class PageFrames {
     this.lastKey = "";
     this.partHeights.clear();
     this.noteHeights.clear();
+  }
+
+  /** Forget one header/footer part's content (after it was edited). */
+  invalidatePart(part: string) {
+    this.partCache.delete(part);
+    this.partHeights.delete(part);
+    this.lastKey = "";
+  }
+
+  /** Leave page `page`'s header or footer box empty (it is being edited), or stop. */
+  hold(target: { page: number; kind: "header" | "footer" } | undefined) {
+    this.held = target;
+    this.lastKey = "";
+  }
+
+  /**
+   * Which header/footer page k shows: the part (if any, after inheritance
+   * from earlier sections), and the reference type and section that would
+   * declare one.
+   */
+  slotAt(layout: LayoutResult, k: number, kind: "header" | "footer"): { part?: string; type: HeaderFooterType; section: number; number: string } | undefined {
+    const page = layout.pages[k];
+    if (!page) return undefined;
+    const d = this.host.document();
+    const infos = layout.sections.map((s) => sectionInfo(d, s));
+    const numbers = pageNumbers(layout, infos);
+    const pageNumber = parseInt(numbers[k], 10) || k + 1;
+    const evenOdd = this.host.context().evenAndOddHeaders;
+    return {
+      part: pickPart(infos, page.section, kind, page.sectionStart, evenOdd, pageNumber),
+      type: slotType(infos[page.section], page.sectionStart, evenOdd, pageNumber),
+      section: page.section,
+      number: numbers[k],
+    };
+  }
+
+  /** Header/footer distance from the paper edge of page k's section, in points. */
+  distanceAt(layout: LayoutResult, k: number, kind: "header" | "footer"): number {
+    const page = layout.pages[k];
+    return distance(page ? layout.sections[page.section] : undefined, kind);
   }
 
   /** Forget cached header/footer content and pictures (after the package changes). */
@@ -80,7 +123,7 @@ export class PageFrames {
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
     const noteLabels = layout.footnotes.map((ids) => ids.map((id) => this.host.footnoteLabel(id)));
-    const key = JSON.stringify([n, gap, g, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels]);
+    const key = JSON.stringify([n, gap, g, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels, this.held]);
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -108,8 +151,12 @@ export class PageFrames {
           right: `${g.marginRightPt}pt`,
           [kind === "header" ? "top" : "bottom"]: `${dist}pt`,
         });
-        box.appendChild(this.renderPart(part, fields, ctx));
         f.appendChild(box);
+        if (this.held?.page === i && this.held.kind === kind) {
+          box.classList.add("essman-hf-held");
+          continue;
+        }
+        box.appendChild(this.renderPart(part, fields, ctx));
         placePageAnchors(box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => f.getBoundingClientRect().top);
       }
       const notes = layout.footnotes[i] ?? [];
@@ -237,7 +284,8 @@ export class PageFrames {
   private renderPart(part: string, fields: { page: string; numPages: string }, ctx: DocumentContext): Node {
     let blocks = this.partCache.get(part);
     if (!blocks) {
-      blocks = convertPartBlocks(this.host.document().pkg, part);
+      blocks = [];
+      readStory(this.host.document().pkg, part).forEach((b) => blocks!.push(b));
       this.partCache.set(part, blocks);
     }
     return this.renderBlocks(blocks, part, fields, ctx);
@@ -360,13 +408,18 @@ function lastMarginBottom(el: HTMLElement): number {
   return last ? parseFloat(getComputedStyle(last).marginBottom) || 0 : 0;
 }
 
+/** The header/footer reference type a page uses. */
+function slotType(info: SectionInfo | undefined, firstOfSection: boolean, evenOdd: boolean, pageNumber: number): HeaderFooterType {
+  if (info?.titlePg && firstOfSection) return "first";
+  if (evenOdd && pageNumber % 2 === 0) return "even";
+  return "default";
+}
+
 /** Choose the header/footer part for a page, with Word's inheritance between sections. */
 function pickPart(infos: SectionInfo[], section: number, kind: "header" | "footer", firstOfSection: boolean, evenOdd: boolean, pageNumber: number): string | undefined {
   const info = infos[section];
   if (!info) return undefined;
-  let type: HeaderFooterType = "default";
-  if (info.titlePg && firstOfSection) type = "first";
-  else if (evenOdd && pageNumber % 2 === 0) type = "even";
+  const type = slotType(info, firstOfSection, evenOdd, pageNumber);
   for (let s = section; s >= 0; s--) {
     const refs = kind === "header" ? infos[s].headers : infos[s].footers;
     if (refs[type]) return refs[type];

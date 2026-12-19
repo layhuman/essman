@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { inflateSync } from "node:zlib";
-import { hasPdftotext, fidelityDocx, expectCleanPages, words } from "./pdf-words.js";
+import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
 import { buildDocx, footnoteXml, footnoteRefRun } from "./build-docx.js";
 import { PdfRenderer } from "@essman/pdf";
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -44,6 +44,24 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
   it.skipIf(!hasPdftotext())("keeps every line inside the page body when printed", async () => {
     const { pdf, pages } = await renderer.render(fidelityDocx());
     expectCleanPages(pdf, pages);
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("prints rows split across pages inside the page bodies, without borders in the margins", async () => {
+    const filler = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ".repeat(9);
+    const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc>`;
+    const rows = Array.from({ length: 12 }, (_, i) => `<w:tr>${cell(`R${i}`, 2000)}${cell(`${filler}END${i}`, 7000)}</w:tr>`).join("");
+    const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="000000"/><w:left w:val="single" w:sz="8" w:space="0" w:color="000000"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="000000"/><w:right w:val="single" w:sz="8" w:space="0" w:color="000000"/><w:insideH w:val="single" w:sz="8" w:space="0" w:color="000000"/><w:insideV w:val="single" w:sz="8" w:space="0" w:color="000000"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="7000"/></w:tblGrid>${rows}</w:tbl>`;
+    const { pdf, pages } = await renderer.render(buildDocx(table + "<w:p/>"));
+    expect(pages).toBeGreaterThan(1);
+    const ws = words(pdf);
+    const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
+    expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+    expect(ws.filter((w) => /^(R\d+|.*END\d+)$/.test(w.text)).length).toBe(24); // nothing lost or doubled
+    for (let k = 0; k < pages - 1; k++) {
+      // Bottom margin of page k and top margin of page k+1: no cell borders.
+      expect(darkPixelsOnLine(pdf, k, 792 - 36), `bottom margin of page ${k + 1}`).toEqual([]);
+      expect(darkPixelsOnLine(pdf, k + 1, 36), `top margin of page ${k + 2}`).toEqual([]);
+    }
   }, 90_000);
 
   it.skipIf(!hasPdftotext())("prints each footnote at the bottom of the page with its reference", async () => {

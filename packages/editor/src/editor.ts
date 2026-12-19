@@ -18,11 +18,12 @@ import { ySyncPlugin, yCursorPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, 
 import type { Awareness } from "y-protocols/awareness";
 import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
-  type ListKind, type ParsedXml,
+  type ListKind, type ParsedXml, type PropList,
 } from "@essman/ooxml";
 import { schema, withClipboardData, restoreAtomMarks } from "@essman/model";
 import {
-  type EssmanDocument, type DocumentContext, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
+  type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
+  addHeaderFooterPart, withStoryReference, setFinalSectPr,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, type PageGeometry } from "./stylesheet.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
@@ -35,6 +36,7 @@ import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
+import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
 
 export interface CollabOptions {
   ydoc: Y.Doc;
@@ -116,6 +118,9 @@ export class EssmanEditor implements C.CommandHost {
   private gap: number;
   private frames?: PageFrames;
   private lastLayout?: LayoutResult;
+  /** Above the body: holds the header/footer being edited. */
+  private storyLayer?: HTMLElement;
+  private story?: StoryEditor;
 
   constructor(mount: HTMLElement, opts: EditorOptions = {}) {
     this.opts = opts;
@@ -153,7 +158,8 @@ export class EssmanEditor implements C.CommandHost {
     const self = this;
     this.view = new EditorView(this.page, {
       state: this.createState(this.documentState.doc),
-      editable: () => opts.editable !== false,
+      // Not while a header or footer is being edited.
+      editable: () => opts.editable !== false && !this.story,
       nodeViews: { opaque_inline: opaqueInlineView(this) },
       clipboardSerializer: clipboardSerializer(),
       dispatchTransaction(this: EditorView, tr) {
@@ -165,6 +171,13 @@ export class EssmanEditor implements C.CommandHost {
       },
       attributes: { spellcheck: "true", lang: "en", "data-tab-scope": `${this.scopeClass}-body` },
     });
+    if (this.paged) {
+      this.storyLayer = mount.ownerDocument.createElement("div");
+      this.storyLayer.className = "essman-story-layer";
+      this.page.appendChild(this.storyLayer);
+      this.page.addEventListener("dblclick", this.onDoubleClick, true);
+      this.page.addEventListener("mousedown", this.onMouseDown, true);
+    }
     this.ready = true;
   }
 
@@ -234,7 +247,21 @@ export class EssmanEditor implements C.CommandHost {
       plugins.push(history());
     }
     plugins.push(
-      keymap({
+      this.editingKeymap(undo, redo),
+      keymap(baseKeymap),
+      dropCursor(),
+      gapCursor(),
+      layoutPlugin(() => this.ctx),
+      paginationPlugin(this.paginationHost()),
+      atomMarksPlugin(),
+      ...(this.opts.plugins ?? []),
+    );
+    return EditorState.create({ schema, doc: collab ? undefined : doc, plugins });
+  }
+
+  /** Word's editing shortcuts (shared by the body and header/footer editors). */
+  private editingKeymap(undo: Command, redo: Command): Plugin {
+    return keymap({
         "Mod-z": undo,
         "Mod-y": redo,
         "Mod-Shift-z": redo,
@@ -257,16 +284,7 @@ export class EssmanEditor implements C.CommandHost {
         Tab: chainCommands(C.changeListLevel(this, 1), goToCell(1), C.insertTab),
         "Shift-Tab": chainCommands(C.changeListLevel(this, -1), goToCell(-1)),
         Backspace: C.backspaceList,
-      }),
-      keymap(baseKeymap),
-      dropCursor(),
-      gapCursor(),
-      layoutPlugin(() => this.ctx),
-      paginationPlugin(this.paginationHost()),
-      atomMarksPlugin(),
-      ...(this.opts.plugins ?? []),
-    );
-    return EditorState.create({ schema, doc: collab ? undefined : doc, plugins });
+      });
   }
 
   private styleShortcut(level: number): Command {
@@ -306,6 +324,8 @@ export class EssmanEditor implements C.CommandHost {
       },
       onLayout: (result) => {
         this.lastLayout = result;
+        if (this.story && this.story.target.page >= result.pages.length) this.closeHeaderFooter(false);
+        this.story?.place();
         this.frames?.render(result);
         this.opts.onLayout?.(this);
       },
@@ -354,6 +374,7 @@ export class EssmanEditor implements C.CommandHost {
    * convert to PDF (each page is exactly one printed page).
    */
   async printableHtml(): Promise<string> {
+    this.closeHeaderFooter(false);
     if (!this.paged) throw new Error("printableHtml() needs the print layout");
     const prevGap = this.gap;
     this.gap = 0;
@@ -377,6 +398,7 @@ export class EssmanEditor implements C.CommandHost {
    * renderer. Resolves to a function that restores the screen layout.
    */
   async printLayout(): Promise<() => void> {
+    this.closeHeaderFooter(false);
     if (!this.paged) throw new Error("printLayout() needs the print layout");
     const prevGap = this.gap;
     this.gap = 0;
@@ -497,6 +519,7 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Replace the document being edited. */
   load(document: EssmanDocument | Uint8Array | ArrayBuffer) {
+    this.closeHeaderFooter(false);
     const d = document instanceof Uint8Array || document instanceof ArrayBuffer ? importDocx(document) : document;
     if (this.opts.collab && this.yparts) {
       const ydoc = this.opts.collab.ydoc;
@@ -523,15 +546,180 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Run a ProseMirror command against the editor. */
   exec(command: Command): boolean {
-    const ok = command(this.view.state, this.view.dispatch, this.view);
-    this.view.focus();
+    const view = this.activeView;
+    const ok = command(view.state, view.dispatch, view);
+    view.focus();
     return ok;
   }
 
+  /** The view being edited: the body, or the header/footer being edited. */
+  get activeView(): EditorView {
+    return this.story?.view ?? this.view;
+  }
+
+  // -------------------------------------------------------------------------
+  // Headers and footers
+  // -------------------------------------------------------------------------
+
+  /** The header or footer being edited, if any. */
+  get headerFooter(): StoryTarget | null {
+    return this.story?.target ?? null;
+  }
+
+  /**
+   * Edit page `page`'s header or footer in place (print layout only), as a
+   * double-click on it does. A page without one gets a new, empty one.
+   * Changes apply to every page showing the same part.
+   */
+  editHeaderFooter(kind: StoryKind, page = 0): boolean {
+    const layout = this.lastLayout;
+    if (!this.frames || !layout || !this.storyLayer || this.opts.editable === false) return false;
+    const slot = this.frames.slotAt(layout, page, kind);
+    if (!slot) return false;
+    if (this.story?.target.page === page && this.story.target.kind === kind) {
+      this.story.view.focus();
+      return true;
+    }
+    this.closeHeaderFooter(false);
+    const part = slot.part ?? this.createHeaderFooter(kind, slot.type, slot.section, layout);
+    const frames = this.frames;
+    frames.hold({ page, kind });
+    this.story = new StoryEditor(this.storyLayer, { kind, page, part }, {
+      document: () => this.documentState,
+      geometry: () => this.geometry,
+      distancePt: () => (this.lastLayout ? frames.distanceAt(this.lastLayout, page, kind) : 36),
+      pitchPx: () => this.geometry.heightPt * (96 / 72) + this.gap,
+      fields: () => ({ page: slot.number, numPages: String(layout.pages.length) }),
+      plugins: () => this.storyPlugins(),
+      tabSheet: () => this.tabSheet(),
+      tabScope: `${this.scopeClass}-story`,
+      changed: () => {
+        frames.invalidatePart(part);
+        this.relayout();
+        this.opts.onChange?.(this);
+      },
+      updated: () => this.opts.onUpdate?.(this),
+    });
+    this.root.classList.add("essman-story-mode");
+    this.view.setProps({});
+    this.relayout();
+    this.story.view.focus();
+    this.opts.onUpdate?.(this);
+    return true;
+  }
+
+  /** Stop editing the header or footer and return to the body. */
+  closeHeaderFooter(focusBody = true) {
+    const story = this.story;
+    if (!story) return;
+    this.story = undefined;
+    story.destroy();
+    this.frames?.hold(undefined);
+    this.frames?.invalidatePart(story.target.part);
+    this.root.classList.remove("essman-story-mode");
+    this.view.setProps({});
+    this.relayout();
+    if (focusBody) this.view.focus();
+    this.opts.onUpdate?.(this);
+  }
+
+  private storyPlugins(): Plugin[] {
+    return [
+      history(),
+      keymap({ Escape: () => (this.closeHeaderFooter(), true) }),
+      this.editingKeymap(pmUndo, pmRedo),
+      keymap(baseKeymap),
+      dropCursor(),
+      gapCursor(),
+      layoutPlugin(() => this.ctx),
+      atomMarksPlugin(),
+    ];
+  }
+
+  /**
+   * Add a header/footer part and reference it. A default one goes on the
+   * first section, so every later section without its own inherits it (as
+   * Word links sections to the previous one); first-page and even-page ones
+   * go on the page's own section.
+   */
+  private createHeaderFooter(kind: StoryKind, type: HeaderFooterType, section: number, layout: LayoutResult): string {
+    const d = this.documentState;
+    const { part, rId } = addHeaderFooterPart(d, kind);
+    const target = type === "default" ? 0 : section;
+    if (target >= layout.sections.length - 1) {
+      setFinalSectPr(d, withStoryReference(this.ctx.sectPr, kind, type, rId));
+    } else {
+      // A section ending at a paragraph: its w:sectPr is in that paragraph's properties.
+      let seen = 0;
+      let at = -1;
+      this.view.state.doc.forEach((n, pos) => {
+        if (at >= 0 || n.type.name !== "paragraph" || !getProp(n.attrs.pPr as PropList | null, "w:sectPr")) return;
+        if (seen++ === target) at = pos;
+      });
+      if (at >= 0) {
+        const node = this.view.state.doc.nodeAt(at)!;
+        const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? withStoryReference(e, kind, type, rId) : e));
+        this.view.dispatch(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false));
+      }
+    }
+    this.refreshContext();
+    return part;
+  }
+
+  /** The page and zone (header area, footer area or body) at a pointer position. */
+  private zoneAt(e: MouseEvent): { page: number; zone: StoryKind | "body" } | null {
+    const layout = this.lastLayout;
+    if (!this.frames || !layout) return null;
+    const rect = this.page.getBoundingClientRect();
+    const scale = this.page.offsetHeight ? rect.height / this.page.offsetHeight || 1 : 1;
+    const y = (e.clientY - rect.top) / scale;
+    const px = 96 / 72;
+    const g = this.geometry;
+    const pageH = g.heightPt * px;
+    const k = Math.floor(y / (pageH + this.gap));
+    const yIn = y - k * (pageH + this.gap);
+    if (k < 0 || k >= layout.pages.length || yIn > pageH) return null;
+    const ext = this.frames.extents(layout.pages, k, layout.sections);
+    const zone = yIn < g.marginTopPt * px + ext.top ? "header" : yIn > pageH - g.marginBottomPt * px - ext.bottom ? "footer" : "body";
+    return { page: k, zone };
+  }
+
+  /**
+   * A press in a header or footer area is not a click in the body (which
+   * would move the cursor to the nearest text, possibly scrolling away from
+   * the double-click that follows). Word ignores a single click there too.
+   */
+  private onMouseDown = (e: MouseEvent) => {
+    if (this.opts.editable === false || this.story?.box.contains(e.target as Node)) return;
+    const at = this.zoneAt(e);
+    if (at && at.zone !== "body") {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  /** Double-click on a header or footer area edits it; on the body, returns to the body. */
+  private onDoubleClick = (e: MouseEvent) => {
+    if (this.opts.editable === false || this.story?.box.contains(e.target as Node)) return;
+    const at = this.zoneAt(e);
+    if (!at) return;
+    if (at.zone === "body") {
+      if (this.story) {
+        e.preventDefault();
+        this.closeHeaderFooter();
+      }
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    this.editHeaderFooter(at.zone, at.page);
+  };
+
+
   /** Convenience wrappers for toolbar buttons. */
   readonly commands = {
-    undo: () => this.exec(this.opts.collab ? yUndo : pmUndo),
-    redo: () => this.exec(this.opts.collab ? yRedo : pmRedo),
+    undo: () => this.exec(this.opts.collab && !this.story ? yUndo : pmUndo),
+    redo: () => this.exec(this.opts.collab && !this.story ? yRedo : pmRedo),
     bold: () => this.exec(C.toggleRunFlag(this, "w:b")),
     italic: () => this.exec(C.toggleRunFlag(this, "w:i")),
     underline: () => this.exec(C.toggleUnderline(this)),
@@ -552,6 +740,11 @@ export class EssmanEditor implements C.CommandHost {
     numberedList: () => this.exec(C.toggleList(this, "decimal")),
     legalList: () => this.exec(C.toggleList(this, "legal")),
     pageBreak: () => this.exec(C.insertPageBreak),
+    /** A field such as "PAGE" or "NUMPAGES" (page numbers in headers and footers). */
+    field: (instr: string) => this.exec(C.insertField(instr)),
+    editHeader: (page = 0) => this.editHeaderFooter("header", page),
+    editFooter: (page = 0) => this.editHeaderFooter("footer", page),
+    closeHeaderFooter: () => this.closeHeaderFooter(),
     table: (rows: number, cols: number) => this.exec(C.insertTable(this, rows, cols)),
     image: (bytes: Uint8Array, ext: string, widthPx: number, heightPx: number) => this.exec(C.insertImage(this, bytes, ext, widthPx, heightPx)),
     link: (href: string | null) => this.exec(C.setLink(this, href)),
@@ -559,7 +752,7 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Formatting at the cursor, for toolbars. */
   formatState(): FormatState {
-    const state = this.view.state;
+    const state = this.activeView.state;
     const { $from, empty } = state.selection;
     const para = $from.parent.type.name === "paragraph" ? $from.parent : null;
     let marks = state.storedMarks ?? $from.marks();
@@ -576,7 +769,7 @@ export class EssmanEditor implements C.CommandHost {
     const jc = getPropVal(pPr, "w:jc");
     const link = marks.find((m) => m.type.name === "link");
     const color = getPropVal(rPr, "w:color");
-    const undoManager = this.opts.collab ? (yUndoPluginKey.getState(state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined)?.undoManager : undefined;
+    const undoManager = this.opts.collab && !this.story ? (yUndoPluginKey.getState(state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined)?.undoManager : undefined;
     return {
       bold: onOff(rPr, "w:b") === true,
       italic: onOff(rPr, "w:i") === true,
@@ -612,10 +805,14 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   focus() {
-    this.view.focus();
+    this.activeView.focus();
   }
 
   destroy() {
+    this.story?.destroy();
+    this.story = undefined;
+    this.page.removeEventListener("dblclick", this.onDoubleClick, true);
+    this.page.removeEventListener("mousedown", this.onMouseDown, true);
     for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
     this.frames?.destroy();
     this.view.destroy();

@@ -196,6 +196,21 @@ const nodes: Record<string, NodeSpec> = {
   },
 
   /** Block-level content kept verbatim (content controls, body-level bookmarks, ...). */
+  /**
+   * A block-level content control (w:sdt) whose content is editable blocks.
+   * `sdtPr` / `sdtEndPr` are the control's properties, kept verbatim.
+   */
+  sdt_block: {
+    group: "block",
+    content: "block+",
+    defining: true,
+    attrs: { sdtPr: { default: null }, sdtEndPr: { default: null }, xa: { default: null } },
+    parseDOM: [{ tag: "div.essman-sdt", getAttrs: (dom) => readData(dom) ?? {} }],
+    toDOM(node): DOMOutputSpec {
+      return ["div", { class: "essman-sdt", ...dataAttrs(node.attrs) }, 0];
+    },
+  },
+
   opaque_block: {
     group: "block",
     atom: true,

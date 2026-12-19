@@ -7,3 +7,4 @@ coverage/
 fixtures/private/*
 !fixtures/private/README.md
 test-output/
+*.tsbuildinfo

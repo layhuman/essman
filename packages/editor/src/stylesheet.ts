@@ -122,6 +122,17 @@ export const BASE_CSS = `
 .essman-spacer{display:block;pointer-events:none;user-select:none}
 .essman-spacer-inline{display:inline-block;width:100%;vertical-align:top;line-height:0}
 span.essman-spacer-tail{display:block;text-indent:0}
+tr.essman-repeat-header{pointer-events:none;user-select:none}
+.essman-story-layer{position:absolute;inset:0;z-index:2;pointer-events:none}
+.essman-hf.essman-hf-editing{pointer-events:auto;opacity:1!important;outline:1px dashed #5b8def;outline-offset:4px}
+.essman-hf-editing::after{content:attr(data-label);position:absolute;right:100%;margin-right:10px;font:11px/18px system-ui,sans-serif;background:#e8f0fe;color:#1a4fb5;padding:0 6px;border-radius:2px;pointer-events:none;white-space:nowrap}
+.essman-header.essman-hf-editing::after{bottom:-4px}
+.essman-footer.essman-hf-editing::after{top:-4px}
+.essman-hf-editing>.ProseMirror{outline:none;min-height:1lh}
+.essman-root.essman-story-mode .essman-page>.ProseMirror{opacity:.5}
+.essman-table-covers{display:none;position:relative;height:0;pointer-events:none}
+.essman-table-covers>div{position:absolute;left:-48px;right:-48px;background:#fff}
+@media print{.essman-root table{-webkit-mask-image:none!important;mask-image:none!important}.essman-table-covers{display:block}}
 tr.essman-spacer-row>td{border:none!important;padding:0!important;background:transparent!important}
 .essman-root.essman-paged .essman-page-break{display:inline;border:0;margin:0;height:auto}
 .essman-root.essman-paged .essman-page-break::after{display:none}

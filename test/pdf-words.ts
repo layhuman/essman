@@ -28,6 +28,26 @@ export function pixelAt(pdf: Uint8Array, page: number, xPt: number, yPt: number,
   }
 }
 
+/** Whether any pixel on the horizontal line y = yPt of a PDF page (0-based) is darker than `threshold`. */
+export function darkPixelsOnLine(pdf: Uint8Array, page: number, yPt: number, dpi = 72, threshold = 160): number[] {
+  const dir = mkdtempSync(join(tmpdir(), "essman-px-"));
+  try {
+    writeFileSync(join(dir, "a.pdf"), pdf);
+    const ppm = execFileSync("pdftoppm", ["-r", String(dpi), "-f", String(page + 1), "-l", String(page + 1), join(dir, "a.pdf")], { maxBuffer: 64 << 20 });
+    const header = ppm.subarray(0, 32).toString("latin1").match(/^P6\s+(\d+)\s+(\d+)\s+255\s/)!;
+    const w = +header[1];
+    const y = Math.floor((yPt * dpi) / 72);
+    const out: number[] = [];
+    for (let x = 0; x < w; x++) {
+      const at = header[0].length + (y * w + x) * 3;
+      if (Math.min(ppm[at], ppm[at + 1], ppm[at + 2]) < threshold) out.push((x * 72) / dpi);
+    }
+    return out;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export interface Word { page: number; text: string; yMin: number; yMax: number; pageH: number }
 
 /** Word boxes per page, via poppler's pdftotext -bbox. */

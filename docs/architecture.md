@@ -119,6 +119,22 @@ keep-with-next chains, keep-lines-together and widow/orphan control (with
 binary search over `coordsAtPos` to find line boundaries). Vertically merged
 rows are moved as a group.
 
+Tables continue across pages the way Word's do:
+
+- Header rows (`w:tblHeader`) repeat: the row spacer where a table continues on
+  a new page carries the header rows' positions, and the decoration adds
+  non-editable copies of their rendered rows after it (keyed on the rows'
+  content, so edits show up in the copies). Measurement subtracts the copies
+  like any spacer.
+- A row that does not fit splits between lines unless it has `w:cantSplit`.
+  In each cell, the first line below the body gets an inline spacer that moves
+  it to the next page's body, repeated for rows taller than a page. If no cell
+  would keep a line on the page, the row moves instead.
+- The table is masked where a split row crosses the page edge, so cell borders
+  do not run through the margins and the gap. Chromium paints a mask again on
+  each printed fragment, so print turns the mask off and lays white covers over
+  those margin bands instead.
+
 Each page's body starts below its header when the header reaches past the
 top margin (`PageFrames.extents`: header distance + measured header height,
 floating pictures excluded), and likewise above a tall footer; pagination asks
@@ -140,10 +156,22 @@ size, the paragraph font size is the smallest of them), and
 `w:contextualSpacing` drops the space between neighbouring paragraphs of the
 same style.
 
-Headers and footers are separate read-only renders of their parts
-(`header1.xml`, ...), chosen per page with Word's rules (first page,
-even/odd, inheritance from earlier sections), with `PAGE`, `NUMPAGES` and
-`SECTIONPAGES` filled in.
+Headers and footers are separate renders of their parts (`header1.xml`,
+...), chosen per page with Word's rules (first page, even/odd, inheritance
+from earlier sections), with `PAGE`, `NUMPAGES` and `SECTIONPAGES` filled in.
+
+Editing one (`editHeaderFooter`, or a double-click on its area) opens a
+second ProseMirror view (`StoryEditor`) over the part's content, in a layer
+above the body at the header's position on that page; the frame leaves that
+page's box empty and the body is dimmed and read-only. `readStory` converts
+the part losslessly (block content controls become `sdt_block` nodes, which
+Word's page-number galleries use) and every change is written back with
+`writeStory`, so the other pages, the header's push on the body and export
+see it at once. Presses in header and footer areas never reach the body
+view. A page without a header gets a new part (`addHeaderFooterPart`) in
+the Header/Footer style; a default one is referenced from the first section,
+so later sections inherit it as Word links sections to the previous one.
+Commands, `formatState` and undo act on whichever view is being edited.
 
 ## Printing and PDF
 

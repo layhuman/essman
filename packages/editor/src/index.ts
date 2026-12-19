@@ -1,4 +1,5 @@
 export { EssmanEditor, type EditorOptions, type CollabOptions, type FormatState, type StyleOption } from "./editor.js";
+export { type StoryKind, type StoryTarget } from "./story.js";
 export * as commands from "./commands.js";
 export * as tableCommands from "./tables.js";
 export { documentCss, pageGeometry, BASE_CSS, type PageGeometry } from "./stylesheet.js";

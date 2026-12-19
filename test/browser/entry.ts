@@ -25,28 +25,39 @@ function inspect(editor: EssmanEditor) {
     if (!ok) violations.push(`${what} [${top.toFixed(1)}, ${bottom.toFixed(1)}] page ${page} body [${(page * P).toFixed(1)}, ${(page * P + bodyH).toFixed(1)}]`);
     lines.push({ top, bottom, block, page });
   };
+  /** Lines of a paragraph element. */
+  const paraLines = (dom: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(dom);
+    // Floating pictures are not lines; their rects would merge the lines they overlap.
+    const pics = [...dom.querySelectorAll(".essman-anchor")].map((a) => a.getBoundingClientRect());
+    const inPic = (r: DOMRect) => pics.some((a) => r.left >= a.left - 1 && r.right <= a.right + 1 && r.top >= a.top - 1 && r.bottom <= a.bottom + 1);
+    const rects = [...range.getClientRects()].filter((r) => r.height > 0 && !isSpacer(r) && !inPic(r));
+    const grouped: { top: number; bottom: number }[] = [];
+    for (const r of rects.sort((a, b) => a.top - b.top)) {
+      const last = grouped[grouped.length - 1];
+      if (last && r.top < last.bottom - 2) last.bottom = Math.max(last.bottom, r.bottom);
+      else grouped.push({ top: r.top, bottom: r.bottom });
+    }
+    return grouped;
+  };
   let block = 0;
   editor.view.state.doc.forEach((node, offset) => {
     const dom = editor.view.nodeDOM(offset) as HTMLElement;
     if (node.type.name === "table") {
+      // Repeated header rows are placed whole; other rows may split between lines.
       for (const tr of dom.querySelectorAll(":scope > tbody > tr:not(.essman-spacer)")) {
-        const r = tr.getBoundingClientRect();
-        place(r.top - pmTop, r.bottom - pmTop, block, `row in block ${block}`);
+        if (tr.classList.contains("essman-repeat-header")) {
+          const r = tr.getBoundingClientRect();
+          place(r.top - pmTop, r.bottom - pmTop, block, `repeated header row in block ${block}`);
+          continue;
+        }
+        for (const p of tr.querySelectorAll(":scope > td > p")) {
+          for (const l of paraLines(p)) place(l.top - pmTop, l.bottom - pmTop, block, `cell line in block ${block} "${(p.textContent || "").slice(0, 20)}"`);
+        }
       }
     } else if (node.type.name === "paragraph") {
-      const range = document.createRange();
-      range.selectNodeContents(dom);
-      // Floating pictures are not lines; their rects would merge the lines they overlap.
-      const pics = [...dom.querySelectorAll(".essman-anchor")].map((a) => a.getBoundingClientRect());
-      const inPic = (r: DOMRect) => pics.some((a) => r.left >= a.left - 1 && r.right <= a.right + 1 && r.top >= a.top - 1 && r.bottom <= a.bottom + 1);
-      const rects = [...range.getClientRects()].filter((r) => r.height > 0 && !isSpacer(r) && !inPic(r));
-      const grouped: { top: number; bottom: number }[] = [];
-      for (const r of rects.sort((a, b) => a.top - b.top)) {
-        const last = grouped[grouped.length - 1];
-        if (last && r.top < last.bottom - 2) last.bottom = Math.max(last.bottom, r.bottom);
-        else grouped.push({ top: r.top, bottom: r.bottom });
-      }
-      for (const l of grouped) place(l.top - pmTop, l.bottom - pmTop, block, `line of block ${block} "${(node.textContent || "").slice(0, 20)}"`);
+      for (const l of paraLines(dom)) place(l.top - pmTop, l.bottom - pmTop, block, `line of block ${block} "${(node.textContent || "").slice(0, 20)}"`);
     }
     block++;
   });

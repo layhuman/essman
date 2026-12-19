@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
 import { OpcPackage, NumberingTracker, parseNumbering } from "@essman/ooxml";
 import { schema, restoreAtomMarks } from "@essman/model";
-import { importDocx, exportDocx, exportPackage, createDocument } from "@essman/docx";
+import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
 
@@ -26,6 +26,15 @@ function assertLossless(bytes: Uint8Array) {
   const first = out.getText(d.mainPart)!;
   const again = importDocx(out.toZip());
   expect(OpcPackage.fromZip(exportDocx(again)).getText(d.mainPart)).toBe(first);
+
+  // Headers and footers survive editing as documents.
+  for (const name of original.parts.keys()) {
+    if (!/^word\/(header|footer)\d*\.xml$/.test(name)) continue;
+    const xml = writeStory(readStory(original, name), original.clone(), name);
+    const p = new OpcPackage();
+    p.setXml(name, xml);
+    expect(canonicalize(p.getText(name)!), `story ${name}`).toBe(canonicalize(original.getText(name)!));
+  }
 }
 
 describe("DOCX round trip", () => {

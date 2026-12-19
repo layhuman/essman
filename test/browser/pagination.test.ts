@@ -129,14 +129,223 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(Math.abs(firstLine(1)[1].top - r.P)).toBeLessThan(2);
   });
 
-  it("breaks tables between rows and keeps merged rows together", async () => {
-    const row = (i: number) => `<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${i % 5 === 1 ? '<w:vMerge w:val="restart"/>' : i % 5 === 2 ? "<w:vMerge/>" : ""}</w:tcPr>${p(`Row ${i}`)}</w:tc><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(text(i, 10 + (i % 4) * 20))}</w:tc></w:tr>`;
+  it("breaks tables between rows that cannot split and keeps merged rows together", async () => {
+    const row = (i: number) => `<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${i % 5 === 1 ? '<w:vMerge w:val="restart"/>' : i % 5 === 2 ? "<w:vMerge/>" : ""}</w:tcPr>${p(`Row ${i}`)}</w:tc><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(text(i, 10 + (i % 4) * 20))}</w:tc></w:tr>`;
     const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>${Array.from({ length: 70 }, (_, i) => row(i)).join("")}</w:tbl>`;
     const r = await render(page, p("Intro") + table + p("After"));
     expect(r.pageCount).toBeGreaterThan(2);
     expect(r.violations).toEqual([]);
     const rowsPerPage = await page.evaluate(() => document.querySelectorAll("tr.essman-spacer:not(.essman-spacer-tail)").length);
     expect(rowsPerPage).toBe(r.pageCount - 1);
+  });
+
+  it("splits rows across pages between lines, including rows taller than a page", async () => {
+    const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${t}</w:tc>`;
+    const row = (i: number) => {
+      // Row 6 is taller than a page; others are a few lines to a third of a page.
+      const paras = i === 6 ? Array.from({ length: 14 }, (_, j) => p(text(i * 20 + j, 60))).join("") : p(text(i, 40 + (i % 3) * 120));
+      return `<w:tr>${cell(p(`Row ${i}`), 2000)}${cell(paras, 7000)}</w:tr>`;
+    };
+    const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="7000"/></w:tblGrid>${Array.from({ length: 14 }, (_, i) => row(i)).join("")}</w:tbl>`;
+    const r = await render(page, p("Intro") + table + p("After"));
+    expect(r.violations).toEqual([]);
+    const info = await page.evaluate(() => {
+      const ed = (window as any).ed;
+      const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+      const pageOf = (y: number) => frames.findIndex((f) => y >= f.top - 1 && y <= f.bottom + 1);
+      const rows = [...document.querySelectorAll(".ProseMirror tr:not(.essman-spacer)")] as HTMLElement[];
+      const spans = rows.map((tr) => {
+        const ps = [...tr.querySelectorAll("td > p")].flatMap((x) => { const rg = document.createRange(); rg.selectNodeContents(x); return [...rg.getClientRects()]; });
+        const lines = ps.filter((x) => x.height > 0);
+        return new Set(lines.map((x) => pageOf(x.top + 1))).size;
+      });
+      const table = document.querySelector(".ProseMirror table") as HTMLElement;
+      // Every page the table is on is filled: no page ends with more than a few lines of free space.
+      return { spans, mask: getComputedStyle(table).maskImage || (getComputedStyle(table) as any).webkitMaskImage, rowsInDoc: ed.view.state.doc.child(1).childCount };
+    });
+    expect(info.rowsInDoc).toBe(14);
+    expect(info.spans.filter((n) => n > 1).length).toBeGreaterThan(1); // some rows split
+    expect(Math.max(...info.spans)).toBeGreaterThanOrEqual(2);
+    expect(info.spans[6]).toBeGreaterThanOrEqual(2); // the oversized row
+    expect(info.mask).toContain("linear-gradient");
+    // No row spacers: every break falls inside a row here.
+    const rowSpacers = await page.evaluate(() => document.querySelectorAll("tr.essman-spacer").length);
+    expect(rowSpacers).toBe(0);
+  });
+
+  it("repeats table header rows at the top of each page the table continues to", async () => {
+    const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${p(t)}</w:tc>`;
+    const hdr = (t: string) => `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(`${t} A`, 3000)}${cell(`${t} B`, 6000)}</w:tr>`;
+    const row = (i: number) => `<w:tr>${cell(`Row ${i}`, 3000)}${cell(text(i, 10 + (i % 4) * 20), 6000)}</w:tr>`;
+    const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>${hdr("HEADONE")}${hdr("HEADTWO")}${Array.from({ length: 70 }, (_, i) => row(i)).join("")}</w:tbl>`;
+    const r = await render(page, p(text(1, 200)) + table + p("After"));
+    expect(r.pageCount).toBeGreaterThan(2);
+    expect(r.violations).toEqual([]);
+    const pages = await page.evaluate(() => {
+      const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+      const rows = [...document.querySelectorAll(".ProseMirror tr:not(.essman-spacer)")] as HTMLElement[];
+      return frames.map((fr) => {
+        const here = rows.filter((x) => { const b = x.getBoundingClientRect(); return b.top >= fr.top - 1 && b.bottom <= fr.bottom + 1; });
+        return {
+          texts: here.slice(0, 3).map((x) => (x.textContent ?? "").slice(0, 9)),
+          repeated: here.filter((x) => x.classList.contains("essman-repeat-header")).length,
+          firstTop: here.length ? (here[0].getBoundingClientRect().top - fr.top) * 0.75 : null,
+          headerBottom: here.length > 1 ? (here[1].getBoundingClientRect().bottom - fr.top) * 0.75 : null,
+          nextTop: here.length > 2 ? (here[2].getBoundingClientRect().top - fr.top) * 0.75 : null,
+        };
+      });
+    });
+    // Page 1: the original header rows; each later page with the table: copies, then the next real row.
+    expect(pages[0].repeated).toBe(0);
+    const later = pages.slice(1).filter((x) => x.texts.length);
+    expect(later.length).toBe(r.pageCount - 1);
+    for (const [i, pg] of later.entries()) {
+      expect(pg.repeated, `page ${i + 2}`).toBe(2);
+      expect(pg.texts.slice(0, 2)).toEqual(["HEADONE A", "HEADTWO A"]);
+      expect(pg.texts[2]).toMatch(/^Row \d+/);
+      expect(pg.firstTop!).toBeCloseTo(72, 0);
+      expect(Math.abs(pg.nextTop! - pg.headerBottom!)).toBeLessThan(1.5);
+    }
+    // Copies are not part of the document.
+    const rowsInDoc = await page.evaluate(() => { let n = 0; (window as any).ed.view.state.doc.descendants((x: any) => { if (x.type.name === "table_row") n++; }); return n; });
+    expect(rowsInDoc).toBe(72);
+    // Editing a header row updates its copies.
+    const copies = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      const { state } = ed.view;
+      let at = -1;
+      state.doc.descendants((x: any, pos: number) => { if (at < 0 && x.isText && x.text.startsWith("HEADONE A")) at = pos; });
+      ed.view.dispatch(state.tr.insertText("EDITED ", at));
+      await ed.layoutSettled();
+      return [...document.querySelectorAll("tr.essman-repeat-header")].map((x) => (x.textContent ?? "").slice(0, 16)).filter((t) => t.includes("HEADONE"));
+    });
+    expect(copies.length).toBe(r.pageCount - 1);
+    for (const t of copies) expect(t).toBe("EDITED HEADONE A");
+  });
+
+  describe("editing headers and footers", () => {
+    /** Double-click inside page k's frame, `dy` px from its top (negative: from its bottom). */
+    const dblclickPage = async (k: number, dy: number) => {
+      const at = await page.evaluate(({ k, dy }) => {
+        const f = document.querySelectorAll(".essman-frame")[k] as HTMLElement;
+        f.scrollIntoView({ block: dy >= 0 ? "start" : "end" });
+        const r = f.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: dy >= 0 ? r.top + dy : r.bottom + dy };
+      }, { k, dy });
+      await page.mouse.dblclick(at.x, at.y);
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+    };
+    const headerTexts = () => page.evaluate(() => [...document.querySelectorAll(".essman-frame")].map((f) => f.querySelector(".essman-header")?.textContent ?? null));
+    const footerTexts = () => page.evaluate(() => [...document.querySelectorAll(".essman-frame")].map((f) => f.querySelector(".essman-footer")?.textContent ?? null));
+    const body = Array.from({ length: 30 }, (_, i) => p(text(i, 90))).join("");
+
+    it("edits a header in place on every page that shows it, and saves it", async () => {
+      const r = await render(page, body, { header: `<w:p><w:r><w:t>HEADERTEXT</w:t></w:r></w:p>` });
+      expect(r.pageCount).toBeGreaterThan(2);
+      await dblclickPage(1, 40);
+      const state = await page.evaluate(() => ({ hf: (window as any).ed.headerFooter, bodyEditable: (window as any).ed.view.dom.getAttribute("contenteditable"), active: document.activeElement?.closest(".essman-hf-editing") !== null }));
+      expect(state.hf).toEqual({ kind: "header", page: 1, part: "word/header1.xml" });
+      expect(state.bodyEditable).toBe("false");
+      expect(state.active).toBe(true);
+      await page.keyboard.type("EDITED "); // the cursor starts at the beginning
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      const during = await headerTexts();
+      expect(during[1]).toBe(""); // the page being edited shows the editor instead
+      for (const [i, t] of during.entries()) if (i !== 1) expect(t, `page ${i + 1}`).toBe("EDITED HEADERTEXT");
+      expect(await page.evaluate(() => document.querySelector(".essman-hf-editing")!.textContent)).toBe("EDITED HEADERTEXT");
+      // Formatting commands act on the header while it is edited.
+      // (Headless Chromium ignores Home/Shift+Home here: select "EDITED" directly.)
+      await page.evaluate(() => {
+        const v = (window as any).ed.activeView;
+        const Sel = v.state.selection.constructor;
+        v.dispatch(v.state.tr.setSelection(Sel.create(v.state.doc, 1, 7)));
+        (window as any).ed.commands.bold();
+      });
+      expect(await page.evaluate(() => (window as any).ed.formatState().bold)).toBe(true);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      expect(await page.evaluate(() => (window as any).ed.headerFooter)).toBe(null);
+      expect(await page.evaluate(() => (window as any).ed.view.dom.getAttribute("contenteditable"))).toBe("true");
+      for (const t of await headerTexts()) expect(t).toBe("EDITED HEADERTEXT");
+      // Saved in the part; the body is untouched.
+      const saved = await page.evaluate(() => {
+        const E = (window as any).essman;
+        const d = E.importDocx((window as any).ed.exportDocx());
+        return { header: d.pkg.getText("word/header1.xml"), body: d.doc.textContent.length };
+      });
+      expect(saved.header).toMatch(/<w:r><w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t>EDITED<\/w:t><\/w:r><w:r><w:t xml:space="preserve"> HEADERTEXT<\/w:t>/);
+      expect(saved.header).toContain("HEADERTEXT</w:t>");
+      expect(saved.body).toBeGreaterThan(1000);
+    });
+
+    it("moves the body down on every page when the header grows", async () => {
+      await render(page, body, { header: `<w:p><w:r><w:t>H</w:t></w:r></w:p>` });
+      const firstLineTops = () => page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector(".ProseMirror")!);
+        const rects = [...range.getClientRects()].filter((x) => x.height > 5 && x.height < 40);
+        return frames.map((f) => Math.min(...rects.filter((x) => x.top >= f.top && x.bottom <= f.bottom).map((x) => x.top - f.top)) * 0.75);
+      });
+      const before = await firstLineTops();
+      expect(before[0]).toBeCloseTo(72, 0);
+      await dblclickPage(0, 40);
+      await page.keyboard.press("End");
+      for (let i = 0; i < 8; i++) await page.keyboard.press("Enter");
+      await page.keyboard.type("LAST HEADER LINE");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      const during = await firstLineTops();
+      for (const [i, t] of during.entries()) expect(t, `page ${i + 1}`).toBeGreaterThan(110);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      const after = await firstLineTops();
+      expect(after.length).toBeGreaterThanOrEqual(before.length);
+      for (const [i, t] of after.entries()) expect(t, `page ${i + 1}`).toBeGreaterThan(110);
+      expect(await page.evaluate(() => [...document.querySelectorAll(".essman-frame .essman-header")].every((h) => h.textContent!.endsWith("LAST HEADER LINE")))).toBe(true);
+    });
+
+    it("puts a new header on the first section, so later sections inherit it", async () => {
+      const sect = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+      const two = Array.from({ length: 8 }, (_, i) => p(text(i, 90))).join("") + p("End of section one", sect) + Array.from({ length: 8 }, (_, i) => p(text(i + 9, 90))).join("");
+      const r = await render(page, two);
+      expect(r.pageCount).toBeGreaterThan(3);
+      await dblclickPage(r.pageCount - 1, 40); // a page of the second section
+      await page.keyboard.type("SHARED");
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      expect(await headerTexts()).toEqual(Array(r.pageCount).fill("SHARED"));
+      const doc = await page.evaluate(() => (window as any).essman.importDocx((window as any).ed.exportDocx()).pkg.getText("word/document.xml"));
+      // The paragraph-level section properties (section one) carry the reference; the final ones do not.
+      expect(doc).toMatch(/<w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId\d+"\/>/);
+      expect(doc.slice(doc.lastIndexOf("<w:sectPr"))).not.toContain("headerReference");
+    });
+
+    it("creates a footer with a page number in a document without one", async () => {
+      const r = await render(page, body);
+      expect(await footerTexts()).toEqual(Array(r.pageCount).fill(null));
+      await dblclickPage(0, -30);
+      expect(await page.evaluate(() => (window as any).ed.headerFooter?.kind)).toBe("footer");
+      await page.keyboard.type("Page ");
+      await page.evaluate(() => (window as any).ed.commands.field("PAGE"));
+      await page.keyboard.type(" of ");
+      await page.evaluate(() => (window as any).ed.commands.field("NUMPAGES"));
+      // Double-click on the body returns to it.
+      await dblclickPage(0, 300);
+      expect(await page.evaluate(() => (window as any).ed.headerFooter)).toBe(null);
+      const n = await page.evaluate(() => (window as any).ed.pageCount);
+      expect(await footerTexts()).toEqual(Array.from({ length: n }, (_, i) => `Page ${i + 1} of ${n}`));
+      // Exported: a footer part, referenced from the section, in the Footer style.
+      const saved = await page.evaluate(() => {
+        const E = (window as any).essman;
+        const bytes = (window as any).ed.exportDocx();
+        const d = E.importDocx(bytes);
+        return { footer: d.pkg.getText("word/footer1.xml"), doc: d.pkg.getText("word/document.xml"), styles: d.pkg.getText("word/styles.xml") };
+      });
+      expect(saved.footer).toContain('w:instr=" PAGE "');
+      expect(saved.footer).toContain('w:pStyle w:val="Footer"');
+      expect(saved.doc).toMatch(/<w:sectPr[^>]*><w:footerReference w:type="default" r:id="rId\d+"\/>/);
+      expect(saved.styles).toContain('w:styleId="Footer"');
+    });
   });
 
   it("renders headers and footers with page numbers on every page", async () => {

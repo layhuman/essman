@@ -37,7 +37,7 @@ export interface PageMetrics {
 
 export interface Spacer {
   pos: number;
-  kind: "block" | "inline" | "row";
+  kind: "block" | "inline" | "row" | "clip";
   height: number;
   /**
    * Inline and row spacers are split in two: `height` ends just before the
@@ -47,6 +47,21 @@ export interface Spacer {
    */
   tail?: number;
   cols?: number;
+  /**
+   * Row spacers where a table continues on a new page: positions of the
+   * table's header rows (w:tblHeader), repeated after the spacer.
+   */
+  repeat?: number[];
+  /**
+   * "clip" (pos = a table): where a row split across pages crosses a page
+   * edge, in CSS px from the table's top, four values per edge: body end
+   * (above the notes), next body start, body end below the notes, paper edge.
+   * On screen the table is masked between the first two so cell borders do
+   * not run through the margins and the gap. Chromium paints a mask afresh
+   * on each printed fragment, so print uses white covers over the margins
+   * instead (from the third value to the second, split at the paper edge).
+   */
+  zones?: number[];
 }
 
 export interface PageInfo {
@@ -106,7 +121,7 @@ export function paginationPlugin(host: PaginationHost): Plugin<PluginState> {
         if (!tr.docChanged) return old;
         // Keep spacers in place until the next layout pass, to avoid flicker.
         const spacers = old.spacers
-          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, -1) }))
+          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, -1), repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)) }))
           .filter((s) => s.pos > 0 && s.pos < state.doc.content.size);
         return { spacers, deco: spacerDecorations(state.doc, spacers) };
       },
@@ -137,8 +152,13 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     el.style.height = `${h}px`;
     return el;
   };
+  const clips = new Map<number, number[]>();
   for (const s of spacers) {
     if (s.pos > doc.content.size) continue;
+    if (s.kind === "clip") {
+      clips.set(s.pos, [...(clips.get(s.pos) ?? []), ...(s.zones ?? [])]);
+      continue;
+    }
     const h = s.height.toFixed(2);
     const tail = s.tail ? s.tail.toFixed(2) : "";
     const cols = s.cols ?? 1;
@@ -148,13 +168,66 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
       continue;
     }
     const head = () => (s.kind === "row" ? row(h, cols) : box("span", "essman-spacer-inline", h));
-    decos.push(Decoration.widget(s.pos, head, opts(-2, "h")));
+    decos.push(Decoration.widget(s.pos, head, opts(-3, "h")));
     if (tail) {
       const rest = () => (s.kind === "row" ? row(tail, cols, " essman-spacer-tail") : box("span", "essman-spacer-tail", tail));
-      decos.push(Decoration.widget(s.pos, rest, opts(-1, "t")));
+      decos.push(Decoration.widget(s.pos, rest, opts(-2, "t")));
+    }
+    if (s.repeat) {
+      // Copies of the header rows, keyed on their content so edits refresh them.
+      s.repeat.forEach((rowPos, i) => {
+        const node = rowPos < doc.content.size ? doc.nodeAt(rowPos) : null;
+        if (node?.type.name !== "table_row") return;
+        const key = `sp:rep:${s.pos}:${i}:${hashString(JSON.stringify(node.toJSON()))}`;
+        decos.push(Decoration.widget(s.pos, (view) => repeatedRow(view, rowPos), { side: -1, key, ignoreSelection: true, marks: [] }));
+      });
     }
   }
+  for (const [pos, zones] of clips) {
+    const node = doc.nodeAt(pos);
+    if (node?.type.name !== "table" || !zones.length) continue;
+    const stops = ["#000 0"];
+    const covers: [number, number][] = [];
+    for (let i = 0; i + 3 < zones.length; i += 4) {
+      const [a, b] = [zones[i].toFixed(1), zones[i + 1].toFixed(1)];
+      stops.push(`#000 ${a}px`, `transparent ${a}px`, `transparent ${b}px`, `#000 ${b}px`);
+      covers.push([zones[i + 2], zones[i + 3]], [zones[i + 3], zones[i + 1]]);
+    }
+    const mask = `linear-gradient(to bottom,${stops.join(",")})`;
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `-webkit-mask-image:${mask};mask-image:${mask}` }));
+    const key = `clip:${covers.map(([a, b]) => `${a.toFixed(1)}-${b.toFixed(1)}`).join(",")}`;
+    decos.push(Decoration.widget(pos, () => {
+      const box = document.createElement("div");
+      box.className = "essman-table-covers";
+      box.setAttribute("contenteditable", "false");
+      for (const [a, b] of covers) {
+        if (b <= a) continue;
+        const c = document.createElement("div");
+        c.style.top = `${a.toFixed(2)}px`;
+        c.style.height = `${(b - a).toFixed(2)}px`;
+        box.appendChild(c);
+      }
+      return box;
+    }, { side: -1, key, ignoreSelection: true, marks: [] }));
+  }
   return DecorationSet.create(doc, decos);
+}
+
+/** A non-editable copy of the table row at `pos`, as rendered. */
+function repeatedRow(view: EditorView, pos: number): HTMLElement {
+  const src = view.nodeDOM(pos) as HTMLElement | null;
+  const tr = (src?.cloneNode(true) as HTMLElement | undefined) ?? document.createElement("tr");
+  tr.classList.add("essman-repeat-header");
+  tr.setAttribute("contenteditable", "false");
+  tr.setAttribute("aria-hidden", "true");
+  for (const el of tr.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
+  return tr;
+}
+
+function hashString(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
 }
 
 class PaginationView {
@@ -232,10 +305,15 @@ export function whenLayoutSettled(view: EditorView): Promise<void> {
   return viewsByEditor.get(view)?.whenSettled() ?? Promise.resolve();
 }
 
+function sameZones(a: number[] | undefined, b: number[] | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
+}
+
 function sameSpacers(a: Spacer[], b: Spacer[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols) return false;
+    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols || String(a[i].repeat ?? "") !== String(b[i].repeat ?? "") || !sameZones(a[i].zones, b[i].zones)) return false;
   }
   return true;
 }
@@ -253,6 +331,10 @@ interface Unit {
   doms: HTMLElement[];
   pPr?: PropList;
   cols?: number;
+  /** For rows after a table's header rows: those header rows' units. */
+  header?: Unit[];
+  /** For rows: the table's position and element. */
+  table?: { pos: number; dom: HTMLElement };
   /** Section properties ending after this unit (paragraph-level sectPr). */
   sectPr?: XElement;
   // Filled during layout:
@@ -274,7 +356,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const paperEnd = (k: number) => k * P + bodyH + m.marginBottom * scale;
 
   // Existing spacers, to convert measurements to natural coordinates.
-  const existing = [...pm.querySelectorAll<HTMLElement>(".essman-spacer")]
+  const existing = [...pm.querySelectorAll<HTMLElement>(".essman-spacer, .essman-repeat-header")]
     .map((el) => {
       const r = el.getBoundingClientRect();
       return { top: r.top - pmRect.top, h: r.height };
@@ -336,6 +418,10 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   };
   let k = 0;
   let offset = 0;
+  /** Actual top of each table (by position), for its clip zones. */
+  const tableTops = new Map<number, number>();
+  /** Rows whose footnote references were assigned page by page. */
+  const splitRefs = new Set<Unit>();
   let section = 0;
   let forceNext = false;
   let newSection = false;
@@ -345,26 +431,38 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     pages[k] = { section, sectionStart: newSection };
     newSection = false;
   };
-  const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, cols?: number) => {
+  /** Header rows to repeat above unit u when it starts page k, and their height. */
+  const headerFor = (u?: Unit) => {
+    const hs = u?.header;
+    if (!hs?.length || (hs[hs.length - 1].page ?? k) >= k) return null;
+    const first = hs[0].doms[0].getBoundingClientRect();
+    const last = hs[hs.length - 1].doms.at(-1)!.getBoundingClientRect();
+    const rows: number[] = [];
+    for (const h of hs) for (let p = h.pos; p < h.end; p += doc.nodeAt(p)!.nodeSize) rows.push(p);
+    return { rows, height: last.bottom - first.top };
+  };
+  const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, u?: Unit) => {
     const edge = paperEnd(k);
     newPage(); // first: the new page's header decides where its body starts
     const h = pageStart(k) - actualTop;
-    if (h <= 0) return;
+    const rep = kind === "row" ? headerFor(u) : null;
+    if (h <= 0 && !rep) return;
     if (kind === "block") spacers.push({ pos, kind, height: h / scale });
     else {
       // Leave a pixel of slack before the paper edge (see Spacer.tail).
       const head = Math.min(h, Math.max(0, edge - actualTop - scale));
-      spacers.push({ pos, kind, height: head / scale, tail: (h - head) / scale, cols });
+      spacers.push({ pos, kind, height: Math.max(0, head) / scale, tail: Math.max(0, h - head) / scale, cols: u?.cols, ...(rep && { repeat: rep.rows }) });
     }
-    offset += h;
+    offset += Math.max(0, h) + (rep?.height ?? 0);
   };
-  /** Push a unit at the top of a page down below a tall header. */
+  /** Push a unit at the top of a page down below a tall header (and below repeated table headers). */
   const pushToBody = (u: Unit, actualTop: number) => {
     const h = pageStart(k) - actualTop;
-    if (h <= EPS) return false;
-    if (u.kind === "rows") spacers.push({ pos: u.pos, kind: "row", height: h / scale, tail: 0, cols: u.cols });
+    const rep = u.kind === "rows" && actualTop < pageStart(k) + EPS && !spacers.some((s) => s.pos === u.pos) ? headerFor(u) : null;
+    if (h <= EPS && !rep) return false;
+    if (u.kind === "rows") spacers.push({ pos: u.pos, kind: "row", height: Math.max(0, h) / scale, tail: 0, cols: u.cols, ...(rep && { repeat: rep.rows }) });
     else spacers.push({ pos: u.pos, kind: "block", height: h / scale });
-    offset += h;
+    offset += Math.max(0, h) + (rep?.height ?? 0);
     return true;
   };
   // A unit that starts in the gap or below the body (after an oversized unit) belongs to a later page.
@@ -384,6 +482,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
+    // Spacers inside a table (before its first row) do not move the table itself.
+    if (u.table && !tableTops.has(u.table.pos)) tableTops.set(u.table.pos, rel(u.table.dom.getBoundingClientRect().top) + offset);
     let { top, bottom } = measure(u);
     const pPr = u.pPr ?? [];
     const forced = forceNext || (u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true);
@@ -402,9 +502,25 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (res === "move") moveWhole(i, top);
     } else {
       const own = refsIn(u, u.pos, u.end);
-      if (bottom > limitWith(k, own) + EPS && top > pageStart(k) + EPS) moveWhole(i, top);
-      // (Taller than a page: it overflows; following content starts after it.)
-      commit(u, u.pos, u.end, k);
+      if (bottom > limitWith(k, own) + EPS) {
+        // Header rows cannot be repeated inside a split row: in tables with
+        // header rows, a row that fits on a page moves rather than splits.
+        const hs = u.header;
+        const headerH = hs?.length ? hs[hs.length - 1].doms.at(-1)!.getBoundingClientRect().bottom - hs[0].doms[0].getBoundingClientRect().top : 0;
+        const fitsPage = bottom - top <= bodyEnd(k) - pageStart(k) - headerH;
+        if (!(u.header?.length && fitsPage && top > pageStart(k) + EPS) && splitRow(u, top, bottom)) {
+          // split in place
+        } else if (top > pageStart(k) + EPS) {
+          moveWhole(i, top);
+          // Taller than the page it moved to: split it there.
+          const m2 = measure(u);
+          if (m2.bottom > limitWith(k, own) + EPS) splitRow(u, m2.top, m2.bottom, true);
+        } else {
+          splitRow(u, top, bottom, true);
+        }
+      }
+      // (Taller than a page and unsplittable: it overflows; following content starts after it.)
+      if (!splitRefs.has(u)) commit(u, u.pos, u.end, k);
     }
 
     if (u.sectPr) {
@@ -414,6 +530,125 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (type !== "continuous" && type !== "nextColumn") forceNext = true;
       else newSection = false;
     }
+  }
+
+  /**
+   * Split a table row across pages (unless w:cantSplit): in each cell, the
+   * first line below the page's body moves to the next page's body, and so on
+   * for rows taller than a page. Returns false (and changes nothing) when no
+   * cell keeps a line on the current page. Header rows are not repeated above
+   * the continuation of a split row.
+   */
+  function splitRow(u: Unit, top: number, bottom: number, atPageTop = false): boolean {
+    if (u.doms.length !== 1 || onOff(u.node.attrs.trPr as PropList | null, "w:cantSplit") === true) return false;
+    interface Piece { pos: number; end: number; para: boolean; dom: HTMLElement }
+    interface CellState { pieces: Piece[]; at: number; from: number; shift: number; cuts: { pos: number; page: number }[] }
+    const cells: CellState[] = [];
+    u.node.forEach((cell, cellOffset) => {
+      const cellPos = u.pos + 1 + cellOffset;
+      const pieces: Piece[] = [];
+      cell.forEach((child, childOffset) => {
+        const pos = cellPos + 1 + childOffset;
+        const dom = view.nodeDOM(pos) as HTMLElement | null;
+        if (dom?.nodeType === 1) pieces.push({ pos, end: pos + child.nodeSize, para: child.type.name === "paragraph", dom });
+      });
+      cells.push({ pieces, at: 0, from: pieces[0]?.pos ?? 0, shift: 0, cuts: [] });
+    });
+    const start = spacers.length;
+    const k0 = k;
+    const contentBottom = (c: CellState) => {
+      const last = c.pieces[c.pieces.length - 1];
+      return last ? rel(last.dom.getBoundingClientRect().bottom) + offset : top;
+    };
+    const pad = bottom - Math.max(top, ...cells.map(contentBottom));
+    const zones: number[] = [];
+    /** Cut cell c at the page edge: content below `limit` starts at `next`. */
+    const cut = (c: CellState, limit: number, next: number, edge: number, prevStart: number) => {
+      for (; c.at < c.pieces.length; c.at++, c.from = c.pieces[c.at]?.pos ?? 0) {
+        const pc = c.pieces[c.at];
+        if (!pc.para) {
+          const t = rel(pc.dom.getBoundingClientRect().top) + offset + c.shift;
+          const b = rel(pc.dom.getBoundingClientRect().bottom) + offset + c.shift;
+          if (b <= limit + EPS) continue;
+          if (t >= next - EPS) return false;
+          const h = next - t;
+          spacers.push({ pos: pc.pos, kind: "block", height: h / scale });
+          c.cuts.push({ pos: pc.pos, page: k });
+          c.shift += h;
+          c.at++;
+          c.from = c.pieces[c.at]?.pos ?? 0;
+          return true;
+        }
+        const from = Math.max(c.from, pc.pos + 1);
+        const end = pc.end - 1;
+        if (caret(end, -1).bottom + c.shift <= limit + EPS) continue;
+        let lo = from;
+        let hi = end;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (caret(mid, 1).bottom + c.shift > limit + EPS) hi = mid;
+          else lo = mid + 1;
+        }
+        let split = lineStart(lo, from);
+        // A line taller than the whole page body, at the top of the page: keep it and cut after it.
+        if (split === from && caret(split, 1).top + c.shift <= prevStart + EPS) {
+          split = nextLineStart(from, end);
+          if (split >= end) continue;
+        }
+        const lineTop = caret(split, 1).top + c.shift;
+        const h = next - lineTop;
+        if (h <= 0) return false;
+        const head = Math.min(h, Math.max(0, edge - lineTop - scale));
+        spacers.push({ pos: split, kind: "inline", height: head / scale, tail: (h - head) / scale });
+        c.cuts.push({ pos: split, page: k });
+        c.shift += h;
+        c.from = split;
+        return true;
+      }
+      return false;
+    };
+    for (let guard = 0; guard < 100; guard++) {
+      const limit = limitWith(k);
+      if (!cells.some((c) => contentBottom(c) + c.shift > limit + EPS)) break;
+      const edge = paperEnd(k);
+      const prevStart = pageStart(k);
+      const wasNewSection = newSection;
+      newPage();
+      const next = pageStart(k);
+      let any = false;
+      for (const c of cells) any = cut(c, limit, next, edge, prevStart) || any;
+      /** Whether some of cell c's content stays on the first page. */
+      const stays = (c: CellState) => {
+        const first = c.pieces[0];
+        if (!first) return false;
+        if (!c.cuts.length) return true;
+        return c.cuts[0].pos > (first.para ? first.pos + 1 : first.pos);
+      };
+      if (guard === 0 && !atPageTop && top > prevStart + EPS && !cells.some(stays)) {
+        // Nothing would stay on this page: move the row instead.
+        spacers.length = start;
+        k = k0;
+        pages.length = k0 + 1;
+        ext.length = Math.min(ext.length, k0 + 1);
+        newSection = wasNewSection;
+        return false;
+      }
+      if (!any) break;
+      zones.push(limit, next, bodyEnd(k - 1), edge);
+    }
+    if (k === k0) return false;
+    // The row grows by the cells' spacers; what follows moves down by as much.
+    const grown = Math.max(top, ...cells.map((c) => contentBottom(c) + c.shift)) + pad;
+    offset += Math.max(0, grown - bottom);
+    // Footnote references follow their cell's cuts.
+    for (const r of refsIn(u, u.pos, u.end)) {
+      const c = cells.find((x) => x.pieces.length && refs[r].pos >= x.pieces[0].pos && refs[r].pos < x.pieces[x.pieces.length - 1].end);
+      refs[r].page = k0 + (c ? c.cuts.filter((x) => x.pos <= refs[r].pos).length : 0);
+    }
+    splitRefs.add(u);
+    const tableTop = u.table ? tableTops.get(u.table.pos) : undefined;
+    if (u.table && tableTop !== undefined) spacers.push({ pos: u.table.pos, kind: "clip", height: 0, zones: zones.map((z) => (z - tableTop) / scale) });
+    return true;
   }
 
   /** Move unit i (and a keep-with-next chain before it) to the next page. */
@@ -435,9 +670,9 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       return;
     }
     const u = units[i];
-    addSpacer(u.pos, u.kind === "rows" ? "row" : "block", top, u.cols);
+    addSpacer(u.pos, u.kind === "rows" ? "row" : "block", top, u);
     u.page = k;
-    u.top = pageStart(k);
+    u.top = measure(u).top;
     if (u.kind === "p") {
       const { top: t2, bottom: b2 } = measure(u);
       layoutParagraph(u, t2, b2, true);
@@ -599,9 +834,17 @@ function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
       units.push({ kind: "p", pos, end: pos + node.nodeSize, node, doms: [dom], pPr, sectPr: getProp(node.attrs.pPr as PropList | null, "w:sectPr") });
     } else if (node.type.name === "table") {
       const cols = gridCols(node);
+      // Leading rows marked as header rows repeat on each page the table
+      // continues to (not for floating tables, or a table of only header rows).
+      let headerRows = 0;
+      while (headerRows < node.childCount && onOff(node.child(headerRows).attrs.trPr as PropList | null, "w:tblHeader") === true) headerRows++;
+      if (headerRows === node.childCount || getProp(node.attrs.tblPr as PropList, "w:tblpPr")) headerRows = 0;
+      const header: Unit[] = [];
       // Rows joined by vertical merges move together.
       let group: Unit | null = null;
+      let index = 0;
       node.forEach((row, rowOffset) => {
+        const isHeader = index++ < headerRows;
         const rowPos = pos + 1 + rowOffset;
         const rowDom = view.nodeDOM(rowPos) as HTMLElement | null;
         if (!rowDom) return;
@@ -610,7 +853,9 @@ function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
           group.doms.push(rowDom);
           group.end = rowPos + row.nodeSize;
         } else {
-          group = { kind: "rows", pos: rowPos, end: rowPos + row.nodeSize, node: row, doms: [rowDom], cols };
+          group = { kind: "rows", pos: rowPos, end: rowPos + row.nodeSize, node: row, doms: [rowDom], cols, table: { pos, dom } };
+          if (isHeader) header.push(group);
+          else if (header.length) group.header = header;
           units.push(group);
         }
       });

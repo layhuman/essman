@@ -43,6 +43,22 @@ export function fromPackage(pkg: OpcPackage): EssmanDocument {
 
 export interface ImportContext {
   hyperlinks: Map<string, string>;
+  /** Convert block-level content controls to editable `sdt_block` nodes (otherwise they stay opaque). */
+  sdtBlocks?: boolean;
+}
+
+/**
+ * A story part (header or footer) as an editable document, losslessly:
+ * write it back with `writeStory`. Block-level content controls become
+ * `sdt_block` nodes.
+ */
+export function readStory(pkg: OpcPackage, part: string): PMNode {
+  const xml = pkg.getXml(part);
+  const hyperlinks = new Map<string, string>();
+  for (const r of pkg.getRelationships(part)) if (r.type === REL_TYPES.hyperlink) hyperlinks.set(r.id, r.target);
+  const blocks = xml ? convertBlocks(elements(xml.root), { hyperlinks, sdtBlocks: true }) : [];
+  if (blocks.length === 0) blocks.push(schema.nodes.paragraph.create());
+  return schema.nodes.doc.create(null, blocks);
 }
 
 /**
@@ -96,9 +112,25 @@ export function convertBlocks(els: XElement[], ctx: ImportContext): PMNode[] {
   for (const e of els) {
     if (e.n === "w:p") out.push(convertParagraph(e, ctx));
     else if (e.n === "w:tbl") out.push(convertTable(e, ctx));
+    else if (e.n === "w:sdt" && ctx.sdtBlocks) out.push(convertSdtBlock(e, ctx));
     else out.push(schema.nodes.opaque_block.create({ x: e }));
   }
   return out;
+}
+
+/** A block-level w:sdt: editable when it is properties plus block content. */
+function convertSdtBlock(sdt: XElement, ctx: ImportContext): PMNode {
+  const kids = elements(sdt);
+  const content = child(sdt, "w:sdtContent");
+  const known = kids.every((k) => k.n === "w:sdtPr" || k.n === "w:sdtEndPr" || k.n === "w:sdtContent");
+  const blocks = content ? convertBlocks(elements(content), ctx) : [];
+  if (!known || !blocks.length || hasText(content!)) return schema.nodes.opaque_block.create({ x: sdt });
+  return schema.nodes.sdt_block.create({ sdtPr: child(sdt, "w:sdtPr") ?? null, sdtEndPr: child(sdt, "w:sdtEndPr") ?? null, xa: sdt.a ?? null }, blocks);
+}
+
+/** Whether an element has non-whitespace text directly inside it. */
+function hasText(e: XElement): boolean {
+  return (e.c ?? []).some((c) => typeof c === "string" && c.trim() !== "");
 }
 
 // ---------------------------------------------------------------------------

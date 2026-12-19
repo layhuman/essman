@@ -23,6 +23,18 @@ export function exportPackage(d: EssmanDocument): OpcPackage {
   return pkg;
 }
 
+/**
+ * The XML of a story part (header or footer) from its edited document (see
+ * readStory): the part's root element and its attributes are kept, its
+ * content replaced. New hyperlinks get relationships from `part`.
+ */
+export function writeStory(doc: PMNode, pkg: OpcPackage, part: string): ParsedXml {
+  const shell = pkg.getXml(part);
+  if (!shell) throw new Error(`Missing story part ${part}`);
+  const root: XElement = { ...shell.root, c: writeBlocks(doc, new ExportContext(doc, pkg, part)) };
+  return { declaration: shell.declaration, root };
+}
+
 /** Build the new document.xml tree, using `shell` for everything outside the body. */
 export function writeDocumentXml(doc: PMNode, shell: ParsedXml, pkg: OpcPackage, mainPart: string): ParsedXml {
   const root: XElement = JSON.parse(JSON.stringify(shell.root));
@@ -119,6 +131,13 @@ function writeBlock(node: PMNode, ctx: ExportContext): XElement {
       return writeTable(node, ctx);
     case "opaque_block":
       return node.attrs.x as XElement;
+    case "sdt_block": {
+      const kids: XElement[] = [];
+      if (node.attrs.sdtPr) kids.push(node.attrs.sdtPr as XElement);
+      if (node.attrs.sdtEndPr) kids.push(node.attrs.sdtEndPr as XElement);
+      kids.push(el("w:sdtContent", null, writeBlocks(node, ctx)));
+      return el("w:sdt", node.attrs.xa as Record<string, string> | null, kids);
+    }
     default:
       throw new Error(`Cannot export block node ${node.type.name}`);
   }
