@@ -16,7 +16,7 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
 
 1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
-2. **L1** content controls in the body, the last item of phase 2.5 ([PD-5](../decisions.md)). After `S1`, because both change the schema; its plan comes first.
+2. **L1a**, then **L1b**: content controls in the body, the last item of phase 2.5 ([PD-5](../decisions.md), [plan](../plans/body-content-controls.md)). `L1a` can run beside step 1.
 3. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
 
 Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 steps 1–4 (footnotes; table header rows and row splitting; editing headers and footers; page size per section). See `git log`.
@@ -33,7 +33,8 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| L1 | **Content controls in the body.** Block-level `w:sdt` in the body is an opaque block; make its content editable with the `sdt_block` node that headers already use, and paginate inside it. Tier 1 (document model). [#2] | Todo |
+| L1a | **Editing rules for content controls:** locked and data-bound controls are read-only, placeholders clear on the first edit, Enter and Backspace respect the edges, copies get their own id. Tier 1. Plan: [content controls](../plans/body-content-controls.md). [#2] | Todo |
+| L1b | **Content controls in the body and in table cells** become editable and are laid out and paginated like other text. Tier 1; after `L1a`. Plan: [content controls](../plans/body-content-controls.md). [#21] | Todo |
 | L2 | **Section geometry for pictures and new objects.** Floating pictures placed relative to the page, and new tables and pictures, use the last section's size and margins. [#5] | Todo |
 | L3 | **Long footnotes** continue on the next page. [#6] | Todo |
 | L4 | **Endnotes** shown at the end of the document or section. [#7] | Todo |
@@ -87,4 +88,4 @@ Needs `roadmap-plan` before any code; the rows are the known scope, not yet comm
 | ID | Question | Recommendation |
 | :--- | :--- | :--- |
 | Q2 | When do `L7` and `L8` get built? | After phase 3, unless a real document needs columns sooner. |
-| Q3 | When is the first npm release (`R2`), and under which npm scope? | After `S1`, `L1` and `R1`, as `0.x` under `@essman` if the scope is free. |
+| Q3 | When is the first npm release (`R2`), and under which npm scope? | After `S1`, `L1b` and `R1`, as `0.x` under `@essman` if the scope is free. |
