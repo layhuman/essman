@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,12 +7,14 @@ import {
   AREAS,
   agentConfigProblems,
   buildPlan,
+  builtProblems,
   expandDependents,
   frontmatterName,
   globToRegExp,
   hygieneViolations,
   linkTargets,
   parseArgs,
+  publishedProblems,
   resolveAreas,
   runCheck,
   skippedTests,
@@ -22,7 +24,7 @@ import {
 const planFor = (changed, extra = {}) => buildPlan({ changed, testFiles: [], ...extra });
 const checksOf = (plan, area) => plan.checks.filter((check) => check.area === area).map((check) => check.id);
 const checkedAreas = (plan) => [...new Set(plan.checks.map((check) => check.area))];
-const CODE_AREAS = ["typecheck", "roundtrip", "editor", "layout", "pdf", "playground"];
+const CODE_AREAS = ["typecheck", "build", "roundtrip", "editor", "layout", "pdf", "playground"];
 
 test("glob patterns match like pathspecs", () => {
   assert.equal(globToRegExp("*.md").test("README.md"), true);
@@ -42,20 +44,24 @@ test("a docs-only change selects no runnable check", () => {
 });
 
 test("a change to a document layer or the engine runs every code check once", () => {
-  for (const file of ["packages/ooxml/src/units.ts", "packages/docx/src/import.ts", "packages/editor/src/pagination.ts", "fixtures/samples.ts"]) {
+  for (const file of ["packages/ooxml/src/units.ts", "packages/docx/src/import.ts", "packages/editor/src/pagination.ts"]) {
     const plan = planFor([file]);
     assert.deepEqual(checkedAreas(plan), CODE_AREAS, file);
   }
+  assert.deepEqual(checkedAreas(planFor(["fixtures/samples.ts"])), CODE_AREAS.filter((area) => area !== "build"));
 });
 
-test("a toolbar change runs the typecheck and the playground build", () => {
+test("a toolbar change runs the typecheck, the build and the playground build side by side", () => {
   const plan = planFor(["packages/react/src/Toolbar.tsx"]);
-  assert.deepEqual(plan.areas, ["typecheck", "playground"]);
-  assert.deepEqual(plan.checks[1].commands, [["pnpm", "--filter", "playground", "build"]]);
+  assert.deepEqual(plan.areas, ["typecheck", "build", "playground"]);
+  const [build, playground] = plan.checks.slice(1);
+  assert.deepEqual(build.commands, [["pnpm", "build"]]);
+  assert.equal(typeof build.verify, "function");
+  assert.deepEqual(playground.commands, [["pnpm", "--filter", "playground", "build"]]);
 });
 
-test("a PDF package change runs the typecheck and the PDF tests", () => {
-  assert.deepEqual(planFor(["packages/pdf/src/renderer.ts"]).areas, ["typecheck", "pdf"]);
+test("a PDF package change runs the typecheck, the build and the PDF tests", () => {
+  assert.deepEqual(planFor(["packages/pdf/src/renderer.ts"]).areas, ["typecheck", "build", "pdf"]);
 });
 
 test("a single test file runs the typecheck and itself", () => {
@@ -163,6 +169,93 @@ test("a check passes only when its command exits 0", async () => {
   } finally {
     rmSync(logDir, { recursive: true, force: true });
   }
+});
+
+test("the build check runs its verification only after its commands pass", async () => {
+  const logDir = mkdtempSync(path.join(os.tmpdir(), "verify-verify-"));
+  const failedCommand = {
+    area: "build",
+    id: "fail-first",
+    commands: [[process.execPath, "-e", "process.exit(1)"]],
+    verify: () => {
+      throw new Error("must not run");
+    },
+  };
+  const findings = {
+    area: "build",
+    id: "findings",
+    commands: [[process.execPath, "-e", ""]],
+    verify: () => ["packages/x: dist/index.js was not built"],
+  };
+  try {
+    const [command, output] = await Promise.all(
+      [failedCommand, findings].map((check) => runCheck(check, { logDir, timeoutMs: 20_000 })),
+    );
+    assert.equal(command.ok, false);
+    assert.equal(command.hint, null);
+    assert.equal(output.ok, false);
+    assert.match(readFileSync(output.logPath, "utf8"), /packages\/x: dist\/index\.js was not built/);
+  } finally {
+    rmSync(logDir, { recursive: true, force: true });
+  }
+});
+
+test("the built packages must have their output and import shared packages, never bundle them", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "verify-built-"));
+  const write = (relative, content) => {
+    const absolute = path.join(root, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, content);
+  };
+  const script = { build: "tsup src/index.ts --format esm --dts --clean && esbuild src/page.ts --bundle --outfile=dist/page.js" };
+  try {
+    write("packages/good/package.json", JSON.stringify({ name: "@essman/good", scripts: script }));
+    write("packages/good/src/index.ts", "import { part } from '@essman/dep';\nimport 'react';\nexport const good = part;\n");
+    write("packages/good/src/page.ts", "export const page = 1;\n");
+    write("packages/good/dist/index.js", "import { part } from '@essman/dep';\nimport 'react';\nexport const good = part;\n");
+    write("packages/good/dist/index.d.ts", "export declare const good: unknown;\n");
+    write("packages/good/dist/page.js", "export const page = 1;\n");
+    write("packages/bad/package.json", JSON.stringify({ name: "@essman/bad", scripts: script }));
+    write("packages/bad/src/index.ts", "import { part } from '@essman/dep';\nexport const bad = part;\n");
+    write("packages/bad/src/page.ts", "export const page = 1;\n");
+    write("packages/bad/dist/index.js", "const part = {};\nexport const bad = part;\n");
+    write("packages/bad/dist/index.d.ts", "export declare const bad: unknown;\n");
+    write("packages/pdf/package.json", JSON.stringify({ name: "@essman/pdf", scripts: { build: "tsup src/index.ts --format esm --dts --clean" } }));
+    write("packages/pdf/src/index.ts", "export const pdf = 1;\n");
+    write("packages/pdf/dist/index.js", "export const pdf = 1;\n");
+    write("packages/pdf/dist/index.d.ts", "export declare const pdf: number;\n");
+    assert.deepEqual(await builtProblems(root), [
+      "packages/bad: dist/page.js was not built",
+      "packages/bad: dist/index.js does not import @essman/dep, so its code is bundled",
+      "packages/pdf: dist/renderer.global.js was not built",
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a published manifest keeps no workspace range and points nowhere at src", () => {
+  const good = {
+    name: "@essman/good",
+    main: "./dist/index.js",
+    types: "./dist/index.d.ts",
+    exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
+    files: ["dist"],
+    dependencies: { "@essman/dep": "1.0.0", react: "^19.0.0" },
+  };
+  assert.deepEqual(
+    publishedProblems([{ name: "@essman/good", manifest: good, files: ["package/package.json", "package/dist/index.js", "package/dist/index.d.ts"] }]),
+    [],
+  );
+  const leaked = { ...good, main: "./src/index.ts", dependencies: { "@essman/dep": "workspace:*" }, files: ["dist", "src"] };
+  assert.deepEqual(
+    publishedProblems([{ name: "@essman/leak", manifest: leaked, files: ["package/package.json", "package/src/index.ts"] }]),
+    [
+      "@essman/leak: its published manifest keeps a workspace: range",
+      "@essman/leak: its published manifest points at src/",
+      "@essman/leak: its tarball contains src/",
+    ],
+  );
 });
 
 test("skipped tests are counted from vitest's summary", () => {

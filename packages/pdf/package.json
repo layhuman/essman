@@ -10,8 +10,7 @@
     ".": "./src/index.ts"
   },
   "files": [
-    "dist",
-    "src"
+    "dist"
   ],
   "publishConfig": {
     "main": "./dist/index.js",
@@ -24,7 +23,7 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean"
+    "build": "tsup src/index.ts --format esm --dts --clean && esbuild src/renderer.ts --bundle --format=iife --platform=browser --target=es2022 --outfile=dist/renderer.global.js"
   },
   "dependencies": {
     "@essman/editor": "workspace:*",

@@ -15,6 +15,7 @@ The path map is `AREAS` in `scripts/verify.mjs`. Checks are independent and run 
 | Area | Command | Covers |
 | :--- | :--- | :--- |
 | `typecheck` | `pnpm typecheck` | All packages, the playground and the tests |
+| `build` | `pnpm build` | Every package builds `dist/index.js` and `dist/index.d.ts`; `@essman/pdf` also its browser bundle; the bundles import `@essman/*` and React rather than inlining them; `pnpm pack` ships versions instead of `workspace:` ranges and nothing under `src/` |
 | `roundtrip` | `pnpm exec vitest run test/roundtrip.test.ts` | Lossless round trip (the sample and `fixtures/private/`), import mapping, export repairs, Yjs round trip, numbering, units. The gate runs the documents in three parts (`ESSMAN_CORPUS_PART=1/3`, …) |
 | `editor` | `pnpm exec vitest run test/editor.test.ts test/anchor.test.ts` | Rendering, commands and collaboration in jsdom; floating picture placement |
 | `layout` | `pnpm exec vitest run test/browser` | Pagination, footnotes, tables, headers and footers, sections, print, in Chromium |
@@ -23,7 +24,7 @@ The path map is `AREAS` in `scripts/verify.mjs`. Checks are independent and run 
 | `tooling` | `node --test scripts/__tests__/verify.test.mjs` | The gate itself |
 | `agent-config` | built in | Links in the agent files, and a wrapper for every skill |
 
-Two checks do not depend on an area. `hygiene` rejects private documents, document files, compiled output in `src/`, and environment or secrets files. A line starting `NOT RUN` means tests were skipped: the result is green, but that part was not checked.
+Two checks do not depend on an area. `hygiene` rejects private documents, document files, compiled output in `src/`, and environment or secrets files. A line starting `NOT RUN` means tests were skipped: the result is green, but that part was not checked. The `build` check reads `dist/` only inside its own check, right after the build: nothing else in the gate may read `dist/`, because the build cleans it first.
 
 ## 2. Requirements for the layout and PDF tests
 
@@ -42,4 +43,4 @@ Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The 
 - **Home and End keys do nothing in headless Chromium:** set the selection with a transaction in the test.
 - **A line or row is missing at a page edge in print:** Chromium does not split a line box or table row across pages; spacers must be split at the paper edge (`Spacer.tail`).
 - **`.js` files appear in `packages/*/src`:** `tsc -b` emits. Use `pnpm typecheck`.
-- **`pnpm build` fails with "requires the TypeScript compiler API":** known, see `R1` in the [roadmap](roadmap/roadmap.md). Nothing in development needs the built packages.
+- **`pnpm install` fails with `ERR_PNPM_IGNORED_BUILDS`:** pnpm runs a dependency's build script only once it is allowed in `pnpm-workspace.yaml` (`allowBuilds`). `esbuild` is allowed; allow a new one with `pnpm approve-builds <package>`.

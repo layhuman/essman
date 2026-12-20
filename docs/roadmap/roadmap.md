@@ -78,7 +78,7 @@ Needs `roadmap-plan` before any code; the rows are the known scope, not yet comm
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| R1 | **Package builds fail.** `pnpm build` writes the JavaScript but no type declarations: tsup needs the TypeScript compiler API, which TypeScript 7 does not include. Either add `@typescript/typescript6` as a dev dependency or emit declarations with `tsc`. Then add the build to `pnpm verify`. Plan: [batch 1](../plans/links-builds-context-menu.md). [#4] | Todo |
+| R1 | **Package builds fail.** `pnpm build` writes the JavaScript but no type declarations: tsup needs the TypeScript compiler API, which TypeScript 7 does not include. Either add `@typescript/typescript6` as a dev dependency or emit declarations with `tsc`. Then add the build to `pnpm verify`. Plan: [batch 1](../plans/links-builds-context-menu.md). [#4] | Done (not deployed) |
 | R2 | **Publish to npm.** [#20] | Decide |
 
 ---

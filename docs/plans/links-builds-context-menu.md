@@ -58,6 +58,8 @@ No item changes pagination, or what import and export write.
 5. The gate has a `build` area that runs when any package changes. Its tests are updated, including the expected list of checks. The playground check still passes when both run at once.
 6. The known failure about `pnpm build` is removed from the testing guide, and the area table lists the new check.
 
+**Built as (2026-12-20).** Two changes from the decision above, both approved by the owner: the root aliases `typescript` to `@typescript/typescript6` and `@typescript/native` to TypeScript 7 (a plain `@typescript/typescript6` is not enough: tsup's declaration step requires `typescript` itself), and `@essman/pdf` also builds `dist/renderer.global.js`, its browser bundle, which the gate requires by name and which is the one place `@essman` code is inlined. Also fixed: the root build script's unquoted filter, and `allowBuilds` for esbuild so `pnpm install` exits 0 under pnpm 12.
+
 **Traps.** The build cleans `dist/`, so nothing in the gate may read `dist/` while it runs. The `hygiene` check rejects compiled output in `src/`.
 
 ---

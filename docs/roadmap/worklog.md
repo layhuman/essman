@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-20 R1 Package builds
+
+- **What changed:** `pnpm build` works again and runs in `pnpm verify` (`build` area, about 20 to 40 seconds). The root aliases `typescript` to the TypeScript 6 compatibility package for tsup's declaration step, with TypeScript 7 as `@typescript/native`; `tsc` is still 7.0.2. The build script's filter is quoted, `allowBuilds` lets esbuild's install script run, and `@essman/pdf` builds its browser bundle and ships only `dist/`. The gate checks that each package has its outputs (the PDF bundle by name), that bundles import `@essman/*` and React instead of inlining them, and that `pnpm pack` has no `workspace:` ranges and no `src/`.
+- **Verification:** `pnpm verify --all` with the private corpus: 12 checks pass. My own: the packed packages installed in an empty project, converted a document both ways and rendered a PDF from the published layout. With the PDF bundle step removed, the gate fails.
+- **Review:** coordinator session, two rounds. Round 1: the PDF bundle was only required because the build script named it, so removing the step would have passed.
+- **Notes:** An editor that uses the workspace's `typescript` now sees version 6; `pnpm typecheck` uses 7. tsup 9.0.0 ignores the compatibility package it tells users to install, which may deserve an upstream report. Nothing has been published.
+- **Next:** `U1`, then `L1b`.
+
+---
+
 ## 2026-12-20 L1a Editing rules for content controls
 
 - **What changed:** Block content controls follow Word's rules (`packages/editor/src/sdt.ts`, used by the body and the header/footer editor). `contentLocked`, `sdtContentLocked` and data-bound controls refuse local changes to their content, `sdtLocked` and `sdtContentLocked` ones cannot be deleted, collaborators' changes, loading and undo or redo always pass. The first edit clears `w:showingPlcHdr` in the same undo step. Backspace and Delete never join across a control's edge, and remove an empty paragraph beside one. The export gives a copy's `w:id` a fresh unique one. Body controls are still opaque until `L1b`, so this shows in headers and footers.

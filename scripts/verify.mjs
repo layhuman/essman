@@ -4,12 +4,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_TIMEOUT_MINUTES = 10;
@@ -22,6 +24,10 @@ const IGNORED_DIRECTORIES = new Set([
 ]);
 const SKILLS_DIR = ".agents/skills";
 const WRAPPERS_DIR = ".claude/skills";
+const BUILD_ENTRY = "src/index.ts";
+const BUILD_OUTPUTS = ["dist/index.js", "dist/index.d.ts"];
+const BROWSER_OUTPUTS = { pdf: ["dist/renderer.global.js"] };
+const SHARED_PACKAGE = /^(@essman\/|react$)/;
 
 const pnpm = (...args) => ({ commands: [["pnpm", ...args]] });
 const vitest = (...paths) => pnpm("exec", "vitest", "run", ...paths);
@@ -50,6 +56,12 @@ export const AREAS = [
     id: "typecheck",
     paths: ["packages/**", "apps/**", "test/**", "fixtures/**"],
     checks: [{ id: "tsc", ...pnpm("typecheck") }],
+    dependents: [],
+  },
+  {
+    id: "build",
+    paths: ["packages/**"],
+    checks: [{ id: "packages", ...pnpm("build"), verify: () => buildProblems() }],
     dependents: [],
   },
   {
@@ -197,6 +209,127 @@ export function hygieneViolations(changed) {
     const rule = SENSITIVE_FILE_RULES.find((candidate) => candidate.test(file));
     return rule ? [{ file, reason: rule.reason }] : [];
   });
+}
+
+const packageName = (specifier) => specifier.match(/^((?:@[^/]+\/)?[^/]+)/)[1];
+
+const isBare = (specifier) =>
+  !specifier.startsWith(".") && !specifier.startsWith("/") && !specifier.startsWith("node:");
+
+const IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"']+)["']/g;
+
+const namedOutputs = (script) =>
+  [...script.matchAll(/--outfile=dist\/([\w.-]+)/g)].map((match) => `dist/${match[1]}`);
+
+async function reachedPackages(entry) {
+  const { build } = await import("esbuild");
+  const { metafile } = await build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    packages: "external",
+    metafile: true,
+    logLevel: "silent",
+  });
+  const specifiers = Object.values(metafile.outputs).flatMap((output) =>
+    output.imports.map((item) => item.path),
+  );
+  return new Set(specifiers.filter(isBare).map(packageName));
+}
+
+export async function builtProblems(root = ROOT) {
+  const problems = [];
+  const directory = path.join(root, "packages");
+  for (const name of readdirSync(directory).sort()) {
+    const dir = path.join(directory, name);
+    const manifest = path.join(dir, "package.json");
+    if (!existsSync(manifest)) continue;
+    const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+    const outputs = [
+      ...BUILD_OUTPUTS,
+      ...(BROWSER_OUTPUTS[name] ?? []),
+      ...namedOutputs(pkg.scripts?.build ?? ""),
+    ];
+    for (const file of outputs) {
+      if (!existsSync(path.join(dir, file))) problems.push(`packages/${name}: ${file} was not built`);
+    }
+    const [bundle] = BUILD_OUTPUTS;
+    if (!existsSync(path.join(dir, bundle))) continue;
+    const code = readFileSync(path.join(dir, bundle), "utf8");
+    const imported = new Set([...code.matchAll(IMPORT)].map((match) => match[1]).filter(isBare).map(packageName));
+    for (const dependency of await reachedPackages(path.join(dir, BUILD_ENTRY))) {
+      if (dependency !== pkg.name && SHARED_PACKAGE.test(dependency) && !imported.has(dependency)) {
+        problems.push(`packages/${name}: ${bundle} does not import ${dependency}, so its code is bundled`);
+      }
+    }
+  }
+  return problems;
+}
+
+function tarEntries(tar) {
+  const entries = [];
+  for (let offset = 0; offset + 512 <= tar.length && tar[offset] !== 0; ) {
+    const size = Number.parseInt(tar.toString("utf8", offset + 124, offset + 136).trim(), 8) || 0;
+    const name = tar.toString("utf8", offset, offset + 100).replace(/\0[\s\S]*$/, "");
+    entries.push({ name, data: tar.subarray(offset + 512, offset + 512 + size) });
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return entries;
+}
+
+export function packedPackages(root = ROOT) {
+  const destination = mkdtempSync(path.join(tmpdir(), "verify-pack-"));
+  try {
+    const pack = spawnSync(
+      "pnpm",
+      ["-r", "--filter", "./packages/**", "pack", "--pack-destination", destination],
+      { cwd: root, encoding: "utf8" },
+    );
+    if (pack.status !== 0) throw new Error(`pnpm pack failed:\n${pack.stderr || pack.stdout}`);
+    return readdirSync(destination)
+      .filter((file) => file.endsWith(".tgz"))
+      .sort()
+      .map((file) => {
+        const entries = tarEntries(gunzipSync(readFileSync(path.join(destination, file))));
+        const manifest = JSON.parse(
+          entries.find((entry) => entry.name === "package/package.json").data.toString(),
+        );
+        return { name: manifest.name, manifest, files: entries.map((entry) => entry.name) };
+      });
+  } finally {
+    rmSync(destination, { recursive: true, force: true });
+  }
+}
+
+const stringsIn = (value) =>
+  value == null
+    ? []
+    : typeof value === "string"
+      ? [value]
+      : typeof value === "object"
+        ? Object.values(value).flatMap(stringsIn)
+        : [];
+
+const pointsAtSource = (file) => file === "src" || /^src\/|\/src\//.test(file);
+
+export function publishedProblems(packed) {
+  const problems = [];
+  for (const { name, manifest, files } of packed) {
+    if (/workspace:/.test(JSON.stringify(manifest))) {
+      problems.push(`${name}: its published manifest keeps a workspace: range`);
+    }
+    if ([manifest.main, manifest.types, manifest.exports, manifest.files].flatMap(stringsIn).some(pointsAtSource)) {
+      problems.push(`${name}: its published manifest points at src/`);
+    }
+    if (files.some((file) => file.startsWith("package/src/"))) problems.push(`${name}: its tarball contains src/`);
+  }
+  return problems;
+}
+
+export async function buildProblems(root = ROOT) {
+  return [...(await builtProblems(root)), ...publishedProblems(packedPackages(root))];
 }
 
 function walkFiles(directory, ignored = IGNORED_DIRECTORIES) {
@@ -483,6 +616,13 @@ export async function runCheck(check, context) {
       ok = false;
       hint = hintFor(command, check, result);
       break;
+    }
+  }
+  if (ok && check.verify) {
+    const findings = await check.verify();
+    if (findings.length > 0) {
+      ok = false;
+      log += `${findings.join("\n")}\n`;
     }
   }
   writeFileSync(logPath, log);
