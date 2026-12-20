@@ -10,7 +10,7 @@ import {
   PPR_ORDER, RPR_ORDER, setProp, removeProp, getProp, getPropVal, onOff, el, attr, ptToTwips, ptToEmu,
   NumberingTracker,
 } from "@essman/ooxml";
-import { schema, atom } from "@essman/model";
+import { schema, atom, safeLinkTarget } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
 import { effectiveRPr, effectivePPr, paragraphNumPr, runRPr, paragraphPPr, numIdOfStyle } from "./format.js";
 
@@ -476,7 +476,10 @@ export function insertImage(host: CommandHost, bytes: Uint8Array, ext: string, w
   };
 }
 
-/** Add, change or (with null) remove a hyperlink on the selection. */
+/**
+ * Add, change or (with null) remove a hyperlink on the selection. A target
+ * that may not be live (`safeLinkTarget`) is refused: `false`, nothing changed.
+ */
 export function setLink(host: CommandHost, href: string | null): Command {
   return (state, dispatch) => {
     const { from, to, empty } = state.selection;
@@ -507,6 +510,7 @@ export function setLink(host: CommandHost, href: string | null): Command {
       dispatch(tr);
       return true;
     }
+    if (safeLinkTarget(href) === undefined) return false;
     if (!dispatch) return true;
     const ctx = host.context();
     const mark = linkType.create({ href, a: { "w:history": "1" } });

@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-20 S1 Check link targets
+
+- **What changed:** A link is clickable only for `http`, `https`, `mailto`, `tel`, `ftp` and `#anchor` targets (`safeLinkTarget`, `packages/model/src/links.ts`). Others render without `href`; the model and the export keep the original target. `setLink` refuses them.
+- **Verification:** `pnpm verify` on `phase-2.5` with the private corpus: 9 checks pass. With the old `schema.ts` and `commands.ts`, 4 of the new tests fail.
+- **Review:** coordinator session, which did not write the change. No blockers.
+- **Notes:** In the local corpus, 4 `file:` links and 1 link without a scheme are no longer clickable, as planned. Found, not yet queued: (1) the header and footer editor has no clipboard serializer, so copy and paste there loses OOXML attributes, and an unsafe link is lost; (2) a DOM re-read of a link element can drop the link; (3) the toolbar does nothing, without saying why, when an address like `example.com` is refused.
+- **Next:** `R1`, `U1`, `L1a` as they arrive.
+
+---
+
 ## 2026-12-19 Direct: coordinator and implementer roles; batch 1 planned
 
 - **What changed:** The workflow rule has a "Roles" section: Claude Code plans, reviews and lands; Kilo Code sessions implement and signal with a `ready/<ID>` branch (PD-9, PD-10). The plan for `S1`, `R1` and `U1` is approved.

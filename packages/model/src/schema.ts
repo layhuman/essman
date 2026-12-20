@@ -11,6 +11,7 @@
 import { Schema, Fragment, type NodeSpec, type MarkSpec, type DOMOutputSpec, type Node as PMNode, type Mark } from "prosemirror-model";
 import { type XElement, type PropList, getPropVal, getProp, attr, textContent, findDeep, emuToPt, child, elements, twipsToPt, tableWidth, symbolToUnicode } from "@essman/ooxml";
 import { cssText, pPrCss, rPrCss, tcPrCss, tableBorderVars, cellMarginVars, type CssDecls } from "./css.js";
+import { safeLinkTarget } from "./links.js";
 
 /** When true, toDOM embeds the raw OOXML attributes as JSON so copy/paste is lossless. */
 let clipboardMode = false;
@@ -297,20 +298,23 @@ const marks: Record<string, MarkSpec> = {
     parseDOM: [{ tag: "span.essman-field", getAttrs: (dom) => readData(dom) ?? {} }],
     toDOM: (mark) => ["span", { class: "essman-field", title: (mark.attrs.a as Record<string, string> | null)?.["w:instr"] ?? "", ...dataAttrs(mark.attrs) }, 0],
   },
-  /** w:hyperlink container. `href` is the resolved external target. */
+  /**
+   * w:hyperlink container. `href` is the resolved external target. It is
+   * rendered as a live `href` only when `safeLinkTarget` allows it; a link
+   * without one keeps its class and title, and is read back by `data-essman`.
+   */
   link: {
     attrs: { a: { default: null }, href: { default: null } },
     inclusive: false,
     parseDOM: [
-      {
-        tag: "a[href]",
-        getAttrs: (dom) => readData(dom) ?? { href: (dom as HTMLElement).getAttribute("href") },
-      },
+      { tag: "a[data-essman]", getAttrs: (dom) => readData(dom) ?? false },
+      { tag: "a[href]", getAttrs: (dom) => readData(dom) ?? { href: (dom as HTMLElement).getAttribute("href") } },
     ],
     toDOM(mark): DOMOutputSpec {
       const a = (mark.attrs.a ?? {}) as Record<string, string>;
-      const href = (mark.attrs.href as string | null) ?? (a["w:anchor"] ? `#${a["w:anchor"]}` : undefined);
-      return ["a", { href: href ?? "", title: a["w:tooltip"] ?? href ?? "", class: "essman-link", ...dataAttrs(mark.attrs) }, 0];
+      const target = (mark.attrs.href as string | null) ?? (a["w:anchor"] ? `#${a["w:anchor"]}` : undefined);
+      const href = safeLinkTarget(target);
+      return ["a", { ...(href === undefined ? {} : { href }), title: a["w:tooltip"] ?? target ?? "", class: "essman-link", ...dataAttrs(mark.attrs) }, 0];
     },
   },
   /** Tracked insertion (w:ins / w:moveTo). */

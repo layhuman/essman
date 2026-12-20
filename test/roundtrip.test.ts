@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
 import { OpcPackage, NumberingTracker, parseNumbering } from "@essman/ooxml";
-import { schema, restoreAtomMarks } from "@essman/model";
+import { schema, restoreAtomMarks, safeLinkTarget } from "@essman/model";
 import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
@@ -117,6 +117,63 @@ describe("export after editing", () => {
     const doc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, schema.text("a\tb\nc "))]);
     const xml = exportPackage({ ...d, doc }).getText("word/document.xml")!;
     expect(xml).toContain('<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t xml:space="preserve">c </w:t></w:r>');
+  });
+});
+
+describe("link targets", () => {
+  it("are live only for web, mail, phone and ftp URLs and in-document anchors", () => {
+    const live = [
+      "https://example.com/a?b=1#c",
+      "http://example.com",
+      "HTTPS://EXAMPLE.COM",
+      "mailto:a@example.com",
+      "tel:+15551234567",
+      "ftp://example.com/",
+      "#bookmark",
+      " \thttps://example.com\n",
+      "ht\ntps://example.com",
+    ];
+    for (const target of live) expect(safeLinkTarget(target), target).toBe(target);
+
+    const dead = [
+      "javascript:alert(1)",
+      "JaVaScRiPt:alert(1)",
+      "java\tscript:alert(1)",
+      "java\nscript:alert(1)",
+      " javascript:alert(1)",
+      "\u0001javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:MsgBox(1)",
+      "file:///etc/passwd",
+      "//example.com",
+      "/relative/path",
+      "example.com",
+      "httpsx://example.com",
+      "telnet://example.com",
+      "ftp",
+      "",
+      " \t\n",
+    ];
+    for (const target of dead) expect(safeLinkTarget(target), target).toBeUndefined();
+    expect(safeLinkTarget(null)).toBeUndefined();
+    expect(safeLinkTarget(undefined)).toBeUndefined();
+  });
+
+  it("that are not allowed round-trip unchanged", () => {
+    const rels = "word/_rels/document.xml.rels";
+    const pkg = OpcPackage.fromZip(legalAgreementDocx());
+    pkg.setText(rels, pkg.getText(rels)!.replace('Target="https://example.com/terms"', 'Target="javascript:alert(1)"'));
+    const bytes = pkg.toZip();
+
+    const targets: unknown[] = [];
+    importDocx(bytes).doc.descendants((n) => {
+      const link = n.isText ? n.marks.find((m) => m.type.name === "link" && m.attrs.href) : null;
+      if (link) targets.push(link.attrs.href);
+      return true;
+    });
+    expect(targets).toEqual(["javascript:alert(1)"]);
+    // Every other part comes back as it was, relationships included.
+    assertLossless(bytes);
   });
 });
 

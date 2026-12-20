@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
 import { TextSelection } from "prosemirror-state";
 import { OpcPackage } from "@essman/ooxml";
+import { schema } from "@essman/model";
 import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -37,6 +38,98 @@ function selectText(editor: EssmanEditor, text: string) {
 function docXml(editor: EssmanEditor): string {
   return OpcPackage.fromZip(editor.exportDocx()).getText("word/document.xml")!;
 }
+
+/** An editor on a document with one linked word per paragraph: `link 0`, `link 1`, ... */
+function linksEditor(links: Array<{ a?: Record<string, string>; href?: string }>): EssmanEditor {
+  const doc = schema.nodes.doc.create(null, links.map(({ a, href }, i) =>
+    schema.nodes.paragraph.create(null, schema.text(`link ${i}`, [schema.marks.link.create({ a: a ?? null, href: href ?? null })])),
+  ));
+  return new EssmanEditor(mount(), { document: { ...createDocument(), doc } });
+}
+
+const unsafeTargets = ["javascript:alert(1)", "data:text/html,<b>x</b>", "vbscript:MsgBox(1)", "file:///etc/passwd", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)", " javascript:alert(1)", "\u0001javascript:alert(1)"];
+const safeTargets = ["https://example.com/", "http://example.com", "mailto:a@example.com", "tel:+15551234567", "ftp://example.com/", "#bookmark"];
+
+describe("link targets", () => {
+  const hrefs = (editor: EssmanEditor) => [...editor.root.querySelectorAll("a.essman-link")].map((a) => a.getAttribute("href"));
+
+  it("render a link live only for a web, mail, phone or anchor target", () => {
+    const editor = linksEditor([
+      ...unsafeTargets.map((href) => ({ href })),
+      ...safeTargets.map((href) => ({ href })),
+      { a: { "w:anchor": "bookmark" } },
+      { a: { "w:history": "1" } },
+      { href: "javascript:alert(1)", a: { "w:tooltip": "Read me" } },
+    ]);
+    expect(hrefs(editor)).toEqual([...unsafeTargets.map(() => null), ...safeTargets, "#bookmark", null, null]);
+    // What is not live stays readable: the target, or the tooltip the file gives.
+    const links = [...editor.root.querySelectorAll<HTMLElement>("a.essman-link")];
+    expect(links[0].title).toBe("javascript:alert(1)");
+    expect(links.at(-1)?.title).toBe("Read me");
+    editor.destroy();
+  });
+
+  it("keep a file's links as they were", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()) });
+    expect(hrefs(editor)).toEqual(["https://example.com/terms", "#_Ref_Client"]);
+    editor.destroy();
+  });
+
+  it("leave a file's javascript: link off the page and write it back unchanged", () => {
+    const pkg = OpcPackage.fromZip(legalAgreementDocx());
+    const rels = "word/_rels/document.xml.rels";
+    pkg.setText(rels, pkg.getText(rels)!.replace('Target="https://example.com/terms"', 'Target="javascript:alert(1)"'));
+    const editor = new EssmanEditor(mount(), { document: importDocx(pkg.toZip()) });
+    const link = editor.root.querySelector<HTMLElement>("a.essman-link")!;
+    expect(link.hasAttribute("href")).toBe(false);
+    expect(link.title).toBe("javascript:alert(1)");
+
+    const out = OpcPackage.fromZip(editor.exportDocx());
+    expect(out.getText(rels)).toBe(pkg.getText(rels));
+    expect(out.getText("word/document.xml")).toMatch(/<w:hyperlink r:id="rIdLink1" w:history="1">/);
+    editor.destroy();
+  });
+
+  it("keep an unsafe target through copy and paste", () => {
+    const editor = linksEditor([{ href: "javascript:alert(1)", a: { "w:history": "1" } }]);
+    selectText(editor, "link 0");
+    const { dom } = editor.view.serializeForClipboard(editor.view.state.selection.content());
+    const tr = editor.view.state.tr.insert(editor.view.state.doc.content.size, schema.nodes.paragraph.create());
+    editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, tr.doc.content.size - 1)));
+    expect(editor.view.pasteHTML(dom.innerHTML, new Event("paste") as ClipboardEvent)).toBe(true);
+
+    const pasted = editor.view.state.doc.lastChild!.firstChild!;
+    expect(pasted.marks.find((m) => m.type.name === "link")?.attrs).toEqual({ a: { "w:history": "1" }, href: "javascript:alert(1)" });
+    expect(hrefs(editor)).toEqual([null, null]);
+    editor.destroy();
+  });
+
+  it("keep an unsafe link when the page changes the text inside it", async () => {
+    const editor = linksEditor([{ href: "javascript:alert(1)", a: { "w:history": "1" } }]);
+    const text = editor.root.querySelector("a.essman-link")!.firstChild as Text;
+    text.data = "lin!k 0";
+    await tick();
+    const first = editor.view.state.doc.firstChild!.firstChild!;
+    expect(first.text).toBe("lin!k 0");
+    expect(first.marks.find((m) => m.type.name === "link")?.attrs).toEqual({ a: { "w:history": "1" }, href: "javascript:alert(1)" });
+    editor.destroy();
+  });
+
+  it("are refused by setLink when they are not allowed, leaving the document as it was", () => {
+    const editor = new EssmanEditor(mount(), { document: createDocument() });
+    editor.view.dispatch(editor.view.state.tr.insertText("Payment"));
+    selectText(editor, "Payment");
+    const before = editor.view.state.doc;
+    for (const href of ["javascript:alert(1)", " java\tscript:alert(1)", "file:///etc/passwd", "example.com", ""]) {
+      expect(editor.commands.link(href), JSON.stringify(href)).toBe(false);
+      expect(editor.view.state.doc.eq(before)).toBe(true);
+    }
+    expect(hrefs(editor)).toEqual([]);
+    expect(editor.commands.link("https://essman.dev")).toBe(true);
+    expect(hrefs(editor)).toEqual(["https://essman.dev"]);
+    editor.destroy();
+  });
+});
 
 describe("EssmanEditor", () => {
   it("renders Word numbering, styles, merged cells and pictures", () => {

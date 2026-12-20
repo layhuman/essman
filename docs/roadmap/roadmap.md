@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-12-19. Owner: `@tnuocca-wen`.
+Last updated: 2026-12-20. Owner: `@tnuocca-wen`.
 
 Track progress by changing the **Status** column. Each item is one reviewable change (one commit or a small series). Statuses: `Todo`, `Decide` (waiting on an answer in [Open questions](#open-questions)), `Doing`, `Done (not deployed)`, `Staged`, `Live`, `Dropped`. What the last three mean here is in [platform-principles.md](../../.agents/rules/platform-principles.md).
 
@@ -27,7 +27,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| S1 | **Check link targets.** The `link` mark writes a file's hyperlink target straight into `href` (`packages/model/src/schema.ts`), and `setLink` and pasted links accept any target. Allow known safe schemes and in-document anchors, render others without an active `href`, and keep the original target for export. Plan: [batch 1](../plans/links-builds-context-menu.md). [#1] | Todo |
+| S1 | **Check link targets.** The `link` mark writes a file's hyperlink target straight into `href` (`packages/model/src/schema.ts`), and `setLink` and pasted links accept any target. Allow known safe schemes and in-document anchors, render others without an active `href`, and keep the original target for export. Plan: [batch 1](../plans/links-builds-context-menu.md). [#1] | Done (not deployed) |
 
 ## L. Layout and document features (phase 2.5 and its leftovers)
 

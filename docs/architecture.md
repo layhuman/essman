@@ -95,6 +95,14 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
   stylesheet rather than on the elements because ProseMirror redraws
   decoration DOM it owns.
+- **Links**: a link is live only for `http`, `https`, `mailto`, `tel` and
+  `ftp` URLs and `#anchor` links in the document. `safeLinkTarget`
+  (`@essman/model`) reads the target the way a browser does (scheme case,
+  tabs, newlines and leading spaces or control characters do not count);
+  any other target is rendered without `href`, so it cannot run or leave
+  the page. Such a link keeps its class and title, the model keeps the
+  original target, and export writes it back unchanged; `setLink` refuses
+  one.
 
 ## Pagination
 
