@@ -164,6 +164,9 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .ProseMirror-selectednode{outline:2px solid #4c8bf5}
 .essman-root .essman-opaque-block{background:rgba(66,133,244,.06);border-left:2px solid rgba(66,133,244,.5);padding:2pt 4pt;white-space:pre-wrap}
 .essman-root .essman-opaque-block.essman-invisible{height:0;padding:0;border:0;overflow:hidden}
+.essman-root .essman-sdt:hover:not(:has(.essman-sdt:hover)),.essman-root .essman-sdt.essman-sdt-active{outline:1px solid rgba(66,133,244,.55);outline-offset:1px}
+.essman-root.essman-printing .essman-sdt{outline:none!important}
+@media print{.essman-root .essman-sdt{outline:none!important}}
 table.essman-table{border-collapse:collapse;--tb-top:none;--tb-left:none;--tb-bottom:none;--tb-right:none;--tb-insideH:none;--tb-insideV:none;--tc-pad-top:0pt;--tc-pad-bottom:0pt;--tc-pad-left:5.4pt;--tc-pad-right:5.4pt;text-indent:0}
 table.essman-table>tbody>tr>td{vertical-align:top;padding:var(--tc-pad-top) var(--tc-pad-right) var(--tc-pad-bottom) var(--tc-pad-left);border-top:var(--tb-insideH);border-bottom:var(--tb-insideH);border-left:var(--tb-insideV);border-right:var(--tb-insideV)}
 table.essman-table>tbody>tr:first-child>td{border-top:var(--tb-top)}

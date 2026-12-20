@@ -77,6 +77,8 @@ Headers can already hold `sdt_block`, so this step can be built and tested there
 - Spacers for a break before the first block of a control belong inside it; a break before a table goes before the table, not inside it.
 - A control nested in a control occurs in the corpus.
 - Bookmark tags between blocks inside a control stay opaque and invisible.
+- Once a control is in the body, a section break inside a locked control makes `createHeaderFooter` need `allowLockedContent` (`sdt.ts`).
+- The export renumbers a control whose `w:id` another control already uses. A real file that repeats an id will change on export; check the local corpus and say how many documents are affected before accepting it.
 
 ## After both
 

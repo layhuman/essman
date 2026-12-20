@@ -33,11 +33,16 @@ import { PageFrames } from "./pages.js";
 import { printDocumentHtml, printCss, printRuns, runStyles, inlineBlobUrls } from "./print.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
+import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
 import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
 import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
+
+/** Undo and redo are not edits: they may remove or restore controls that were accepted when they were made (sdt.ts). */
+const pmUndoFree: Command = (state, dispatch, view) => pmUndo(state, dispatch && ((tr) => dispatch(allowUndoRedo(tr))), view);
+const pmRedoFree: Command = (state, dispatch, view) => pmRedo(state, dispatch && ((tr) => dispatch(allowUndoRedo(tr))), view);
 
 export interface CollabOptions {
   ydoc: Y.Doc;
@@ -236,8 +241,8 @@ export class EssmanEditor implements C.CommandHost {
 
   private createState(doc: PMNode): EditorState {
     const collab = this.opts.collab;
-    const undo = collab ? yUndo : pmUndo;
-    const redo = collab ? yRedo : pmRedo;
+    const undo = collab ? yUndo : pmUndoFree;
+    const redo = collab ? yRedo : pmRedoFree;
     const plugins: Plugin[] = [];
     if (collab) {
       const fragment = collab.ydoc.getXmlFragment(collab.fragment ?? "body");
@@ -250,6 +255,7 @@ export class EssmanEditor implements C.CommandHost {
     plugins.push(
       this.editingKeymap(undo, redo),
       keymap(baseKeymap),
+      sdtPlugin(),
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
@@ -262,6 +268,7 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Word's editing shortcuts (shared by the body and header/footer editors). */
   private editingKeymap(undo: Command, redo: Command): Plugin {
+    const backspace = chainCommands(C.backspaceList, stopAtControlStart);
     return keymap({
         "Mod-z": undo,
         "Mod-y": redo,
@@ -284,7 +291,17 @@ export class EssmanEditor implements C.CommandHost {
         "Mod-Enter": C.insertPageBreak,
         Tab: chainCommands(C.changeListLevel(this, 1), goToCell(1), C.insertTab),
         "Shift-Tab": chainCommands(C.changeListLevel(this, -1), goToCell(-1)),
-        Backspace: C.backspaceList,
+        Backspace: backspace,
+        "Mod-Backspace": backspace,
+        "Shift-Backspace": backspace,
+        "Ctrl-h": backspace,
+        "Alt-Backspace": backspace,
+        "Ctrl-Alt-Backspace": backspace,
+        Delete: stopAtControlEnd,
+        "Mod-Delete": stopAtControlEnd,
+        "Ctrl-d": stopAtControlEnd,
+        "Alt-Delete": stopAtControlEnd,
+        "Alt-d": stopAtControlEnd,
       });
   }
 
@@ -580,8 +597,8 @@ export class EssmanEditor implements C.CommandHost {
       for (const [k, v] of d.pkg.parts) this.documentState.pkg.parts.set(k, v);
       this.applyingRemoteParts = false;
       this.refreshContext();
-      const tr = this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content);
-      this.view.dispatch(tr);
+      // Loading replaces the document; it is not an edit of the controls already in it.
+      this.view.dispatch(allowLockedContent(this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content)));
       return;
     }
     this.watchPackage(d.pkg);
@@ -677,6 +694,7 @@ export class EssmanEditor implements C.CommandHost {
       keymap({ Escape: () => (this.closeHeaderFooter(), true) }),
       this.editingKeymap(pmUndo, pmRedo),
       keymap(baseKeymap),
+      sdtPlugin(),
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
@@ -767,8 +785,8 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Convenience wrappers for toolbar buttons. */
   readonly commands = {
-    undo: () => this.exec(this.opts.collab && !this.story ? yUndo : pmUndo),
-    redo: () => this.exec(this.opts.collab && !this.story ? yRedo : pmRedo),
+    undo: () => this.exec(this.opts.collab && !this.story ? yUndo : pmUndoFree),
+    redo: () => this.exec(this.opts.collab && !this.story ? yRedo : pmRedoFree),
     bold: () => this.exec(C.toggleRunFlag(this, "w:b")),
     italic: () => this.exec(C.toggleRunFlag(this, "w:i")),
     underline: () => this.exec(C.toggleUnderline(this)),

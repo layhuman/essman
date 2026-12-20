@@ -3,8 +3,8 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
-import { OpcPackage, NumberingTracker, parseNumbering } from "@essman/ooxml";
-import { schema, restoreAtomMarks, safeLinkTarget } from "@essman/model";
+import { OpcPackage, NumberingTracker, parseNumbering, el } from "@essman/ooxml";
+import { schema, restoreAtomMarks, safeLinkTarget, atom } from "@essman/model";
 import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
@@ -117,6 +117,51 @@ describe("export after editing", () => {
     const doc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, schema.text("a\tb\nc "))]);
     const xml = exportPackage({ ...d, doc }).getText("word/document.xml")!;
     expect(xml).toContain('<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t xml:space="preserve">c </w:t></w:r>');
+  });
+
+  it("keeps the w:id of an untouched content control and renumbers a pasted copy", () => {
+    const sdtPr = (id: string) => el("w:sdtPr", null, [el("w:id", { "w:val": id })]);
+    const control = (id: string) => schema.nodes.sdt_block.create({ sdtPr: sdtPr(id) }, schema.nodes.paragraph.create(null, schema.text("ctl")));
+    const one = { ...createDocument(), doc: schema.nodes.doc.create(null, [control("7"), schema.nodes.paragraph.create(null, schema.text("x"))]) };
+    expect(exportPackage(one).getText("word/document.xml")!.match(/<w:id w:val="7"\/>/g)?.length).toBe(1);
+    // A copy carries the same w:id (as the clipboard hands the control back): the first keeps it, the copy gets a fresh one.
+    const copied = { ...createDocument(), doc: one.doc.copy(one.doc.content.addToStart(one.doc.firstChild!)) };
+    const ids = [...exportPackage(copied).getText("word/document.xml")!.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1]);
+    expect(ids.length).toBe(2);
+    expect(ids[0]).toBe("7");
+    expect(ids[1]).not.toBe("7");
+  });
+
+  it("counts inline and opaque controls as users of an id without rewriting them", () => {    const inlineXml = el("w:sdt", null, [
+      el("w:sdtPr", null, [el("w:id", { "w:val": "5" })]),
+      el("w:sdtContent", null, [el("w:p", null, [el("w:r", null, [el("w:t", null, ["inline"])])])]),
+    ]);
+    const inline = atom("opaque_inline", { para: true, x: inlineXml }, []);
+    const control = (id: string) => schema.nodes.sdt_block.create({ sdtPr: el("w:sdtPr", null, [el("w:id", { "w:val": id })]) }, schema.nodes.paragraph.create(null, schema.text("ctl")));
+    const para = (kids: any[]) => schema.nodes.paragraph.create(null, kids);
+    // The inline control comes first: the block control with the same id is renumbered.
+    const xml = exportPackage({ ...createDocument(), doc: schema.nodes.doc.create(null, [para([schema.text("t "), inline]), control("5")]) }).getText("word/document.xml")!;
+    const ids = [...xml.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1]);
+    expect(ids.length).toBe(2);
+    expect(ids[0]).toBe("5");
+    expect(ids[1]).not.toBe("5");
+    // The block control comes first: the later inline keeps its id.
+    const xml2 = exportPackage({ ...createDocument(), doc: schema.nodes.doc.create(null, [control("5"), para([schema.text("t "), inline])]) }).getText("word/document.xml")!;
+    expect([...xml2.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1])).toEqual(["5", "5"]);
+  });
+
+  it("counts an opaque block as a user of an id, so a later control gets a fresh one", () => {
+    const opaque = atom("opaque_block", { x: el("w:sdt", null, [el("w:sdtPr", null, [el("w:id", { "w:val": "7" })]), el("w:sdtContent", null, [el("w:p", null, [el("w:r", null, [el("w:t", null, ["opaque"])])])])]) }, []);
+    const control = schema.nodes.sdt_block.create({ sdtPr: el("w:sdtPr", null, [el("w:id", { "w:val": "7" })]) }, schema.nodes.paragraph.create(null, schema.text("ctl")));
+    // The opaque block comes first: the block control with the same id is renumbered.
+    const xml = exportPackage({ ...createDocument(), doc: schema.nodes.doc.create(null, [opaque, control]) }).getText("word/document.xml")!;
+    const ids = [...xml.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1]);
+    expect(ids.length).toBe(2);
+    expect(ids[0]).toBe("7");
+    expect(ids[1]).not.toBe("7");
+    // The block control comes first: the later opaque block keeps its id.
+    const xml2 = exportPackage({ ...createDocument(), doc: schema.nodes.doc.create(null, [control, opaque]) }).getText("word/document.xml")!;
+    expect([...xml2.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1])).toEqual(["7", "7"]);
   });
 });
 

@@ -2,8 +2,9 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
 import { TextSelection } from "prosemirror-state";
-import { OpcPackage } from "@essman/ooxml";
-import { schema } from "@essman/model";
+import type { Node as PMNode } from "prosemirror-model";
+import { OpcPackage, el, child, attr, type XElement } from "@essman/ooxml";
+import { schema, atom } from "@essman/model";
 import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -16,12 +17,19 @@ beforeAll(() => {
   document.elementFromPoint ??= () => null;
   Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect ??= () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON() {} }) as DOMRect;
+  (window as any).ClipboardEvent ??= class extends Event {
+    clipboardData: any;
+    constructor(type: string, init: any = {}) {
+      super(type, init);
+      this.clipboardData = init.clipboardData ?? { getData: () => "", setData: () => {}, types: [] };
+    }
+  };
 });
 
 function mount() {
-  const el = document.createElement("div");
-  document.body.appendChild(el);
-  return el;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  return host;
 }
 
 function selectText(editor: EssmanEditor, text: string) {
@@ -127,6 +135,275 @@ describe("link targets", () => {
     expect(hrefs(editor)).toEqual([]);
     expect(editor.commands.link("https://essman.dev")).toBe(true);
     expect(hrefs(editor)).toEqual(["https://essman.dev"]);
+    editor.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Content controls (sdt_block)
+// ---------------------------------------------------------------------------
+
+const para = (text = "", extra?: PMNode): PMNode => schema.nodes.paragraph.create(null, text ? [schema.text(text), ...(extra ? [extra] : [])] : extra ? [extra] : undefined);
+const sdt = (sdtPr: XElement | null, ...kids: PMNode[]): PMNode => schema.nodes.sdt_block.create({ sdtPr }, kids);
+
+const ID = (v: string) => el("w:id", { "w:val": v });
+const LOCK = (v: string) => el("w:lock", { "w:val": v });
+const sdtPrs = {
+  open: el("w:sdtPr", null, [ID("10"), el("w:alias", { "w:val": "Open" })]),
+  contentLocked: el("w:sdtPr", null, [ID("11"), el("w:alias", { "w:val": "Locked" }), LOCK("contentLocked")]),
+  sdtLocked: el("w:sdtPr", null, [ID("12"), LOCK("sdtLocked")]),
+  sdtContentLocked: el("w:sdtPr", null, [ID("13"), LOCK("sdtContentLocked")]),
+  dataBound: el("w:sdtPr", null, [ID("14"), el("w:dataBinding", { "w:xpath": "/root/a", "w:storeItemID": "s1" })]),
+  placeholder: el("w:sdtPr", null, [ID("15"), el("w:showingPlcHdr")]),
+};
+
+/** An editor over a body that cannot come from importDocx yet (body controls stay opaque until L1b). */
+function controlEditor(...kids: PMNode[]): EssmanEditor {
+  return new EssmanEditor(mount(), { document: { ...createDocument(), doc: schema.nodes.doc.create(null, kids) } });
+}
+
+function control(editor: EssmanEditor, id: string): { start: number; end: number; node: PMNode } {
+  let found: { start: number; end: number; node: PMNode } | null = null;
+  editor.view.state.doc.descendants((node, pos) => {
+    if (!found && node.type.name === "sdt_block" && attr(child(node.attrs.sdtPr as XElement, "w:id"), "w:val") === id) {
+      found = { start: pos, end: pos + node.nodeSize, node };
+    }
+    return !found;
+  });
+  if (!found) throw new Error(`no control ${id}`);
+  return found;
+}
+
+function cursorAt(editor: EssmanEditor, pos: number) {
+  editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, pos)));
+}
+
+function outline(doc: PMNode): string {
+  const name = (n: PMNode) => (n.type.name === "sdt_block" ? "S" : n.type.name === "paragraph" ? "p" : n.type.name);
+  const walk = (n: PMNode): string => (n.isText ? JSON.stringify(n.text) : name(n) + (n.content.size ? `[${(() => { const o: PMNode[] = []; n.forEach((c) => o.push(c)); return o.map(walk).join(","); })()}]` : ""));
+  return walk(doc);
+}
+
+function nodesOf(doc: PMNode): PMNode[] {
+  const out: PMNode[] = [];
+  doc.descendants((n) => { out.push(n); return true; });
+  return out;
+}
+
+/** Press a key through the real keymap chain. */
+function press(editor: EssmanEditor, key: string): boolean {
+  const view = editor.view;
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  return view.someProp("handleKeyDown", (f) => f(view, event) === true) ?? false;
+}
+
+describe("content controls", () => {
+  it("refuses typing, deleting, pasting and bold in a content-locked and in a data-bound control, and allows them in an unlocked and an sdtLocked one", () => {
+    const editor = controlEditor(
+      para("outside"),
+      sdt(sdtPrs.contentLocked, para("locked")),
+      sdt(sdtPrs.sdtContentLocked, para("both")),
+      sdt(sdtPrs.dataBound, para("bound")),
+      sdt(sdtPrs.open, para("open")),
+      sdt(sdtPrs.sdtLocked, para("sdtlocked")),
+    );
+    const inside = (id: string) => control(editor, id).start + 2;
+    const itsText = (id: string) => {
+      const c = control(editor, id);
+      return TextSelection.create(editor.view.state.doc, c.start + 2, c.start + 2 + (c.node.firstChild!.textContent?.length ?? 0));
+    };
+    for (const [id, allowed] of [["11", false], ["13", false], ["14", false], ["10", true], ["12", true]] as const) {
+      // Typing.
+      let before = editor.view.state.doc;
+      cursorAt(editor, inside(id));
+      editor.view.dispatch(editor.view.state.tr.insertText("X"));
+      expect(editor.view.state.doc.eq(before), `typing in ${id}`).toBe(!allowed);
+      // Deleting.
+      before = editor.view.state.doc;
+      editor.view.dispatch(editor.view.state.tr.setSelection(itsText(id)).deleteSelection());
+      expect(editor.view.state.doc.eq(before), `deleting in ${id}`).toBe(!allowed);
+      // Pasting.
+      before = editor.view.state.doc;
+      cursorAt(editor, inside(id));
+      editor.view.pasteText("P");
+      expect(editor.view.state.doc.eq(before), `pasting in ${id}`).toBe(!allowed);
+      // Bold.
+      before = editor.view.state.doc;
+      editor.view.dispatch(editor.view.state.tr.setSelection(itsText(id)));
+      editor.commands.bold();
+      expect(editor.view.state.doc.eq(before), `bold in ${id}`).toBe(!allowed);
+      // Undo of an allowed change is not refused.
+      if (allowed) {
+        editor.commands.undo();
+        expect(editor.view.state.doc.eq(before), `undo after bold in ${id}`).toBe(true);
+        editor.commands.redo();
+      }
+    }
+    editor.destroy();
+  });
+
+  it("deletes a whole control across it, unless the lock keeps the control", () => {
+    for (const [pr, allowed] of [[sdtPrs.contentLocked, true], [sdtPrs.dataBound, true], [sdtPrs.open, true], [sdtPrs.sdtLocked, false], [sdtPrs.sdtContentLocked, false]] as const) {
+      const editor = controlEditor(para("before"), sdt(pr, para("held")), para("after"));
+      const id = attr(child(pr, "w:id"), "w:val")!;
+      let startPos = -1;
+      editor.view.state.doc.descendants((n, pos) => { if (startPos < 0 && n.isText && n.text === "before") startPos = pos + 1; });
+      let endPos = -1;
+      editor.view.state.doc.descendants((n, pos) => { if (endPos < 0 && n.isText && n.text === "after") endPos = pos; });
+      editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, startPos, endPos)).deleteSelection());
+      const stillThere = nodesOf(editor.view.state.doc).some((n) => n.type.name === "sdt_block");
+      expect(stillThere, `whole deletion of ${id}`).toBe(!allowed);
+      if (!allowed) expect(editor.view.state.doc.textContent).toBe("beforeheldafter");
+      editor.destroy();
+    }
+  });
+
+  it("applies a remote change inside a locked control, keeps marks on its atoms, and keeps two editors equal", async () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(b, u, "remote"));
+    b.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(a, u, "remote"));
+    // The break's marks live only in its m attribute after a sync, so the atom-marks
+    // follow-up transaction must pass the lock as bookkeeping.
+    const br = atom("break", { a: { "w:type": "page" } }, [schema.marks.run.create({ rPr: [el("w:b")] })]);
+    const e1 = new EssmanEditor(mount(), { document: { ...createDocument(), doc: schema.nodes.doc.create(null, [sdt(sdtPrs.contentLocked, para("locked", br))]) }, collab: { ydoc: a } });
+    const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
+    await tick();
+    expect(e2.view.state.doc.textContent).toBe(e1.view.state.doc.textContent);
+    const firstBreak = (ed: EssmanEditor) => {
+      let found: PMNode | null = null;
+      ed.view.state.doc.descendants((n) => { if (!found && n.type.name === "break") found = n; return !found; });
+      return found!;
+    };
+    expect(firstBreak(e1)!.marks.length).toBe(1);
+    expect(firstBreak(e2)!.marks.length).toBe(1);
+    // A change from a client that does not know the lock reaches both.
+    const frag = b.getXmlFragment("body");
+    const sdtY = frag.toArray().find((t) => (t as Y.XmlElement).nodeName === "sdt_block") as Y.XmlElement;
+    const pY = sdtY.toArray().find((t) => (t as Y.XmlElement).nodeName === "paragraph") as Y.XmlElement;
+    const textY = pY.toArray().find((t) => t instanceof Y.XmlText) as Y.XmlText;
+    frag.doc!.transact(() => textY.insert(0, "remote "));
+    await tick();
+    expect(e1.view.state.doc.textContent).toBe("remote locked");
+    expect(e2.view.state.doc.textContent).toBe("remote locked");
+    expect(e1.view.state.doc.eq(e2.view.state.doc)).toBe(true);
+    // A local change inside the locked control is still refused here.
+    const before = e1.view.state.doc;
+    cursorAt(e1, control(e1, "11").start + 2);
+    e1.view.dispatch(e1.view.state.tr.insertText("X"));
+    expect(e1.view.state.doc.eq(before)).toBe(true);
+    e1.destroy();
+    e2.destroy();
+  });
+
+  it("replaces the document on load although a locked control is in it", async () => {
+    const ydoc = new Y.Doc();
+    const editor = new EssmanEditor(mount(), { document: { ...createDocument(), doc: schema.nodes.doc.create(null, [sdt(sdtPrs.sdtContentLocked, para("one")), para("x")]) }, collab: { ydoc } });
+    await tick();
+    editor.load({ ...createDocument(), doc: schema.nodes.doc.create(null, [para("two")]) });
+    expect(editor.view.state.doc.textContent).toBe("two");
+    editor.destroy();
+  });
+
+  it("removes w:showingPlcHdr at the first edit and one undo restores text and property", async () => {
+    for (const collab of [false, true]) {
+      const editor = new EssmanEditor(mount(), {
+        document: { ...createDocument(), doc: schema.nodes.doc.create(null, [sdt(sdtPrs.placeholder, para("Pick a value")), para("after")]) },
+        ...(collab ? { collab: { ydoc: new Y.Doc() } } : {}),
+      });
+      await tick();
+      const showing = () => !!child(control(editor, "15").node.attrs.sdtPr as XElement, "w:showingPlcHdr");
+      expect(showing()).toBe(true);
+      cursorAt(editor, control(editor, "15").start + 2);
+      editor.view.dispatch(editor.view.state.tr.insertText("X "));
+      expect(editor.view.state.doc.textContent).toContain("X Pick a value");
+      expect(showing()).toBe(false);
+      editor.commands.undo();
+      expect(editor.view.state.doc.textContent).toBe("Pick a valueafter");
+      expect(showing()).toBe(true);
+      editor.destroy();
+    }
+  });
+
+  it("keeps Enter inside and does not join across an edge, from either side", () => {
+    const editor = controlEditor(para("before"), sdt(sdtPrs.open, para("a"), para(""), para("c")), para("after"));
+    const structure = () => outline(editor.view.state.doc);
+    // Enter in the empty paragraph in the middle: one control with one more paragraph.
+    cursorAt(editor, control(editor, "10").start + 4);
+    expect(press(editor, "Enter")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p,p["c"]],p["after"]]');
+    // Backspace at the start of the first paragraph inside.
+    cursorAt(editor, control(editor, "10").start + 2);
+    expect(press(editor, "Backspace")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p,p["c"]],p["after"]]');
+    // Delete at the end of the last paragraph inside.
+    const last = control(editor, "10");
+    cursorAt(editor, last.end - 2);
+    expect(press(editor, "Delete")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p,p["c"]],p["after"]]');
+    // Backspace at the start of the paragraph after the control.
+    cursorAt(editor, last.end + 1);
+    expect(press(editor, "Backspace")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p,p["c"]],p["after"]]');
+    // Delete at the end of the paragraph before the control.
+    cursorAt(editor, control(editor, "10").start - 1);
+    expect(press(editor, "Delete")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p,p["c"]],p["after"]]');
+    // Nothing was refused that should not be: a join inside the control still works.
+    cursorAt(editor, control(editor, "10").start + 3);
+    expect(press(editor, "Delete")).toBe(true);
+    expect(structure()).toBe('doc[p["before"],S[p["a"],p,p["c"]],p["after"]]');
+    editor.destroy();
+  });
+
+  it("undoes and redoes the insertion of a control that itself may not be deleted", () => {
+    for (const pr of [sdtPrs.sdtContentLocked, sdtPrs.sdtLocked]) {
+      const editor = controlEditor(para("one"), sdt(pr, para("held")));
+      const id = attr(child(pr, "w:id"), "w:val")!;
+      const controls = () => nodesOf(editor.view.state.doc).filter((n) => n.type.name === "sdt_block").length;
+      // An allowed edit first, so there is something earlier to undo.
+      cursorAt(editor, 1);
+      editor.view.dispatch(editor.view.state.tr.insertText("X"));
+      // Insert a copy of the control after the existing one.
+      const c = control(editor, id);
+      editor.view.dispatch(editor.view.state.tr.insert(c.end, c.node.copy(c.node.content)));
+      expect(controls()).toBe(2);
+      editor.commands.undo();
+      expect(controls()).toBe(1);
+      editor.commands.undo();
+      expect(editor.view.state.doc.textContent).toBe("oneheld");
+      editor.commands.redo();
+      expect(editor.view.state.doc.textContent).toBe("Xoneheld");
+      editor.commands.redo();
+      expect(controls()).toBe(2);
+      editor.destroy();
+    }
+  });
+
+  it("removes an empty paragraph beside a control instead of joining with it, leaving the control unchanged", () => {
+    // Delete at the end of the empty paragraph before the control.
+    const a = controlEditor(para(""), sdt(sdtPrs.open, para("a")), para(""), para("z"));
+    cursorAt(a, 1);
+    expect(press(a, "Delete")).toBe(true);
+    expect(outline(a.view.state.doc)).toBe('doc[S[p["a"]],p,p["z"]]');
+    a.destroy();
+    // Backspace at the start of the empty paragraph after the control.
+    const b = controlEditor(para(""), sdt(sdtPrs.open, para("a")), para(""), para("z"));
+    cursorAt(b, 8);
+    expect(press(b, "Backspace")).toBe(true);
+    expect(outline(b.view.state.doc)).toBe('doc[p,S[p["a"]],p["z"]]');
+    b.destroy();
+  });
+
+  it("marks the control the cursor is in", () => {
+    const editor = controlEditor(sdt(sdtPrs.open, para("a")), para("after"));
+    const active = () => [...editor.view.dom.querySelectorAll(".essman-sdt.essman-sdt-active")].length;
+    // The cursor starts at the document start, inside the control.
+    expect(active()).toBe(1);
+    cursorAt(editor, control(editor, "10").end + 2);
+    expect(active()).toBe(0);
+    cursorAt(editor, control(editor, "10").start + 2);
+    expect(active()).toBe(1);
     editor.destroy();
   });
 });

@@ -9,6 +9,8 @@ import { type Node as PMNode, type Mark } from "prosemirror-model";
 import { type XElement, type XNode, type ParsedXml, OpcPackage, REL_TYPES, child, elements, el, attr } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
 
+const SDT_ID = /^-?\d+$/;
+
 export function exportDocx(d: EssmanDocument): Uint8Array {
   return exportPackage(d).toZip();
 }
@@ -59,6 +61,11 @@ class ExportContext {
   private seenParaIds = new Set<string>();
   private changeIds = new Map<string, Mark>();
   private nextChangeId: number;
+  /** Every w:id of every content control in the document, so fresh ids cannot collide. */
+  private usedSdtIds = new Set<string>();
+  /** The ids written so far: the first user of an id keeps it. */
+  private seenSdtIds = new Set<string>();
+  private nextSdtId: number;
 
   constructor(doc: PMNode, private pkg: OpcPackage, private mainPart: string) {
     for (const r of pkg.getRelationships(mainPart)) {
@@ -68,14 +75,26 @@ class ExportContext {
       }
     }
     let max = 0;
+    let maxSdt = 0;
     doc.descendants((n) => {
       for (const m of n.marks) {
         const id = parseInt((m.attrs.a as Record<string, string> | null)?.["w:id"] ?? "", 10);
         if (Number.isFinite(id)) max = Math.max(max, id);
       }
+      // Every w:id of every content control in the document, so fresh ids cannot collide.
+      for (const name of ["x", "sdtPr"] as const) {
+        const v = n.attrs[name];
+        if (!v || typeof v !== "object") continue;
+        for (const id of sdtIdsIn(v as XNode)) {
+          this.usedSdtIds.add(id);
+          const num = Number(id);
+          if (Number.isFinite(num)) maxSdt = Math.max(maxSdt, num);
+        }
+      }
       return true;
     });
     this.nextChangeId = max + 1000;
+    this.nextSdtId = maxSdt + 1;
   }
 
   hyperlinkRel(href: string, currentId: string | undefined): string {
@@ -115,6 +134,44 @@ class ExportContext {
     this.changeIds.set(fresh, mark);
     return { ...a, "w:id": fresh };
   }
+
+  /** Note the control ids inside verbatim content: inline and opaque controls are users of an id but are not rewritten. */
+  useSdtIds(x: XNode | undefined): void {
+    for (const id of sdtIdsIn(x)) this.seenSdtIds.add(id);
+  }
+
+  /** The properties of a block content control; a w:id used before gets a fresh unique one. */
+  sdtProperties(sdtPr: XElement | null): XElement | null {
+    if (!sdtPr) return null;
+    const idEl = child(sdtPr, "w:id");
+    const id = attr(idEl, "w:val");
+    if (!idEl || id === undefined || !SDT_ID.test(id)) return sdtPr;
+    if (!this.seenSdtIds.has(id)) {
+      this.seenSdtIds.add(id);
+      return sdtPr;
+    }
+    const fresh = String(this.freshSdtId());
+    return { ...sdtPr, c: (sdtPr.c ?? []).map((k) => (typeof k !== "string" && k === idEl ? { ...k, a: { ...k.a, "w:val": fresh } } : k)) };
+  }
+
+  private freshSdtId(): number {
+    let id = this.nextSdtId;
+    while (this.usedSdtIds.has(String(id))) id++;
+    this.nextSdtId = id + 1;
+    this.usedSdtIds.add(String(id));
+    return id;
+  }
+}
+
+/** The w:id of every w:sdt inside `x`, in document order. */
+function sdtIdsIn(x: XNode | undefined, out: string[] = []): string[] {
+  if (!x || typeof x === "string") return out;
+  if (x.n === "w:sdt") {
+    const id = attr(child(child(x, "w:sdtPr"), "w:id"), "w:val");
+    if (id !== undefined && SDT_ID.test(id)) out.push(id);
+  }
+  for (const c of x.c ?? []) sdtIdsIn(c, out);
+  return out;
 }
 
 function writeBlocks(parent: PMNode, ctx: ExportContext): XElement[] {
@@ -130,10 +187,13 @@ function writeBlock(node: PMNode, ctx: ExportContext): XElement {
     case "table":
       return writeTable(node, ctx);
     case "opaque_block":
+      // Its w:sdt ids count as users, but the verbatim content is not rewritten.
+      ctx.useSdtIds(node.attrs.x as XElement);
       return node.attrs.x as XElement;
     case "sdt_block": {
       const kids: XElement[] = [];
-      if (node.attrs.sdtPr) kids.push(node.attrs.sdtPr as XElement);
+      const sdtPr = ctx.sdtProperties(node.attrs.sdtPr as XElement | null);
+      if (sdtPr) kids.push(sdtPr);
       if (node.attrs.sdtEndPr) kids.push(node.attrs.sdtEndPr as XElement);
       kids.push(el("w:sdtContent", null, writeBlocks(node, ctx)));
       return el("w:sdt", node.attrs.xa as Record<string, string> | null, kids);
@@ -164,7 +224,6 @@ export function writeParagraph(node: PMNode, ctx: ExportContext): XElement {
   kids.push(...writeLevel(items, 0, ctx, false));
   return el("w:p", ctx.paragraphAttrs(node.attrs.xa as Record<string, string> | null), kids);
 }
-
 function markOf(item: Item, type: string): Mark | undefined {
   return item.marks.find((m) => m.type.name === type);
 }
@@ -175,7 +234,7 @@ function sameMark(a: Mark | undefined, b: Mark | undefined): boolean {
 }
 
 function writeLevel(items: Item[], level: number, ctx: ExportContext, deleted: boolean): XElement[] {
-  if (level === CONTAINERS.length) return writeRuns(items, deleted);
+  if (level === CONTAINERS.length) return writeRuns(items, deleted, ctx);
   const type = CONTAINERS[level];
   const out: XElement[] = [];
   let i = 0;
@@ -220,12 +279,13 @@ function isRunLevel(n: PMNode): boolean {
   return n.isText || n.type.name === "break" || (n.type.name === "opaque_inline" && !n.attrs.para);
 }
 
-function writeRuns(items: Item[], deleted: boolean): XElement[] {
+function writeRuns(items: Item[], deleted: boolean, ctx: ExportContext): XElement[] {
   const out: XElement[] = [];
   let run: XElement | null = null;
   let runMark: Mark | undefined;
   for (const item of items) {
     const n = item.node;
+    if (!n.isText && n.type.name !== "break") ctx.useSdtIds(n.attrs.x as XElement);
     if (!isRunLevel(n)) {
       run = null;
       out.push(n.attrs.x as XElement);

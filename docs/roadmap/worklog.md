@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-20 L1a Editing rules for content controls
+
+- **What changed:** Block content controls follow Word's rules (`packages/editor/src/sdt.ts`, used by the body and the header/footer editor). `contentLocked`, `sdtContentLocked` and data-bound controls refuse local changes to their content, `sdtLocked` and `sdtContentLocked` ones cannot be deleted, collaborators' changes, loading and undo or redo always pass. The first edit clears `w:showingPlcHdr` in the same undo step. Backspace and Delete never join across a control's edge, and remove an empty paragraph beside one. The export gives a copy's `w:id` a fresh unique one. Body controls are still opaque until `L1b`, so this shows in headers and footers.
+- **Verification:** `pnpm verify` with the private corpus: 9 checks pass. Probes of my own: typing, deleting and bold in all three lock types; insert, undo twice and redo of a locked control; empty paragraphs on both sides; ids in both orders.
+- **Review:** coordinator session, two rounds. Round 1 found: the `sdtContentLocked` content lock did not apply at all, undo of an inserted locked control was refused and froze the history, an opaque control's id was not counted, and an empty paragraph beside a control could not be deleted. All fixed in round 2.
+- **Notes:** When an `sdt_block` sits in the body (`L1b`), a section break inside a locked control makes `createHeaderFooter` need `allowLockedContent`. Controls are only renumbered when two use the same id, so a real file that already repeats one will change on export; `L1b` must check the corpus for that.
+- **Next:** `R1` (one finding open), `U1`, then `L1b`.
+
+---
+
 ## 2026-12-20 S1 Check link targets
 
 - **What changed:** A link is clickable only for `http`, `https`, `mailto`, `tel`, `ftp` and `#anchor` targets (`safeLinkTarget`, `packages/model/src/links.ts`). Others render without `href`; the model and the export keep the original target. `setLink` refuses them.

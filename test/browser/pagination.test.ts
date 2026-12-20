@@ -397,6 +397,63 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(saved.doc).toMatch(/<w:sectPr[^>]*><w:footerReference w:type="default" r:id="rId\d+"\/>/);
       expect(saved.styles).toContain('w:styleId="Footer"');
     });
+
+    it("locks a content control in the header, edits an open one, and outlines controls without taking space", async () => {
+      const sdt = (id: string, lock: string, text: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock ? `<w:lock w:val="${lock}"/>` : ""}</w:sdtPr><w:sdtContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
+      const body = Array.from({ length: 6 }, (_, i) => p(text(i, 90))).join("");
+      await render(page, body, { header: sdt("42", "contentLocked", "LOCKED") + sdt("43", "", "OPEN") + p("Plain") });
+      await dblclickPage(1, 40);
+      const controls = () => page.evaluate(() => [...document.querySelectorAll(".essman-hf-editing .essman-sdt")].map((el) => ({ text: el.textContent, active: el.classList.contains("essman-sdt-active"), outline: getComputedStyle(el).outlineStyle })));
+      // The cursor starts at the beginning, inside the locked control: typing is refused.
+      await page.keyboard.type("X");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      let seen = await controls();
+      expect(seen.map((s) => s.text)).toEqual(["LOCKED", "OPEN"]);
+      expect(seen[0].active).toBe(true);
+      expect(seen[0].outline).toBe("solid");
+      expect(seen[1].active).toBe(false);
+      // Hover outlines the control under the pointer and moves nothing.
+      const tops = () => page.evaluate(() => [...document.querySelectorAll(".essman-hf-editing *")].map((el) => Math.round(el.getBoundingClientRect().top)));
+      const still = await tops();
+      const at = await page.evaluate(() => {
+        const el = document.querySelectorAll(".essman-hf-editing .essman-sdt")[1] as HTMLElement;
+        const b = el.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      });
+      await page.mouse.move(at.x, at.y);
+      seen = await controls();
+      expect(seen[1].outline).toBe("solid");
+      expect(await tops()).toEqual(still);
+      // Typing in the open control is applied; the locked one stays untouched.
+      await page.evaluate(() => {
+        const v = (window as any).ed.activeView;
+        let pos = -1;
+        v.state.doc.descendants((n: any, p: number) => { if (pos < 0 && n.isText && n.text === "OPEN") pos = p; });
+        const Sel = v.state.selection.constructor;
+        v.dispatch(v.state.tr.setSelection(Sel.create(v.state.doc, pos)));
+      });
+      await page.keyboard.type("EDITED ");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      seen = await controls();
+      expect(seen.map((s) => s.text)).toEqual(["LOCKED", "EDITED OPEN"]);
+      expect(seen[1].active).toBe(true);
+      expect(seen[0].active).toBe(false);
+      // The outline is not printed (printLayout marks the root essman-printing).
+      await page.evaluate(() => document.querySelector(".essman-root")!.classList.add("essman-printing"));
+      seen = await controls();
+      expect(seen.map((s) => s.outline)).toEqual(["none", "none"]);
+      await page.evaluate(() => document.querySelector(".essman-root")!.classList.remove("essman-printing"));
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      for (const t of await headerTexts()) expect(t).toBe("LOCKEDEDITED OPENPlain");
+      // Saved in the part: ids unchanged, the edit only in the open control.
+      const saved = await page.evaluate(() => (window as any).essman.importDocx((window as any).ed.exportDocx()).pkg.getText("word/header1.xml"));
+      expect(saved).toContain('<w:id w:val="42"/>');
+      expect(saved).toContain('<w:id w:val="43"/>');
+      expect(saved).toContain('<w:lock w:val="contentLocked"/>');
+      expect(saved).toContain("<w:t>LOCKED</w:t>");
+      expect(saved).toContain("<w:t>EDITED OPEN</w:t>");
+    });
   });
 
   it("renders headers and footers with page numbers on every page", async () => {

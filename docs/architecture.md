@@ -50,7 +50,8 @@ can live in ProseMirror attributes and Yjs documents.
 |---|---|---|
 | `paragraph` | `w:p` | `pPr` (children of `w:pPr`), `xa` (raw `w:p` attributes) |
 | `table` / `table_row` / `table_cell` | `w:tbl` / `w:tr` / `w:tc` | `tblPr`, `tblGrid`, `trPr`, `tblPrEx`, `tcPr`, `xa` |
-| `opaque_block` | anything else in a body or cell (`w:sdt`, body-level bookmarks...) | `x` (XNode) |
+| `sdt_block` | block-level `w:sdt` whose content is editable blocks (headers/footers; the body still keeps them opaque) | `sdtPr`, `sdtEndPr`, `xa` |
+| `opaque_block` | anything else in a body or cell (`w:sdt` that cannot be edited, body-level bookmarks...) | `x` (XNode) |
 | text | `w:t`, `w:delText`; `w:tab` → `\t`; plain `w:br` → `\n` | |
 | `break` | `w:br` with attributes (page/column) | `a`, `m` |
 | `opaque_inline` | anything else inside a paragraph | `x`, `para`, `m` |
@@ -227,6 +228,25 @@ inserts properties at their **schema position**: Word rejects out-of-order
   Enter on an empty list item ends the list.
 - New lists add an `abstractNum` + `num` to `numbering.xml`. A list continues
   the list directly above it when the kinds match.
+
+Content controls (`sdt_block`) follow Word's locks (the sdt plugin,
+`packages/editor/src/sdt.ts`, registered for the body and for header/footer
+editors):
+
+- `w:lock` `contentLocked`/`sdtContentLocked` and `w:dataBinding` refuse local
+  changes to the control's content, formatting included (a transaction is
+  filtered out unless it leaves the control's exported content unchanged).
+  Changes from collaborators and from loading a document pass. Deleting a
+  whole control by selecting across it is allowed unless the lock is
+  `sdtLocked` or `sdtContentLocked`.
+- The first local change inside a control removes `w:showingPlcHdr`, in the
+  same undo step (an appended transaction of the plugin).
+- Backspace at a control's start and Delete at its end do not join across the
+  edge, from either side; Enter never splits a control or leaves it.
+- The export gives a `w:sdtPr`/`w:id` that copying duplicated a fresh unique
+  id; inline and opaque controls count as users of an id but are not rewritten.
+- A thin outline (`essman-sdt-active`, or hover) marks the control under the
+  pointer or the cursor; an outline takes no space and is never printed.
 
 ## Export repairs
 

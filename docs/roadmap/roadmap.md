@@ -33,7 +33,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| L1a | **Editing rules for content controls:** locked and data-bound controls are read-only, placeholders clear on the first edit, Enter and Backspace respect the edges, copies get their own id. Tier 1. Plan: [content controls](../plans/body-content-controls.md). [#2] | Todo |
+| L1a | **Editing rules for content controls:** locked and data-bound controls are read-only, placeholders clear on the first edit, Enter and Backspace respect the edges, copies get their own id. Tier 1. Plan: [content controls](../plans/body-content-controls.md). [#2] | Done (not deployed) |
 | L1b | **Content controls in the body and in table cells** become editable and are laid out and paginated like other text. Tier 1; after `L1a`. Plan: [content controls](../plans/body-content-controls.md). [#21] | Todo |
 | L2 | **Section geometry for pictures and new objects.** Floating pictures placed relative to the page, and new tables and pictures, use the last section's size and margins. [#5] | Todo |
 | L3 | **Long footnotes** continue on the next page. [#6] | Todo |
