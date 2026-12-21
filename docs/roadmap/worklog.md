@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-21 B1 Copy and paste in headers and footers
+
+- **What changed:** The header and footer editor now serializes the clipboard like the body editor, through the shared `packages/editor/src/clipboard.ts`, so a copied run or paragraph keeps its OOXML properties and a link with a target that is not live survives. `buildDocx` can place `{LINK}` targets in any part.
+- **Verification:** `pnpm verify --all` with the private corpus: 13 checks pass. The two copy-from-header tests fail with the fix removed.
+- **Review:** coordinator session, no findings.
+- **Notes:** Copies from the body into a header already worked.
+- **Next:** see the roadmap's order of work.
+
+---
+
 ## 2026-12-21 R4 CI runner
 
 - **What changed:** The CI job runs on `ubuntu-24.04`. `ubuntu-latest` became Ubuntu 26.04, which Playwright 1.58.2 does not support, so the first CI run stopped at the Chromium install.

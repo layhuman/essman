@@ -7,7 +7,7 @@ const ROOT_NS = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).joi
 const PNG_1PX = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
 
 /** Build a .docx from body XML (and optional header/footer XML). */
-export function buildDocx(body: string, opts: { header?: string; footer?: string; firstHeader?: string; sectExtra?: string; footnotes?: Record<string, string> } = {}): Uint8Array {
+export function buildDocx(body: string, opts: { header?: string; footer?: string; firstHeader?: string; sectExtra?: string; footnotes?: Record<string, string>; links?: string[] } = {}): Uint8Array {
   const pkg: OpcPackage = blankDocx({ pageSize: "letter" });
   // "{IMG}" in any part stands for the relationship id (from that part) of a small PNG.
   const withImage = (part: string, xml: string) => {
@@ -16,11 +16,18 @@ export function buildDocx(body: string, opts: { header?: string; footer?: string
     pkg.ensureContentType("word/media/image1.png", "image/png");
     return xml.replaceAll("{IMG}", pkg.addRelationship(part, REL_TYPES.image, "media/image1.png"));
   };
-  body = withImage("word/document.xml", body);
+  // "{LINK0}", "{LINK1}"... in any part stand for the relationship ids (from that
+  // part) of the external targets in `opts.links`, in order.
+  const withLinks = (part: string, xml: string) => {
+    if (!xml.includes("{LINK")) return xml;
+    return xml.replaceAll(/\{LINK(\d+)\}/g, (_, i) => pkg.addRelationship(part, REL_TYPES.hyperlink, opts.links![Number(i)]!, true));
+  };
+  const decorate = (part: string, xml: string) => withLinks(part, withImage(part, xml));
+  body = decorate("word/document.xml", body);
   let refs = "";
   const add = (name: string, xml: string, type: "header" | "footer", kind: string) => {
     const tag = type === "header" ? "hdr" : "ftr";
-    pkg.setText(`word/${name}`, `${DECL}<w:${tag} ${ROOT_NS}>${withImage(`word/${name}`, xml)}</w:${tag}>`);
+    pkg.setText(`word/${name}`, `${DECL}<w:${tag} ${ROOT_NS}>${decorate(`word/${name}`, xml)}</w:${tag}>`);
     pkg.ensureContentType(`word/${name}`, `application/vnd.openxmlformats-officedocument.wordprocessingml.${type}+xml`);
     const id = pkg.addRelationship("word/document.xml", type === "header" ? REL_TYPES.header : REL_TYPES.footer, name);
     refs += `<w:${type}Reference w:type="${kind}" r:id="${id}"/>`;

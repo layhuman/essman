@@ -7,7 +7,7 @@
  */
 import { EditorState, type Command, type Plugin, TextSelection, NodeSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
+import { type Node as PMNode } from "prosemirror-model";
 import { keymap } from "prosemirror-keymap";
 import { history, undo as pmUndo, redo as pmRedo, undoDepth, redoDepth } from "prosemirror-history";
 import { baseKeymap, chainCommands } from "prosemirror-commands";
@@ -20,7 +20,7 @@ import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
   type ListKind, type ParsedXml, type PropList,
 } from "@essman/ooxml";
-import { schema, withClipboardData, restoreAtomMarks } from "@essman/model";
+import { schema, restoreAtomMarks } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr,
@@ -36,6 +36,7 @@ import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
 import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
+import { clipboardSerializer } from "./clipboard.js";
 import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
 import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
@@ -961,15 +962,6 @@ function injectBaseCss(doc: Document) {
   style.textContent = BASE_CSS;
   doc.head.appendChild(style);
   baseCssInjected = true;
-}
-
-function clipboardSerializer(): DOMSerializer {
-  const base = DOMSerializer.fromSchema(schema);
-  return new (class extends DOMSerializer {
-    override serializeFragment(fragment: Fragment, options?: { document?: Document }, target?: HTMLElement | DocumentFragment) {
-      return withClipboardData(() => super.serializeFragment(fragment, options, target));
-    }
-  })(base.nodes, base.marks);
 }
 
 export { Selection, TextSelection };
