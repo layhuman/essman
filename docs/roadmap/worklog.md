@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-21 B2 A link survives a re-read of the page
+
+- **What changed:** The link mark always writes `data-essman` on the page, so when something outside the view changes an attribute on a link's element (a browser extension, a host script) and the view re-reads it, the exact mark comes back instead of a bare `href`. Before, a file link lost its `w:` attributes, an in-document link lost its `w:anchor`, and a link with a target that is not live lost its hyperlink entirely.
+- **Verification:** `pnpm verify --all` with the private corpus: 13 checks pass. The new test fails without the change.
+- **Review:** coordinator session, no findings.
+- **Notes:** Only an attribute write on the `a` element triggers it; typing and composition inside a link do not. The field, insertion and deletion marks render their attributes only in clipboard mode and share the exposure (not queued yet).
+- **Next:** see the roadmap's order of work.
+
+---
+
 ## 2026-12-21 B1 Copy and paste in headers and footers
 
 - **What changed:** The header and footer editor now serializes the clipboard like the body editor, through the shared `packages/editor/src/clipboard.ts`, so a copied run or paragraph keeps its OOXML properties and a link with a target that is not live survives. `buildDocx` can place `{LINK}` targets in any part.

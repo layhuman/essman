@@ -314,7 +314,12 @@ const marks: Record<string, MarkSpec> = {
       const a = (mark.attrs.a ?? {}) as Record<string, string>;
       const target = (mark.attrs.href as string | null) ?? (a["w:anchor"] ? `#${a["w:anchor"]}` : undefined);
       const href = safeLinkTarget(target);
-      return ["a", { ...(href === undefined ? {} : { href }), title: a["w:tooltip"] ?? target ?? "", class: "essman-link", ...dataAttrs(mark.attrs) }, 0];
+      // `data-essman` stays on the page, not just in the clipboard (B2): when
+      // something outside the view changes an attribute on the `a` (an
+      // extension, a host script), the view re-reads the element with the
+      // parse rules below, and only `data-essman` still carries the `w:`
+      // attributes — `href` alone does not.
+      return ["a", { ...(href === undefined ? {} : { href }), title: a["w:tooltip"] ?? target ?? "", class: "essman-link", "data-essman": JSON.stringify(mark.attrs) }, 0];
     },
   },
   /** Tracked insertion (w:ins / w:moveTo). */

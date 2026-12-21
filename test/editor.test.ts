@@ -124,6 +124,43 @@ describe("link targets", () => {
     editor.destroy();
   });
 
+  it("keep a file's links when something outside the view changes an attribute on the link element", async () => {
+    const editor = linksEditor([
+      { href: "https://example.com/terms", a: { "w:history": "1", "w:id": "7", "w:tooltip": "Terms" } },
+      { href: "javascript:alert(1)", a: { "w:history": "1", "w:id": "8" } },
+      { a: { "w:anchor": "bookmark", "w:history": "1" } },
+    ]);
+    const mark = (i: number) => editor.view.state.doc.child(i)!.firstChild!.marks.find((m) => m.type.name === "link")!.attrs;
+    // What a spell-checking extension or a host script does to an element.
+    const poke = (v: string) => {
+      for (const a of editor.root.querySelectorAll("a.essman-link")) {
+        a.setAttribute("data-probe", v);
+        a.setAttribute("spellcheck", "false");
+      }
+    };
+    poke("1");
+    await tick();
+    poke("2");
+    await tick();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mark(0)).toEqual({ a: { "w:history": "1", "w:id": "7", "w:tooltip": "Terms" }, href: "https://example.com/terms" });
+    expect(mark(1)).toEqual({ a: { "w:history": "1", "w:id": "8" }, href: "javascript:alert(1)" });
+    expect(mark(2)).toEqual({ a: { "w:anchor": "bookmark", "w:history": "1" }, href: null });
+    // The page still renders as it did.
+    expect(hrefs(editor)).toEqual(["https://example.com/terms", null, "#bookmark"]);
+    // And nothing is lost on the way out: every hyperlink keeps its attributes,
+    // the unsafe one keeps its element, the anchor stays an anchor.
+    const links = (docXml(editor).match(/<w:hyperlink[^>]*>/g) ?? []).map((s) => s.replace(/ r:id="[^"]*"/, ""));
+    expect(links.length).toBe(3);
+    expect(links[0]).toContain('w:id="7"');
+    expect(links[0]).toContain('w:tooltip="Terms"');
+    expect(links[0]).toContain('w:history="1"');
+    expect(links[1]).toContain('w:id="8"');
+    expect(links[1]).toContain('w:history="1"');
+    expect(links[2]).toContain('w:anchor="bookmark"');
+    editor.destroy();
+  });
+
   it("are refused by setLink when they are not allowed, leaving the document as it was", () => {
     const editor = new EssmanEditor(mount(), { document: createDocument() });
     editor.view.dispatch(editor.view.state.tr.insertText("Payment"));
