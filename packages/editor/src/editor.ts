@@ -5,7 +5,7 @@
  *   editor.commands.bold();
  *   const docx = editor.exportDocx();
  */
-import { EditorState, type Command, type Plugin, TextSelection, Selection } from "prosemirror-state";
+import { EditorState, type Command, type Plugin, TextSelection, NodeSelection, Selection } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
 import { keymap } from "prosemirror-keymap";
@@ -738,13 +738,18 @@ export class EssmanEditor implements C.CommandHost {
     return part;
   }
 
-  /** The page and zone (header area, footer area or body) at a pointer position. */
-  private zoneAt(e: MouseEvent): { page: number; zone: StoryKind | "body" } | null {
+  /**
+   * The page and the area (header area, footer area or body) at a viewport
+   * point, or null in the web layout. Only the vertical position counts: a
+   * point beside the pages names the area at its height. Hosts use it to
+   * offer actions where they were clicked, such as editing that header.
+   */
+  zoneAt(point: { clientY: number }): { page: number; zone: StoryKind | "body" } | null {
     const layout = this.lastLayout;
     if (!this.frames || !layout) return null;
     const rect = this.page.getBoundingClientRect();
     const scale = this.page.offsetHeight ? rect.height / this.page.offsetHeight || 1 : 1;
-    const y = (e.clientY - rect.top) / scale;
+    const y = (point.clientY - rect.top) / scale;
     const px = 96 / 72;
     let k = layout.pages.length - 1;
     while (k > 0 && layout.pages[k].top > y) k--;
@@ -755,6 +760,38 @@ export class EssmanEditor implements C.CommandHost {
     const ext = this.frames.extents(layout.pages, k, layout.sections);
     const zone = yIn < g.marginTopPt * px + ext.top ? "header" : yIn > pageH - g.marginBottomPt * px - ext.bottom ? "footer" : "body";
     return { page: k, zone };
+  }
+
+  /**
+   * Put the cursor at a viewport point, as a click does, in the view being
+   * edited (the body, or the header or footer). A point inside the current
+   * selection leaves the selection as it is, so that a command can act on
+   * it. Returns false when the point is not over that view: beside its text,
+   * or in a header or footer area that is not being edited.
+   */
+  placeCursor(clientX: number, clientY: number): boolean {
+    const view = this.activeView;
+    const rect = view.dom.getBoundingClientRect();
+    if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return false;
+    if (!this.story) {
+      // A press in a header or footer area is not a click in the body (as onMouseDown).
+      const at = this.zoneAt({ clientY });
+      if (at && at.zone !== "body") return false;
+    }
+    const pos = view.posAtCoords({ left: clientX, top: clientY });
+    if (!pos) return false;
+    const { doc, selection } = view.state;
+    const inSelection = !selection.empty && selection.ranges.some((r) => pos.pos >= r.$from.pos && pos.pos <= r.$to.pos);
+    if (!inSelection) {
+      const target = pos.inside > -1 ? doc.nodeAt(pos.inside) : null;
+      const $pos = doc.resolve(pos.pos);
+      const next = target?.isAtom && NodeSelection.isSelectable(target)
+        ? NodeSelection.create(doc, pos.inside)
+        : TextSelection.between($pos, $pos, pos.affinity);
+      view.dispatch(view.state.tr.setSelection(next).setMeta("pointer", true));
+    }
+    view.focus();
+    return true;
   }
 
   /**

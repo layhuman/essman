@@ -59,7 +59,7 @@ essman takes a different approach:
 | [`@essman/model`](packages/model) | The ProseMirror schema and OOXML → CSS conversion |
 | [`@essman/docx`](packages/docx) | DOCX import/export (works in Node and the browser) |
 | [`@essman/editor`](packages/editor) | The framework-agnostic editor |
-| [`@essman/react`](packages/react) | React component and toolbar |
+| [`@essman/react`](packages/react) | React component, toolbar and context menu |
 | [`@essman/pdf`](packages/pdf) | Server-side PDF export in headless Chromium |
 
 ## Quick start
@@ -92,6 +92,8 @@ function Editor({ bytes }: { bytes: Uint8Array }) {
   );
 }
 ```
+
+The view shows a toolbar and a right-click menu (cut, copy, paste, links, table rows, headers and footers). Switch either off with `toolbar={false}` or `contextMenu={false}`.
 
 ### Without a framework
 

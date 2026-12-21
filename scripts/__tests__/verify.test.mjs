@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -24,7 +24,7 @@ import {
 const planFor = (changed, extra = {}) => buildPlan({ changed, testFiles: [], ...extra });
 const checksOf = (plan, area) => plan.checks.filter((check) => check.area === area).map((check) => check.id);
 const checkedAreas = (plan) => [...new Set(plan.checks.map((check) => check.area))];
-const CODE_AREAS = ["typecheck", "build", "roundtrip", "editor", "layout", "pdf", "playground"];
+const CODE_AREAS = ["typecheck", "build", "roundtrip", "editor", "layout", "pdf", "react", "playground"];
 
 test("glob patterns match like pathspecs", () => {
   assert.equal(globToRegExp("*.md").test("README.md"), true);
@@ -51,13 +51,20 @@ test("a change to a document layer or the engine runs every code check once", ()
   assert.deepEqual(checkedAreas(planFor(["fixtures/samples.ts"])), CODE_AREAS.filter((area) => area !== "build"));
 });
 
-test("a toolbar change runs the typecheck, the build and the playground build side by side", () => {
+test("a toolbar change runs the typecheck, the build, the react tests and the playground build", () => {
   const plan = planFor(["packages/react/src/Toolbar.tsx"]);
-  assert.deepEqual(plan.areas, ["typecheck", "build", "playground"]);
-  const [build, playground] = plan.checks.slice(1);
+  assert.deepEqual(plan.areas, ["typecheck", "build", "react", "playground"]);
+  const [build, react, playground] = plan.checks.slice(1);
   assert.deepEqual(build.commands, [["pnpm", "build"]]);
   assert.equal(typeof build.verify, "function");
+  assert.deepEqual(react.commands, [["pnpm", "exec", "vitest", "run", "packages/react/test"]]);
   assert.deepEqual(playground.commands, [["pnpm", "--filter", "playground", "build"]]);
+});
+
+test("a react test file runs the typecheck, the build, itself and the playground build", () => {
+  const plan = planFor(["packages/react/test/context-menu.test.ts"]);
+  assert.deepEqual(plan.areas, ["typecheck", "build", "react", "playground"]);
+  assert.deepEqual(plan.checks[2].commands, [["pnpm", "exec", "vitest", "run", "packages/react/test"]]);
 });
 
 test("a PDF package change runs the typecheck, the build and the PDF tests", () => {
@@ -76,11 +83,18 @@ test("a single test file runs the typecheck and itself", () => {
 });
 
 test("every test file belongs to the area that runs it", () => {
-  const files = readdirSync(new URL("../../test", import.meta.url), { recursive: true }).map(String);
-  for (const file of files.filter((name) => name.endsWith(".test.ts"))) {
-    const plan = planFor([`test/${file}`]);
-    const ran = plan.checks.flatMap((check) => (check.commands ?? []).flat());
-    assert.ok(ran.some((arg) => arg.startsWith("test/") && `test/${file}`.startsWith(arg)), file);
+  const roots = [["test", readdirSync(new URL("../../test", import.meta.url), { recursive: true }).map(String)]];
+  for (const pkg of readdirSync(new URL("../../packages", import.meta.url))) {
+    const dir = new URL(`../../packages/${pkg}/test`, import.meta.url);
+    if (existsSync(dir)) roots.push([`packages/${pkg}/test`, readdirSync(dir, { recursive: true }).map(String)]);
+  }
+  for (const [root, files] of roots) {
+    for (const file of files.filter((name) => name.endsWith(".test.ts"))) {
+      const path = `${root}/${file}`;
+      const plan = planFor([path]);
+      const ran = plan.checks.flatMap((check) => (check.commands ?? []).flat());
+      assert.ok(ran.some((arg) => arg.includes("/") && !arg.startsWith("-") && path.startsWith(arg)), path);
+    }
   }
 });
 

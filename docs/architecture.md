@@ -6,7 +6,7 @@ editable document and goes back to `.docx` without losing anything.
 ## Layers
 
 ```
-@essman/react    React component + toolbar
+@essman/react    React component, toolbar, context menu
       │
 @essman/editor   EditorView, plugins, commands, generated CSS, collaboration
       │
@@ -300,6 +300,9 @@ planned.
   installed): pagination checked against measured line positions, page
   breaks, keep rules, tables, headers/footers and fields, tab stops, floating
   pictures, re-pagination while typing, print output.
+- `packages/react/test/*.test.ts` (headless Chromium): the React view and the
+  right-click menu — which entries appear where, cut/copy/paste through the
+  clipboard, links, table rows, header/footer entries, keyboard use.
 - `test/pdf.test.ts`: `@essman/pdf` output, including a check with poppler's
   `pdftotext -bbox` that every word of a multi-page document lies inside its
   page's body and nothing is clipped or duplicated.

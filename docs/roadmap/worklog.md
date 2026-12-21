@@ -9,6 +9,17 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-21 U1 Context menu
+
+- **What changed:** `@essman/react` has a right-click menu, on by default and off with `contextMenu={false}` (`packages/react/src/ContextMenu.tsx`). Cut, copy and paste; add, edit and remove a link in an inline field; insert and delete rows and delete the table; edit or close the header and footer; Shift+F10 and the Menu key open it at the cursor. Ctrl+right-click and clicks outside the document keep the browser's menu. The engine gained a public `zoneAt` and a new `placeCursor(clientX, clientY)`. The gate has a `react` area.
+- **Verification:** `pnpm verify --all` with the private corpus: 13 checks pass. The resize test fails when its fix is removed.
+- **Review:** coordinator session, two rounds. Round 1: the resize listener was the browser's `window.close` (no local `close`), and the browser's own URL validation blocked `#bookmark` and hid the menu's own message. Both fixed.
+- **Screens:** the menu at 360, 768 and 1280 px, console clean, screenshots read by the implementer; I read the 360 and 1280 px ones.
+- **Notes:** `B3` reuses the menu's link field for the toolbar.
+- **Next:** `B1`–`B3` and `L10`; push the branch and see CI run for the first time.
+
+---
+
 ## 2026-12-20 L1b Content controls in the body and in table cells
 
 - **What changed:** A block `w:sdt` in the body or in a table cell imports as the `sdt_block` that headers already use, so it is laid out, paginated and edited like the text around it. One walk (`bodyBlocks`, `sections.ts`) replaces the five separate walks over the body's blocks: section geometry, insets, pagination, cell splitting and the search for a section's paragraph. Insets go on the blocks inside a control, spacing looks across a control's edge, and adding a header to a section that ends inside a locked control passes the lock.

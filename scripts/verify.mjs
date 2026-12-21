@@ -38,19 +38,19 @@ export const AREAS = [
     id: "core",
     paths: ["packages/ooxml/**", "packages/model/**", "packages/docx/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
   },
   {
     id: "engine",
     paths: ["packages/editor/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
   },
   {
     id: "test-support",
     paths: ["fixtures/**", "test/build-docx.ts", "test/canonical.ts", "test/pdf-words.ts", "test/browser/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
   },
   {
     id: "typecheck",
@@ -93,8 +93,14 @@ export const AREAS = [
     dependents: [],
   },
   {
+    id: "react",
+    paths: ["packages/react/**"],
+    checks: [{ id: "vitest", ...vitest("packages/react/test") }],
+    dependents: ["playground"],
+  },
+  {
     id: "playground",
-    paths: ["packages/react/**", "apps/playground/**"],
+    paths: ["apps/playground/**"],
     checks: [{ id: "build", ...pnpm("--filter", "playground", "build") }],
     dependents: [],
   },

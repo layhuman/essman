@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
 import { EssmanEditor, type EssmanDocument, type CollabOptions, type FormatState, type StyleOption } from "@essman/editor";
 import { Toolbar } from "./Toolbar.js";
+import { ContextMenu, useContextMenu } from "./ContextMenu.js";
 
 export interface EssmanEditorViewProps {
   /** Document to edit. Changing it loads the new document. */
@@ -14,6 +15,8 @@ export interface EssmanEditorViewProps {
   onLayout?: (editor: EssmanEditor) => void;
   /** Show the built-in toolbar. Default true. */
   toolbar?: boolean;
+  /** Show the built-in right-click menu. Default true. */
+  contextMenu?: boolean;
   onReady?: (editor: EssmanEditor) => void;
   onChange?: (editor: EssmanEditor) => void;
   className?: string;
@@ -26,6 +29,7 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
   const [editor, setEditor] = useState<EssmanEditor | null>(null);
   const [format, setFormat] = useState<FormatState | null>(null);
   const [styles, setStyles] = useState<StyleOption[]>([]);
+  const menu = useContextMenu(editor, props.contextMenu !== false);
   const callbacks = useRef(props);
   callbacks.current = props;
   const loadedDoc = useRef<EssmanDocument | undefined>(props.document);
@@ -64,7 +68,8 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
   return (
     <div className={`essman-react ${props.className ?? ""}`} style={{ display: "flex", flexDirection: "column", minHeight: 0, ...props.style }}>
       {props.toolbar !== false && editor && format && <Toolbar editor={editor} format={format} styles={styles} />}
-      <div ref={host} style={{ flex: 1, minHeight: 0, overflow: "hidden" }} />
+      <div ref={host} style={{ flex: 1, minHeight: 0, overflow: "hidden" }} onContextMenu={menu.onContextMenu} onKeyDown={menu.onKeyDown} />
+      {editor && menu.open && <ContextMenu editor={editor} open={menu.open} onClose={menu.close} />}
     </div>
   );
 });

@@ -16,7 +16,7 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
 
 1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
-2. **U1** is the only item of batch 1 still open. Then the bugs `B1`–`B3` and `L10`; `B3` reuses the menu's link field, so it follows `U1`. Phase 2.5 is done with `L1b` ([PD-5](../decisions.md)), except what its rows list.
+2. Batch 1 is done. Next: the bugs `B1`–`B3` and `L10`; `B3` reuses the context menu's link field.
 3. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
 
 Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 (footnotes; table header rows and row splitting; editing headers and footers; page size per section; content controls in the body). See `git log`.
@@ -57,7 +57,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 
 | ID | Item | Status |
 | :--- | :--- | :--- |
-| U1 | **Context menu** in `@essman/react`: cut, copy, paste, link, table and header/footer actions through the public API; Ctrl+right-click keeps the browser's own menu; paste explains itself when the browser refuses clipboard access. Plan: [batch 1](../plans/links-builds-context-menu.md). [#3] | Todo |
+| U1 | **Context menu** in `@essman/react`: cut, copy, paste, link, table and header/footer actions through the public API; Ctrl+right-click keeps the browser's own menu; paste explains itself when the browser refuses clipboard access. Plan: [batch 1](../plans/links-builds-context-menu.md). [#3] | Done (not deployed) |
 
 ## T. Legal drafting (phase 3)
 

@@ -20,7 +20,8 @@ The path map is `AREAS` in `scripts/verify.mjs`. Checks are independent and run 
 | `editor` | `pnpm exec vitest run test/editor.test.ts test/anchor.test.ts` | Rendering, commands and collaboration in jsdom; floating picture placement |
 | `layout` | `pnpm exec vitest run test/browser` | Pagination, footnotes, tables, headers and footers, sections, print, in Chromium |
 | `pdf` | `pnpm exec vitest run test/pdf.test.ts` | `@essman/pdf` output, word by word |
-| `playground` | `pnpm --filter playground build` | The React package and the demo app bundle |
+| `react` | `pnpm exec vitest run packages/react/test` | The React view and the right-click menu, in Chromium |
+| `playground` | `pnpm --filter playground build` | The demo app bundle |
 | `tooling` | `node --test scripts/__tests__/verify.test.mjs` | The gate itself |
 | `agent-config` | built in | Links in the agent files, and a wrapper for every skill |
 

@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-19 07:16 UTC (12:46 IST)
 - **Roadmap:** S1, R1, U1
-- **Status:** Approved (2026-12-19)
+- **Status:** Executed (S1 `47ed658`, R1 `2a8303b`, U1: the commit "right-click menu")
 - **Review:** required — the coordinator reviews each item before it lands
 - **Base:** `phase-2.5`. How to work and hand back: [Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)
 
@@ -96,5 +96,7 @@ No item changes pagination, or what import and export write.
 5. The keyboard path works without a mouse, and focus returns to the document.
 6. Right-clicking a header offers Edit header and opens the one on that page.
 7. `ui-check` at 360, 768 and 1280 px; give the screenshot paths in chat, not in the commit.
+
+**Built as (2026-12-21).** Besides making `zoneAt` public, the engine gained `placeCursor(clientX, clientY)`, approved by the owner: the menu needs to put the cursor where it was clicked, and the package exports no selection classes. The gate has a `react` area for `packages/react/test/`.
 
 **Traps.** React is not a root dependency, which is why the tests live in `packages/react/test/` (Vitest already includes that folder). Reuse `findChromium` from `test/browser/harness.ts`. A press on a menu entry must not take the selection from the document. The body view ignores presses in header and footer areas, so listen on the host element.
