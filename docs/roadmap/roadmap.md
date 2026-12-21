@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-12-20. Owner: `@tnuocca-wen`.
+Last updated: 2026-12-21. Owner: `@tnuocca-wen`.
 
 Track progress by changing the **Status** column. Each item is one reviewable change (one commit or a small series). Statuses: `Todo`, `Decide` (waiting on an answer in [Open questions](#open-questions)), `Doing`, `Done (not deployed)`, `Staged`, `Live`, `Dropped`. What the last three mean here is in [platform-principles.md](../../.agents/rules/platform-principles.md).
 
@@ -16,7 +16,7 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
 
 1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
-2. **U1** is the only item of batch 1 still open. Phase 2.5 is done with `L1b` ([PD-5](../decisions.md)), except what its rows list.
+2. **U1** is the only item of batch 1 still open. Then the bugs `B1`–`B3` and `L10`; `B3` reuses the menu's link field, so it follows `U1`. Phase 2.5 is done with `L1b` ([PD-5](../decisions.md)), except what its rows list.
 3. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
 
 Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 (footnotes; table header rows and row splitting; editing headers and footers; page size per section; content controls in the body). See `git log`.
@@ -43,6 +43,15 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 | L7 | **Text columns.** Deferred by PD-5. [#11] | Decide |
 | L8 | **Wrapping around a picture's outline.** Deferred by PD-5. [#12] | Decide |
 | L9 | **Corpus leftovers:** three public test documents still have one or two lines outside the page body (`tdf143384`, `FDO77715`, `tdf81345`). [#10] | Todo |
+| L10 | **One public test document, `tdf170602_exportContext`, lays out to 18 pages where Word saved 17** (15 before `L1b`). Almost its whole body sits in a content control that starts with a cover page. Find where the extra page comes from (a section break, a page break after the cover page, spacing) and fix it with a synthetic test. [#25] | Todo |
+
+## B. Bugs found in review
+
+| ID | Item | Status |
+| :--- | :--- | :--- |
+| B1 | **Copy and paste inside a header or footer loses the file's formatting data.** The header and footer editor (`packages/editor/src/story.ts`) has no clipboard serializer, unlike the body editor (`clipboardSerializer` in `editor.ts`), so a copied run or paragraph comes back as plain HTML: its OOXML properties are gone, and a link with a target that is not live (`S1`) is dropped. Give the story view the same serializer, and test copy and paste inside a header, from the body into a header and back. [#22] | Todo |
+| B2 | **A link can be dropped when ProseMirror re-reads the link's element from the page.** An attribute change on the `a` element itself makes the view parse it again from the DOM, where the mark's `w:` attributes are not available, and the link mark is lost. Found while reviewing `S1`; it also affects live links, and was seen in jsdom. Find which real actions can trigger it (spell-check, composition, drag), and make the link survive a re-read. [#23] | Todo |
+| B3 | **The toolbar's link button silently does nothing for an address that is not allowed**, such as `example.com` (`S1` refuses it). Show why, and decide whether a bare host such as `www.example.com` should be completed to `https://`. Reuse the inline field and wording of the context menu (`U1`) instead of `window.prompt`. After `U1`. [#24] | Todo |
 
 ## U. Optional UI
 
