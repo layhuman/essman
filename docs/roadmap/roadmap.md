@@ -16,10 +16,10 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
 
 1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
-2. **L1a**, then **L1b**: content controls in the body, the last item of phase 2.5 ([PD-5](../decisions.md), [plan](../plans/body-content-controls.md)). `L1a` can run beside step 1.
+2. **U1** is the only item of batch 1 still open. Phase 2.5 is done with `L1b` ([PD-5](../decisions.md)), except what its rows list.
 3. **L** remaining layout gaps, then **T** legal drafting (phase 3), **I** PDF import (phase 4), **C** integrations (phase 5).
 
-Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 steps 1–4 (footnotes; table header rows and row splitting; editing headers and footers; page size per section). See `git log`.
+Done before this roadmap existed: phase 1 (model, round trip, editor, collaboration), phase 2 (pagination, headers and footers, tab stops, floating pictures, PDF export), and phase 2.5 (footnotes; table header rows and row splitting; editing headers and footers; page size per section; content controls in the body). See `git log`.
 
 ---
 
@@ -34,7 +34,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 | ID | Item | Status |
 | :--- | :--- | :--- |
 | L1a | **Editing rules for content controls:** locked and data-bound controls are read-only, placeholders clear on the first edit, Enter and Backspace respect the edges, copies get their own id. Tier 1. Plan: [content controls](../plans/body-content-controls.md). [#2] | Done (not deployed) |
-| L1b | **Content controls in the body and in table cells** become editable and are laid out and paginated like other text. Tier 1; after `L1a`. Plan: [content controls](../plans/body-content-controls.md). [#21] | Todo |
+| L1b | **Content controls in the body and in table cells** become editable and are laid out and paginated like other text. Tier 1; after `L1a`. Plan: [content controls](../plans/body-content-controls.md). [#21] | Done (not deployed) |
 | L2 | **Section geometry for pictures and new objects.** Floating pictures placed relative to the page, and new tables and pictures, use the last section's size and margins. [#5] | Todo |
 | L3 | **Long footnotes** continue on the next page. [#6] | Todo |
 | L4 | **Endnotes** shown at the end of the document or section. [#7] | Todo |

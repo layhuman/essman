@@ -26,7 +26,7 @@ import {
   addHeaderFooterPart, withStoryReference, setFinalSectPr,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
-import { documentSections, columnFrame } from "./sections.js";
+import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
 import { PageFrames } from "./pages.js";
@@ -715,17 +715,23 @@ export class EssmanEditor implements C.CommandHost {
     if (target >= layout.sections.length - 1) {
       setFinalSectPr(d, withStoryReference(this.ctx.sectPr, kind, type, rId));
     } else {
-      // A section ending at a paragraph: its w:sectPr is in that paragraph's properties.
+      // A section ending at a paragraph: its w:sectPr is in that paragraph's
+      // properties — inside a content control too (the shared walk, sections.ts).
       let seen = 0;
       let at = -1;
-      this.view.state.doc.forEach((n, pos) => {
-        if (at >= 0 || n.type.name !== "paragraph" || !getProp(n.attrs.pPr as PropList | null, "w:sectPr")) return;
-        if (seen++ === target) at = pos;
-      });
+      for (const b of bodyBlocks(this.view.state.doc)) {
+        if (b.node.type.name !== "paragraph" || !getProp(b.node.attrs.pPr as PropList | null, "w:sectPr")) continue;
+        if (seen++ === target) {
+          at = b.pos;
+          break;
+        }
+      }
       if (at >= 0) {
         const node = this.view.state.doc.nodeAt(at)!;
         const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? withStoryReference(e, kind, type, rId) : e));
-        this.view.dispatch(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false));
+        // Word stores the reference in the paragraph's own properties, inside
+        // the control: bookkeeping a content lock would refuse (sdt.ts).
+        this.view.dispatch(allowLockedContent(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false)));
       }
     }
     this.refreshContext();

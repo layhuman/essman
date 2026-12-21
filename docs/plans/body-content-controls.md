@@ -2,7 +2,7 @@
 
 - **Created:** 2026-12-19 07:50 UTC (13:20 IST)
 - **Roadmap:** L1 (split into L1a and L1b)
-- **Status:** Approved (2026-12-19)
+- **Status:** Executed (L1a `e4ad24e`, L1b: the commit "content controls in the body and in cells")
 - **Review:** required — Tier 1 (document model); the coordinator reviews each step before it lands
 - **Base:** `phase-2.5`; `L1b` starts after `L1a` has landed. How to work and hand back: [Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)
 

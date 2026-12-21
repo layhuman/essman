@@ -1,9 +1,9 @@
 /** Bundled into the test page: exposes essman to page.evaluate(). */
-import { EssmanEditor, importDocx, createDocument } from "@essman/editor";
+import { EssmanEditor, importDocx, createDocument, bodyBlocks } from "@essman/editor";
 import { buildDocx, anchorRun, inlineRun } from "../build-docx";
 import { legalAgreementDocx } from "../../fixtures/samples";
 
-(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, anchorRun, inlineRun, legalAgreementDocx };
+(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, anchorRun, inlineRun, legalAgreementDocx, bodyBlocks };
 
 interface Line { top: number; bottom: number; block: number; page: number }
 
@@ -48,9 +48,10 @@ function inspect(editor: EssmanEditor) {
     return grouped;
   };
   let block = 0;
-  editor.view.state.doc.forEach((node, offset) => {
-    const dom = editor.view.nodeDOM(offset) as HTMLElement;
-    if (node.type.name === "table") {
+  // The body's blocks, including those inside content controls (sections.ts).
+  for (const b of bodyBlocks(editor.view.state.doc)) {
+    const dom = editor.view.nodeDOM(b.pos) as HTMLElement;
+    if (b.node.type.name === "table") {
       // Repeated header rows are placed whole; other rows may split between lines.
       for (const tr of dom.querySelectorAll(":scope > tbody > tr:not(.essman-spacer)")) {
         if (tr.classList.contains("essman-repeat-header")) {
@@ -62,11 +63,11 @@ function inspect(editor: EssmanEditor) {
           for (const l of paraLines(p)) place(l.top - pmTop, l.bottom - pmTop, block, `cell line in block ${block} "${(p.textContent || "").slice(0, 20)}"`);
         }
       }
-    } else if (node.type.name === "paragraph") {
-      for (const l of paraLines(dom)) place(l.top - pmTop, l.bottom - pmTop, block, `line of block ${block} "${(node.textContent || "").slice(0, 20)}"`);
+    } else if (b.node.type.name === "paragraph") {
+      for (const l of paraLines(dom)) place(l.top - pmTop, l.bottom - pmTop, block, `line of block ${block} "${(b.node.textContent || "").slice(0, 20)}"`);
     }
     block++;
-  });
+  }
   return { pageCount: editor.pageCount, P, bodyH, lines, violations };
 }
 

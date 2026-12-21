@@ -50,7 +50,7 @@ can live in ProseMirror attributes and Yjs documents.
 |---|---|---|
 | `paragraph` | `w:p` | `pPr` (children of `w:pPr`), `xa` (raw `w:p` attributes) |
 | `table` / `table_row` / `table_cell` | `w:tbl` / `w:tr` / `w:tc` | `tblPr`, `tblGrid`, `trPr`, `tblPrEx`, `tcPr`, `xa` |
-| `sdt_block` | block-level `w:sdt` whose content is editable blocks (headers/footers; the body still keeps them opaque) | `sdtPr`, `sdtEndPr`, `xa` |
+| `sdt_block` | block-level `w:sdt` whose content is editable blocks (the body, table cells, headers/footers) | `sdtPr`, `sdtEndPr`, `xa` |
 | `opaque_block` | anything else in a body or cell (`w:sdt` that cannot be edited, body-level bookmarks...) | `x` (XNode) |
 | text | `w:t`, `w:delText`; `w:tab` → `\t`; plain `w:br` → `\n` | |
 | `break` | `w:br` with attributes (page/column) | `a`, `m` |
@@ -163,7 +163,18 @@ Paragraph spacing follows Word where CSS margins would not: a line is as tall
 as the fonts on it, not the paragraph mark's font (when every run has a direct
 size, the paragraph font size is the smallest of them), and
 `w:contextualSpacing` drops the space between neighbouring paragraphs of the
-same style.
+same style, across a content control's edge included (as in Word).
+
+Content controls in the body and in cells are no exception to any of this:
+`bodyBlocks` (`sections.ts`) is the one walk over the body's blocks that goes
+into `sdt_block` at any depth, giving each block's position, parent and
+section. Pagination, the section geometry, the insets and the search for a
+section's paragraph all use it, so a control's blocks paginate like the blocks
+around them: a control longer than a page splits with the spacers inside it,
+a table inside one repeats its header rows, a section break inside one starts
+a page of its own, and a control inside a splitting table cell is cut at its
+own blocks. Numbering continues through a control, and a footnote referenced
+inside one shows its note on that page.
 
 Headers and footers are separate renders of their parts (`header1.xml`,
 ...), chosen per page with Word's rules (first page, even/odd, inheritance
@@ -189,9 +200,11 @@ their section's geometry and paper top (`PageInfo.top`, `PageInfo.geometry`),
 so pagination, frames, headers and the header/footer editor place each page
 by its own size; a continuous section break that changes the page size starts
 a new page, as in Word. Horizontally the body is still one column: the page
-element is as wide as the widest page, pages are centred on it, and each
-top-level block is inset to its section's text column with `--es-l` /
-`--es-r` (sections.ts; tables use them in their margins, cells reset them).
+element is as wide as the widest page, pages are centred on it, and each block
+is inset to its section's text column with `--es-l` / `--es-r` (sections.ts;
+tables use them in their margins, cells reset them). The blocks inside a
+content control carry the insets, the control itself never: custom properties
+are inherited, so the same values may be set again deeper down.
 
 ## Printing and PDF
 
@@ -247,6 +260,10 @@ editors):
   id; inline and opaque controls count as users of an id but are not rewritten.
 - A thin outline (`essman-sdt-active`, or hover) marks the control under the
   pointer or the cursor; an outline takes no space and is never printed.
+- Adding a header/footer reference to a section-ending paragraph inside a
+  locked control passes the lock (`allowLockedContent`): Word stores the
+  reference in that paragraph's own properties, so it is bookkeeping on the
+  file, not a change to the control's content.
 
 ## Export repairs
 

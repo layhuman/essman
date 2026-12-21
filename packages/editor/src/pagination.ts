@@ -26,6 +26,7 @@ import { noteReference } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
+import { bodyBlocks } from "./sections.js";
 import type { PageGeometry } from "./stylesheet.js";
 
 export interface PageMetrics {
@@ -572,14 +573,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     interface Piece { pos: number; end: number; para: boolean; dom: HTMLElement }
     interface CellState { pieces: Piece[]; at: number; from: number; shift: number; cuts: { pos: number; page: number }[] }
     const cells: CellState[] = [];
-    u.node.forEach((cell, cellOffset) => {
-      const cellPos = u.pos + 1 + cellOffset;
-      const pieces: Piece[] = [];
-      cell.forEach((child, childOffset) => {
-        const pos = cellPos + 1 + childOffset;
+    /** A cell's blocks in flow: a control inside one is transparent, so its own blocks are cut. */
+    const piecesOf = (parent: PMNode, parentPos: number, pieces: Piece[]) => {
+      parent.forEach((child, childOffset) => {
+        const pos = parentPos + 1 + childOffset;
+        if (child.type.name === "sdt_block") return piecesOf(child, pos, pieces);
         const dom = view.nodeDOM(pos) as HTMLElement | null;
         if (dom?.nodeType === 1) pieces.push({ pos, end: pos + child.nodeSize, para: child.type.name === "paragraph", dom });
       });
+    };
+    u.node.forEach((cell, cellOffset) => {
+      const pieces: Piece[] = [];
+      piecesOf(cell, u.pos + 1 + cellOffset, pieces);
       cells.push({ pieces, at: 0, from: pieces[0]?.pos ?? 0, shift: 0, cuts: [] });
     });
     const start = spacers.length;
@@ -853,10 +858,10 @@ function pageBreakPositions(p: PMNode, contentStart: number): number[] {
 
 function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
   const units: Unit[] = [];
-  view.state.doc.forEach((node, offset) => {
-    const pos = offset;
+  // The body's blocks, including those inside content controls (sections.ts).
+  for (const { node, pos } of bodyBlocks(view.state.doc)) {
     const dom = view.nodeDOM(pos) as HTMLElement | null;
-    if (!dom || dom.nodeType !== 1) return;
+    if (!dom || dom.nodeType !== 1) continue;
     if (node.type.name === "paragraph") {
       const pPr = effectivePPr(ctx, node);
       units.push({ kind: "p", pos, end: pos + node.nodeSize, node, doms: [dom], pPr, sectPr: getProp(node.attrs.pPr as PropList | null, "w:sectPr") });
@@ -890,7 +895,7 @@ function collectUnits(view: EditorView, ctx: DocumentContext): Unit[] {
     } else {
       units.push({ kind: "block", pos, end: pos + node.nodeSize, node, doms: [dom] });
     }
-  });
+  }
   return units;
 }
 

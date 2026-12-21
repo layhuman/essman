@@ -3,12 +3,13 @@ import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
 import { TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
-import { OpcPackage, el, child, attr, type XElement } from "@essman/ooxml";
+import { OpcPackage, el, child, attr, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
 import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
+import { buildDocx } from "./build-docx.js";
 
 beforeAll(() => {
   // jsdom lacks these.
@@ -157,7 +158,7 @@ const sdtPrs = {
   placeholder: el("w:sdtPr", null, [ID("15"), el("w:showingPlcHdr")]),
 };
 
-/** An editor over a body that cannot come from importDocx yet (body controls stay opaque until L1b). */
+/** An editor over a body document built here, with or without controls. */
 function controlEditor(...kids: PMNode[]): EssmanEditor {
   return new EssmanEditor(mount(), { document: { ...createDocument(), doc: schema.nodes.doc.create(null, kids) } });
 }
@@ -404,6 +405,67 @@ describe("content controls", () => {
     expect(active()).toBe(0);
     cursorAt(editor, control(editor, "10").start + 2);
     expect(active()).toBe(1);
+    editor.destroy();
+  });
+
+  it("drops contextual spacing across a control's edges, as Word does", () => {
+    const spaced = () => schema.nodes.paragraph.create({ pPr: [el("w:contextualSpacing")] });
+    const editor = controlEditor(spaced(), sdt(sdtPrs.open, spaced(), spaced()), spaced());
+    const pads = () =>
+      [...editor.view.dom.querySelectorAll("p")].map((p) => `${p.style.getPropertyValue("padding-top")}/${p.style.getPropertyValue("padding-bottom")}`);
+    // Every paragraph has the same (default) style: the pairs across the control's edges pair up too.
+    expect(pads()).toEqual(["/0px", "0px/0px", "0px/0px", "0px/"]);
+    editor.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Content controls in the body (import, layout, numbering)
+// ---------------------------------------------------------------------------
+
+const DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const NS = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+
+/** A .docx whose numbering has numId 1 (1. 2. 3.) and numId 2 (the same, restarted). */
+function withNumbering(bytes: Uint8Array): Uint8Array {
+  const pkg = OpcPackage.fromZip(bytes);
+  const lvl = `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>`;
+  pkg.setText(
+    "word/numbering.xml",
+    `${DECL}<w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvl}</w:abstractNum>` +
+      `<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>`,
+  );
+  return pkg.toZip();
+}
+
+describe("content controls in the body", () => {
+  const numbered = (t: string, numId = 1) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const bodyP = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const control = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="21"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+
+  it("numbers through a control, and a list started right after one ignores it", () => {
+    const body = numbered("one") + control(numbered("two")) + numbered("three") + control(bodyP("plain")) + numbered("fresh", 2);
+    const editor = new EssmanEditor(mount(), { document: importDocx(withNumbering(buildDocx(body))) });
+    const labels = [...editor.root.querySelectorAll(".essman-num")].map((n) => n.textContent);
+    // The control's paragraph counts (2.), the plain one does not, the new list starts at 1.
+    expect(labels).toEqual(["1.", "2.", "3.", "1."]);
+    editor.destroy();
+  });
+
+  it("insets a control's inner blocks to their section's column, never the control itself", () => {
+    const sect = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    // A landscape section, then a letter one (the final sectPr): the letter
+    // section's blocks — the control's paragraph among them — are inset by the
+    // difference to the widest (landscape) page.
+    const body = bodyP("landscape") + bodyP("end of section one", sect) + control(bodyP("inside")) + bodyP("after");
+    const editor = new EssmanEditor(mount(), { document: importDocx(buildDocx(body)) });
+    const insetOf = (el: Element | null) => (el as HTMLElement | null)?.style.getPropertyValue("--es-l") ?? "";
+    const wrapper = editor.view.dom.querySelector(".essman-sdt")!;
+    expect(insetOf(wrapper)).toBe("");
+    expect(insetOf(wrapper.querySelector("p"))).toBe("90.00pt");
+    const paras = editor.view.dom.querySelectorAll(".ProseMirror > p");
+    expect(insetOf(paras[1])).toBe(""); // the landscape section's own text is at the column
+    expect(insetOf(paras[2])).toBe("90.00pt"); // the paragraph after the control is inset like the control's
     editor.destroy();
   });
 });

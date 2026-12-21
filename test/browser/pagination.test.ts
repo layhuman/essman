@@ -371,6 +371,23 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(doc.slice(doc.lastIndexOf("<w:sectPr"))).not.toContain("headerReference");
     });
 
+    it("puts a new header on a section that ends inside a locked control", async () => {
+      const sect = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+      const locked = `<w:sdt><w:sdtPr><w:id w:val="55"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${p("End of section one", sect)}</w:sdtContent></w:sdt>`;
+      const two = Array.from({ length: 8 }, (_, i) => p(text(i, 90))).join("") + locked + Array.from({ length: 8 }, (_, i) => p(text(i + 9, 90))).join("");
+      const r = await render(page, two);
+      expect(r.pageCount).toBeGreaterThan(3);
+      await dblclickPage(r.pageCount - 1, 40); // a page of the second section, which links to the first
+      await page.keyboard.type("SHARED");
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => (window as any).ed.layoutSettled());
+      expect(await headerTexts()).toEqual(Array(r.pageCount).fill("SHARED"));
+      const doc = await page.evaluate(() => (window as any).essman.importDocx((window as any).ed.exportDocx()).pkg.getText("word/document.xml"));
+      // The reference went into the section-ending paragraph's properties inside the locked control.
+      expect(doc).toMatch(/<w:sdt><w:sdtPr><w:id w:val="55"\/><w:lock w:val="contentLocked"\/><\/w:sdtPr><w:sdtContent><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId\d+"\/>/);
+      expect(doc.slice(doc.lastIndexOf("<w:sectPr"))).not.toContain("headerReference");
+    });
+
     it("creates a footer with a page number in a document without one", async () => {
       const r = await render(page, body);
       expect(await footerTexts()).toEqual(Array(r.pageCount).fill(null));
@@ -453,6 +470,117 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(saved).toContain('<w:lock w:val="contentLocked"/>');
       expect(saved).toContain("<w:t>LOCKED</w:t>");
       expect(saved).toContain("<w:t>EDITED OPEN</w:t>");
+    });
+  });
+
+  describe("content controls in the body", () => {
+    const sdt = (inner: string, lock = "") => `<w:sdt><w:sdtPr><w:id w:val="77"/>${lock ? `<w:lock w:val="${lock}"/>` : ""}</w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+
+    it("splits a control longer than a page with every line inside a page body", async () => {
+      const inner = Array.from({ length: 14 }, (_, i) => p(text(i, 90))).join("");
+      const r = await render(page, p("Intro") + sdt(inner) + p("After"));
+      expect(r.pageCount).toBeGreaterThan(2);
+      expect(r.violations).toEqual([]);
+      // The control's paragraphs run over several pages, and the breaks that
+      // move them are spacers inside the control (its first block included).
+      const controlPages = await page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const ps = [...document.querySelectorAll(".essman-sdt p")];
+        const pageOf = (el: Element) => { const b = el.getBoundingClientRect(); return frames.findIndex((fr) => b.top >= fr.top - 1 && b.bottom <= fr.bottom + 1); };
+        return { pages: new Set(ps.map(pageOf)).size, spacers: document.querySelectorAll(".essman-sdt .essman-spacer").length };
+      });
+      expect(controlPages.pages).toBeGreaterThan(1);
+      expect(controlPages.spacers).toBeGreaterThan(0);
+    });
+
+    it("splits a row whose cell holds a control, cutting inside the control", async () => {
+      const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${t}</w:tc>`;
+      const inner = Array.from({ length: 10 }, (_, i) => p(text(i, 60))).join("");
+      const row = `<w:tr>${cell("Side", 2000)}${cell(sdt(inner) + p(text(9, 60)), 7000)}</w:tr>`;
+      const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="7000"/></w:tblGrid>${row}</w:tbl>`;
+      const r = await render(page, p("Intro") + table + p("After"));
+      expect(r.violations).toEqual([]);
+      const spans = await page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const pageOf = (el: Element) => { const b = el.getBoundingClientRect(); return frames.findIndex((fr) => b.top >= fr.top - 1 && b.bottom <= fr.bottom + 1); };
+        return new Set([...document.querySelectorAll(".essman-sdt p")].map(pageOf)).size;
+      });
+      expect(spans).toBeGreaterThan(1);
+    });
+
+    it("repeats the header rows of a table inside a control on each page it continues to", async () => {
+      const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${p(t)}</w:tc>`;
+      const hdr = (t: string) => `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(`${t} A`, 3000)}${cell(`${t} B`, 6000)}</w:tr>`;
+      const row = (i: number) => `<w:tr>${cell(`Row ${i}`, 3000)}${cell(text(i, 10 + (i % 4) * 20), 6000)}</w:tr>`;
+      const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>${hdr("HEADONE")}${Array.from({ length: 70 }, (_, i) => row(i)).join("")}</w:tbl>`;
+      const r = await render(page, sdt(p(text(1, 120)) + table + p("After")));
+      expect(r.pageCount).toBeGreaterThan(2);
+      expect(r.violations).toEqual([]);
+      const pages = await page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const rows = [...document.querySelectorAll(".ProseMirror tr:not(.essman-spacer)")] as HTMLElement[];
+        return frames.map((fr) => {
+          const here = rows.filter((x) => { const b = x.getBoundingClientRect(); return b.top >= fr.top - 1 && b.bottom <= fr.bottom + 1; });
+          return { first: here[0] ? (here[0].textContent ?? "").slice(0, 9) : null, repeated: here.filter((x) => x.classList.contains("essman-repeat-header")).length };
+        });
+      });
+      const later = pages.filter((x) => x.first !== null).slice(1);
+      expect(later.length).toBeGreaterThan(0);
+      for (const pg of later) {
+        expect(pg.repeated, `page starts with the copied header row: ${JSON.stringify(pg)}`).toBe(1);
+        expect(pg.first).toBe("HEADONE A");
+      }
+    });
+
+    it("lays out text inside a control exactly as the same text without it", async () => {
+      const paras = Array.from({ length: 12 }, (_, i) => p(text(i, 80))).join("");
+      const plain = await render(page, p("Intro") + paras + p("After"));
+      const wrapped = await render(page, p("Intro") + sdt(paras) + p("After"));
+      expect(wrapped.pageCount).toBe(plain.pageCount);
+      // bodyBlocks skips the control itself, so the line lists line up one to one.
+      const pos = (r: Inspect) => r.lines.map((l) => `${Math.round(l.top)}-${Math.round(l.bottom)}@${l.page}`);
+      expect(pos(wrapped)).toEqual(pos(plain));
+    });
+
+    it("starts a new page at a section break inside a control and insets its blocks", async () => {
+      const sect = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+      const r = await render(page, sdt(p("End of landscape section", sect) + p("Portrait inside control")) + p("After the control"));
+      expect(r.violations).toEqual([]);
+      const info = await page.evaluate(() => {
+        const ed = (window as any).ed;
+        const ml = (el: Element) => getComputedStyle(el).marginLeft;
+        return {
+          sizes: ed.pageGeometries().map((g: any) => `${g.widthPt}x${g.heightPt}`),
+          innerMargins: [...document.querySelectorAll(".essman-sdt p")].map(ml),
+          afterMargin: ml([...document.querySelectorAll(".ProseMirror > p")].at(-1)!),
+        };
+      });
+      // The section break inside the control starts the letter section; the landscape pages come first.
+      expect(info.sizes[0]).toBe("792x612");
+      expect(info.sizes).toContain("612x792");
+      // The control's second paragraph and the one after it sit in the narrower
+      // letter section: inset 90pt (120px) from the widest page's column.
+      expect(info.innerMargins[0]).toBe("0px");
+      expect(info.innerMargins[1]).toBe("120px");
+      expect(info.afterMargin).toBe("120px");
+    });
+
+    it("lays a footnote referenced inside a control at the bottom of its page", async () => {
+      const footnotes: Record<string, string> = { "1": footnoteXml("NOTEINSIDE explains it.") };
+      const inner = p(text(1, 200)) + `<w:p><w:r><w:t xml:space="preserve">${esc(text(2, 60))} REFMARK</w:t></w:r>${footnoteRefRun("1")}</w:p>` + p(text(3, 200)) + p(text(4, 200));
+      const r = await render(page, sdt(inner), { footnotes } as Record<string, any>);
+      expect(r.pageCount).toBeGreaterThan(1);
+      expect(r.violations).toEqual([]);
+      const m = await page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")];
+        const ref = document.querySelector(".ProseMirror [data-note]")!;
+        const b = ref.getBoundingClientRect();
+        const at = frames.findIndex((f) => b.top >= f.getBoundingClientRect().top - 1 && b.bottom <= f.getBoundingClientRect().bottom + 1);
+        const box = frames[at].querySelector(".essman-notes");
+        return { refLabel: (ref as HTMLElement).dataset.note, notesOnPage: box?.textContent ?? "" };
+      });
+      expect(m.refLabel).toBe("1");
+      expect(m.notesOnPage).toContain("NOTEINSIDE");
     });
   });
 

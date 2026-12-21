@@ -32,7 +32,7 @@ export function fromPackage(pkg: OpcPackage): EssmanDocument {
   for (const r of pkg.getRelationships(mainPart)) {
     if (r.type === REL_TYPES.hyperlink) hyperlinks.set(r.id, r.target);
   }
-  const ctx: ImportContext = { hyperlinks };
+  const ctx: ImportContext = { hyperlinks, sdtBlocks: true };
   const last = lastElement(body);
   // The body's trailing w:sectPr stays in the package shell.
   const kids = elements(body).filter((e) => !(e === last && e.n === "w:sectPr"));

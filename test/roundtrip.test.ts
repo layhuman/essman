@@ -8,6 +8,7 @@ import { schema, restoreAtomMarks, safeLinkTarget, atom } from "@essman/model";
 import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
+import { buildDocx } from "./build-docx.js";
 
 /** Assert that exporting an imported file changes nothing that matters. */
 function assertLossless(bytes: Uint8Array) {
@@ -47,6 +48,20 @@ describe("DOCX round trip", () => {
     assertLossless(exportDocx(blank));
   });
 
+  it("brings a cell that ends with a control, and a control that ends with a table, back as they were", () => {
+    const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const sdt = (id: string, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const tbl = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p("first")}${sdt("9", p("control ends the cell"))}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${sdt("8", p("inside") + `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${p("table ends the control")}</w:tc></w:tr></w:tbl>`)}</w:tc></w:tr></w:tbl>`;
+    assertLossless(buildDocx(tbl + p("after")));
+  });
+
+  it("brings nested controls, and bookmarks between a control's blocks, back as they were", () => {
+    const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const sdt = (id: string, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const body = sdt("1", sdt("2", p("nested")) + `<w:bookmarkStart w:id="3" w:name="M"/><w:bookmarkEnd w:id="3"/>` + p("last"));
+    assertLossless(buildDocx(body + p("after")));
+  });
+
   const privateDir = join(__dirname, "../fixtures/private");
   const corpus = existsSync(privateDir) ? (readdirSync(privateDir, { recursive: true }) as string[]).filter((f) => f.toLowerCase().endsWith(".docx")).sort() : [];
   // ESSMAN_CORPUS_PART="2/3" runs every third document, so parts can run side by side.
@@ -66,9 +81,55 @@ describe("import", () => {
     const types: string[] = [];
     d.doc.forEach((n) => types.push(n.type.name));
     expect(types).toContain("table");
-    expect(types.filter((t) => t === "opaque_block").length).toBe(3); // block sdt + 2 body-level bookmark tags
+    expect(types.filter((t) => t === "opaque_block").length).toBe(2); // 2 body-level bookmark tags
     expect(d.doc.textContent).toContain("MASTER SERVICES AGREEMENT");
     expect(d.doc.textContent).toContain("தமிழ்");
+  });
+
+  it("maps the body's block control to an editable sdt_block, a cell's too, and nested ones", () => {
+    const body = (inner: string) =>
+      `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>` +
+      `<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${inner}</w:tc></w:tr></w:tbl>`;
+    const sdt = (id: string, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const docx = buildDocx(p("before") + sdt("1", sdt("2", p("nested"))) + body(sdt("3", p("in cell"))));
+    const doc = importDocx(docx).doc;
+    // The body control, with the nested one inside it and the paragraph inside each.
+    let nested = 0;
+    doc.descendants((n: any) => {
+      if (n.type.name !== "sdt_block") return true;
+      const id = n.attrs.sdtPr?.c?.find((e: any) => e.n === "w:id")?.a?.["w:val"];
+      if (id === "1") {
+        expect(n.childCount).toBe(1);
+        expect(n.child(0).type.name).toBe("sdt_block");
+        expect(n.child(0).child(0).type.name).toBe("paragraph");
+        expect(n.child(0).child(0).textContent).toBe("nested");
+        nested++;
+      }
+      if (id === "2") nested++;
+      return true;
+    });
+    expect(nested).toBe(2);
+    // A control as the last block of a cell becomes sdt_block as well.
+    let inCell: any = null;
+    doc.descendants((n: any) => {
+      if (n.type.name === "table_cell") inCell = n.lastChild;
+      return true;
+    });
+    expect(inCell.type.name).toBe("sdt_block");
+    expect(inCell.child(0).textContent).toBe("in cell");
+  });
+
+  it("keeps bookmark tags between a control's blocks as invisible opaque blocks", () => {
+    const sdt = `<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>one</w:t></w:r></w:p><w:bookmarkStart w:id="1" w:name="M"/><w:bookmarkEnd w:id="1"/><w:p><w:r><w:t>two</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
+    const doc = importDocx(buildDocx(sdt)).doc;
+    const control = doc.firstChild!;
+    expect(control.type.name).toBe("sdt_block");
+    expect(control.childCount).toBe(4);
+    expect(control.child(1).type.name).toBe("opaque_block");
+    expect((control.child(1).attrs.x as { n: string }).n).toBe("w:bookmarkStart");
+    expect(control.child(2).type.name).toBe("opaque_block");
+    expect((control.child(2).attrs.x as { n: string }).n).toBe("w:bookmarkEnd");
   });
 
   it("represents tracked changes and links as marks", () => {

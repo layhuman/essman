@@ -127,7 +127,7 @@ export const BASE_CSS = `
 .essman-spacer-inline{display:inline-block;width:100%;vertical-align:top;line-height:0}
 span.essman-spacer-tail{display:block;text-indent:0}
 tr.essman-repeat-header{pointer-events:none;user-select:none}
-.essman-root .essman-page>.ProseMirror>*{margin-left:var(--es-l,0pt);margin-right:var(--es-r,0pt)}
+.essman-root .essman-page>.ProseMirror>*,.essman-root .ProseMirror .essman-sdt>*{margin-left:var(--es-l,0pt);margin-right:var(--es-r,0pt)}
 .essman-root .ProseMirror td{--es-l:0pt;--es-r:0pt}
 .essman-story-layer{position:absolute;inset:0;z-index:2;pointer-events:none}
 .essman-hf.essman-hf-editing{pointer-events:auto;opacity:1!important;outline:1px dashed #5b8def;outline-offset:4px}

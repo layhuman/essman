@@ -3,8 +3,9 @@
  *
  * The body is one column, so pages of different widths are centred over a
  * single page element as wide as the widest page (as Word's print layout
- * centres them), and each top-level block is inset by its section's offsets
- * from that column (`--es-l` / `--es-r`).
+ * centres them), and each block is inset by its section's offsets
+ * from that column (`--es-l` / `--es-r`) — blocks inside a content control
+ * included, the control itself never (stylesheet.ts).
  */
 import type { Node as PMNode } from "prosemirror-model";
 import { getProp, type PropList, type XElement } from "@essman/ooxml";
@@ -13,12 +14,49 @@ import { sectionGeometry, type PageGeometry } from "./stylesheet.js";
 /** Section properties in document order (paragraph-level ones, then the final one). */
 export function documentSections(doc: PMNode, finalSectPr: XElement | undefined): (XElement | undefined)[] {
   const out: (XElement | undefined)[] = [];
-  doc.forEach((n) => {
-    if (n.type.name !== "paragraph") return;
-    const s = getProp(n.attrs.pPr as PropList | null, "w:sectPr");
+  for (const b of bodyBlocks(doc)) {
+    if (b.node.type.name !== "paragraph") continue;
+    const s = getProp(b.node.attrs.pPr as PropList | null, "w:sectPr");
     if (s) out.push(s);
-  });
+  }
   out.push(finalSectPr);
+  return out;
+}
+
+export interface BodyBlock {
+  /** The block node (a paragraph, table or opaque block — never a control). */
+  node: PMNode;
+  /** The block's position in the document. */
+  pos: number;
+  /** The content control around it, or null at the body's top level. */
+  control: PMNode | null;
+  /** The block's index within its parent. */
+  index: number;
+  /** The section the block belongs to (a block ending a section belongs to it). */
+  section: number;
+}
+
+/**
+ * The body's blocks in document order, descending into content controls
+ * (`sdt_block`) at any depth — but not into tables or opaque blocks. The one
+ * walk behind documentSections, the section insets, pagination and the
+ * header/footer search.
+ */
+export function bodyBlocks(doc: PMNode): BodyBlock[] {
+  const out: BodyBlock[] = [];
+  let section = 0;
+  const walk = (parent: PMNode, start: number, control: PMNode | null) => {
+    parent.forEach((node, offset, index) => {
+      const pos = start + offset;
+      if (node.type.name === "sdt_block") {
+        walk(node, pos + 1, node);
+        return;
+      }
+      out.push({ node, pos, control, index, section });
+      if (node.type.name === "paragraph" && getProp(node.attrs.pPr as PropList | null, "w:sectPr")) section++;
+    });
+  };
+  walk(doc, 0, null);
   return out;
 }
 
@@ -45,15 +83,4 @@ export function columnFrame(sections: (XElement | undefined)[]): ColumnFrame {
   const rightPt = Math.min(...rights);
   const insets = geos.map((_, i) => ({ left: lefts[i] - leftPt, right: rights[i] - rightPt }));
   return { widthPt, leftPt, rightPt, topPt: geos[0].marginTopPt, insets, varies: insets.some((x) => x.left > 0.01 || x.right > 0.01) };
-}
-
-/** The section index of each top-level block (a block ending a section belongs to it). */
-export function blockSections(doc: PMNode): number[] {
-  const out: number[] = [];
-  let s = 0;
-  doc.forEach((n) => {
-    out.push(s);
-    if (n.type.name === "paragraph" && getProp(n.attrs.pPr as PropList | null, "w:sectPr")) s++;
-  });
-  return out;
 }

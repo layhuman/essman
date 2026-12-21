@@ -48,6 +48,19 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
     expectCleanPages(pdf, pages);
   }, 90_000);
 
+  it.skipIf(!hasPdftotext())("prints a multi-page content control with every word inside its page body", async () => {
+    const filler = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ".repeat(8);
+    const inner = Array.from({ length: 16 }, (_, i) => `<w:p><w:r><w:t xml:space="preserve">INSIDE${i} ${filler}</w:t></w:r></w:p>`).join("");
+    const sdt = `<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const body = `<w:p><w:r><w:t>Before</w:t></w:r></w:p>${sdt}<w:p><w:r><w:t>After</w:t></w:r></w:p>`;
+    const { pdf, pages } = await renderer.render(buildDocx(body));
+    expect(pages).toBeGreaterThan(2);
+    const ws = words(pdf);
+    expect(ws.filter((w) => /^INSIDE\d+$/.test(w.text)).length).toBe(16); // nothing lost or doubled
+    const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
+    expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+  }, 90_000);
+
   it.skipIf(!hasPdftotext())("prints each section at its own page size and orientation", async () => {
     const sect = (w: number, h: number, orient = "") => `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"${orient ? ` w:orient="${orient}"` : ""}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
     const para = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`;

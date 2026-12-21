@@ -14,7 +14,7 @@ import { noteLabels } from "./notes.js";
 import type { DocumentContext } from "@essman/docx";
 import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
 import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
-import { documentSections, columnFrame, blockSections } from "./sections.js";
+import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
 
 export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
 
@@ -44,11 +44,14 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
   const decos: Decoration[] = [];
   const tracker = new NumberingTracker(ctx.numbering, (styleId) => numIdOfStyle(ctx, styleId));
   const notes = noteLabels(doc, ctx);
+  // The chain of blocks around the paragraph being decorated, for neighbours across a control's edge.
+  const ancestors: { node: PMNode; index: number }[] = [];
 
   doc.descendants((node, pos, parent, index) => {
+    while (ancestors.length && ancestors[ancestors.length - 1].node !== parent) ancestors.pop();
     if (node.type.name === "paragraph") {
       numberParagraph(node, pos, ctx, tracker, decos);
-      contextualSpacing(node, pos, parent, index, ctx, decos);
+      contextualSpacing(node, pos, parent, index, ancestors, doc, ctx, decos);
       tabParagraph(node, pos, ctx, decos);
       // Note references show their number (computed in document order).
       node.forEach((child, offset) => {
@@ -60,21 +63,24 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
       });
       const strut = strutSizePt(node);
       if (strut !== undefined) decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `font-size:${strut}pt` }));
+      ancestors.push({ node, index });
       return false;
     }
     if (node.type.name === "table") {
       mergeCells(node, pos, decos);
     }
+    ancestors.push({ node, index });
     return true;
   });
   // Sections of different widths or margins: inset each block to its section's text column.
+  // The blocks inside a content control carry the insets; the control itself never
+  // (custom properties are inherited, so the same values may be set again deeper).
   const frame = columnFrame(documentSections(doc, ctx.sectPr));
   if (frame.varies) {
-    const secs = blockSections(doc);
-    doc.forEach((n, pos, i) => {
-      const ins = frame.insets[secs[i]];
-      if (ins && (ins.left > 0.01 || ins.right > 0.01)) decos.push(Decoration.node(pos, pos + n.nodeSize, { style: `--es-l:${ins.left.toFixed(2)}pt;--es-r:${ins.right.toFixed(2)}pt` }));
-    });
+    for (const b of bodyBlocks(doc)) {
+      const ins = frame.insets[b.section];
+      if (ins && (ins.left > 0.01 || ins.right > 0.01)) decos.push(Decoration.node(b.pos, b.pos + b.node.nodeSize, { style: `--es-l:${ins.left.toFixed(2)}pt;--es-r:${ins.right.toFixed(2)}pt` }));
+    }
   }
   return DecorationSet.create(doc, decos);
 }
@@ -82,14 +88,37 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
 /**
  * w:contextualSpacing ("don't add space between paragraphs of the same
  * style"): a paragraph drops its space before when the previous paragraph has
- * the same style, and its space after when the next one does.
+ * the same style, and its space after when the next one does. At the edge of
+ * a content control the neighbour is the paragraph across the edge, as in
+ * Word.
  */
-function contextualSpacing(p: PMNode, pos: number, parent: PMNode | null, index: number, ctx: DocumentContext, decos: Decoration[]) {
+function contextualSpacing(p: PMNode, pos: number, parent: PMNode | null, index: number, ancestors: { node: PMNode; index: number }[], doc: PMNode, ctx: DocumentContext, decos: Decoration[]) {
   if (!parent || onOff(effectivePPr(ctx, p), "w:contextualSpacing") !== true) return;
   const styleOf = (n: PMNode) => getPropVal(paragraphPPr(n), "w:pStyle") ?? ctx.styles.defaultParagraphStyle;
   const mine = styleOf(p);
-  const prev = index > 0 ? parent.child(index - 1) : null;
-  const next = index + 1 < parent.childCount ? parent.child(index + 1) : null;
+  /** The first (dir 1) or last (dir -1) block in flow, through controls. */
+  const edgeBlock = (n: PMNode | null, towards: -1 | 1): PMNode | null => (n && n.type.name === "sdt_block" ? edgeBlock(towards < 0 ? n.lastChild : n.firstChild, towards) : n);
+  /** The block beside p in flow, stepping out of controls at their edges. */
+  const neighbour = (dir: -1 | 1): PMNode | null => {
+    // The stack holds p's strict ancestors in order, the document itself excepted.
+    let d = ancestors.length;
+    let par = parent;
+    let i = index;
+    for (;;) {
+      const j = i + dir;
+      if (j >= 0 && j < par.childCount) {
+        const beside = par.child(j);
+        // A control between two paragraphs is transparent: its edge block is the neighbour.
+        return beside.type.name === "sdt_block" ? edgeBlock(dir < 0 ? beside.lastChild : beside.firstChild, dir) : beside;
+      }
+      if (par.type.name !== "sdt_block" || d === 0) return null;
+      i = ancestors[d - 1].index;
+      d--;
+      par = d > 0 ? ancestors[d - 1].node : doc;
+    }
+  };
+  const prev = neighbour(-1);
+  const next = neighbour(1);
   const css: string[] = [];
   if (prev?.type.name === "paragraph" && styleOf(prev) === mine) css.push("padding-top:0");
   if (next?.type.name === "paragraph" && styleOf(next) === mine) css.push("padding-bottom:0");

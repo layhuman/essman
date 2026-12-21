@@ -43,7 +43,7 @@ essman takes a different approach:
 | Lists | Word numbering engine: multi-level, legal (`1.1.1`), letters, roman, bullets, `startOverride`, style-linked numbering, shared counters. Create, continue and indent lists |
 | Tables | Grid widths, merged cells (`gridSpan`, `vMerge`), borders, shading, cell margins, nested tables, Tab navigation |
 | Tracked changes | Insertions, deletions and moves are displayed and preserved (recording is phase 3) |
-| Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures |
+| Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures. Block content controls in the body and in table cells lay out, paginate and edit like the text around them, honouring Word's locks; inline ones stay intact |
 | Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
 | Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
 | Pages | Live pagination as you type: page size, orientation and margins per section (printed and exported to PDF at each page's size), page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables split between rows and inside rows, with header rows repeated on each page |
@@ -177,6 +177,8 @@ Known gaps in the page layout today:
 - Footnotes are laid out at the bottom of the page that references them, numbered with the document's format and restart setting, but a long note is never continued onto the next page, per-page numbering restart is not applied, and endnotes are numbered but not yet shown at the end of the document. Notes are displayed, not yet editable.
 - Headers and footers are edited as a whole part in collaboration: edits sync when typed, but two people editing the same header at once overwrite each other rather than merge. There is no option yet to switch "different first page" or "different odd and even pages" on or off (existing ones are editable).
 - Multiple text columns are not laid out.
+- Content controls bound to data (`w:dataBinding`) are read-only: Word refills them from the bound data when it opens the file. Editing their content waits until essman can update that data too.
+- Floating tables (`w:tblpPr`) are laid out in the text flow, so a page that has one can break differently from Word.
 - Text-wrapped floating pictures positioned vertically relative to the page are placed relative to their paragraph (pictures in front of or behind text are placed on the page correctly); text wraps around the picture's box rather than its outline.
 
 The detailed queue is in [docs/roadmap/roadmap.md](docs/roadmap/roadmap.md).
