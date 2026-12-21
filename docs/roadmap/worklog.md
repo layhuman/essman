@@ -9,6 +9,15 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-21 R3 Test timeout
+
+- **What changed:** `vitest.config.ts` sets `testTimeout` to 30 seconds. The default of 5 seconds failed correct tests when several sessions ran the gate at once.
+- **Verification:** `pnpm verify`: 13 checks pass. The implementer showed that a correct 6-second test fails at 5 seconds and passes at 30, and that a 35-second hang still fails at 30; no test was skipped or removed.
+- **Review:** coordinator session, no findings.
+- **Next:** `B1`, `B2`, `B3` (after `U1`, which has landed), `L10`; merge `phase-2.5` into `main` when the owner says so.
+
+---
+
 ## 2026-12-21 U1 Context menu
 
 - **What changed:** `@essman/react` has a right-click menu, on by default and off with `contextMenu={false}` (`packages/react/src/ContextMenu.tsx`). Cut, copy and paste; add, edit and remove a link in an inline field; insert and delete rows and delete the table; edit or close the header and footer; Shift+F10 and the Menu key open it at the cursor. Ctrl+right-click and clicks outside the document keep the browser's menu. The engine gained a public `zoneAt` and a new `placeCursor(clientX, clientY)`. The gate has a `react` area.
