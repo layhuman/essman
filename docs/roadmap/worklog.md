@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-21 R4 CI runner
+
+- **What changed:** The CI job runs on `ubuntu-24.04`. `ubuntu-latest` became Ubuntu 26.04, which Playwright 1.58.2 does not support, so the first CI run stopped at the Chromium install.
+- **Verification:** `pnpm verify --base main`: 13 checks pass. The CI result itself is not yet known: it needs a push.
+- **Review:** coordinator session, no findings. One changed line plus a comment.
+- **Notes:** `phase-2.5` was merged into `main` and pushed on 2026-12-21; the first CI run failed only at this step. Layout tests will run in CI for the first time after the fix, with other fonts than the local machine's.
+- **Next:** the owner pushes; the coordinator reads the CI result. Then `B1`–`B3`, `L10`.
+
+---
+
 ## 2026-12-21 R3 Test timeout
 
 - **What changed:** `vitest.config.ts` sets `testTimeout` to 30 seconds. The default of 5 seconds failed correct tests when several sessions ran the gate at once.

@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # ubuntu-latest moved to Ubuntu 26.04, which Playwright 1.58.2 does not
+    # support for chromium-headless-shell ("does not support chromium-headless-shell
+    # on ubuntu26.04-x64"). Pin to 24.04 until Playwright supports the newer image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
