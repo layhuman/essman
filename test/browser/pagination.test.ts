@@ -204,7 +204,75 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       const height = await page.evaluate(() => document.querySelectorAll(".ProseMirror > p")[17].getBoundingClientRect().height);
       expect(height).toBeLessThan(1);
       await expectOnPage2(r, 18);
+      // The print document carries the class and its rule.
+      const html: string = await page.evaluate(() => (window as any).ed.printableHtml());
+      expect(html).toMatch(/<p[^>]*class="essman-fit-flat"/);
+      expect(html).toContain("p.essman-fit-flat{");
     });
+
+    const side = `w:val="single" w:sz="48" w:space="0" w:color="000000"`;
+    for (const [what, own] of [
+      ["line height", `<w:spacing w:before="0" w:after="0" w:line="1600" w:lineRule="exact"/>`],
+      ["spacing", `<w:spacing w:before="480" w:after="480"/>`],
+      ["borders", `<w:pBdr><w:top ${side}/><w:bottom ${side}/></w:pBdr>`],
+    ]) {
+      it(`gives a flat section-break paragraph its own ${what} back when room appears`, async () => {
+        const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+        const body =
+          Array.from({ length: 17 }, (_, i) => p(`Line ${i}`, exact)).join("") +
+          `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>` +
+          `<w:p><w:pPr>${own}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr></w:p>` +
+          p("After");
+        await render(page, body);
+        const r = await page.evaluate(async () => {
+          const E = (window as any).essman;
+          let ed = (window as any).ed;
+          /** The position of the paragraph that carries the section break. */
+          const markerPos = () => {
+            let at = -1;
+            ed.view.state.doc.descendants((n: any, pos: number) => {
+              if (at < 0 && n.attrs.pPr?.some((x: any) => x.n === "w:sectPr")) at = pos;
+              return at < 0;
+            });
+            return at;
+          };
+          const marker = async () => {
+            await ed.layoutSettled();
+            await ed.layoutSettled();
+            const dom = ed.view.nodeDOM(markerPos()) as HTMLElement;
+            // The room is measured, to within half a pixel: compare it apart from the rest.
+            const room = parseFloat(dom.style.maxHeight) || 0;
+            const style = dom.getAttribute("style")?.replace(/max-height: [\d.]+px/, "max-height") ?? null;
+            return { height: dom.getBoundingClientRect().height, style, class: dom.className, room };
+          };
+          /** The same, in a freshly opened copy of the exported document (which replaces the editor). */
+          const reopened = async () => {
+            const bytes = ed.exportDocx();
+            const m = document.getElementById("m")!;
+            m.replaceChildren();
+            ed = (window as any).ed = new E.EssmanEditor(m, { document: E.importDocx(bytes) });
+            return marker();
+          };
+          const flat = await marker();
+          const { doc } = ed.view.state;
+          ed.view.dispatch(ed.view.state.tr.delete(0, doc.child(0).nodeSize + doc.child(1).nodeSize + doc.child(2).nodeSize));
+          const freed = await marker();
+          const freedCopy = await reopened();
+          ed.view.dispatch(ed.view.state.tr.insertText("x", markerPos() + 1));
+          const typed = await marker();
+          const typedCopy = await reopened();
+          return { flat, freed, freedCopy, typed, typedCopy };
+        });
+        expect(r.flat.height).toBeLessThan(1);
+        const same = (live: (typeof r)["freed"], copy: (typeof r)["freed"]) => {
+          expect({ ...live, room: 0 }).toEqual({ ...copy, room: 0 });
+          expect(Math.abs(live.room - copy.room)).toBeLessThan(1);
+        };
+        same(r.freed, r.freedCopy);
+        expect(r.freed.height).toBeGreaterThan(20);
+        same(r.typed, r.typedCopy);
+      });
+    }
 
     it("keeps a tall section-break paragraph above the paper edge", async () => {
       const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;

@@ -176,9 +176,11 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     if (s.kind === "fit") {
       const node = doc.nodeAt(s.pos);
       if (!carriable(node)) continue;
-      // Appended to the paragraph's own style, so these win over it.
-      const flat = s.flat ? ";padding-top:0;padding-bottom:0;border-top:0;border-bottom:0;font-size:0;line-height:0" : "";
-      decos.push(Decoration.node(s.pos, s.pos + node!.nodeSize, { style: `box-sizing:border-box;min-height:0;max-height:${h}px;overflow:hidden${flat}` }));
+      // ProseMirror removes a changed decoration's style properties from the
+      // element by name, so none here may be one the paragraph sets itself
+      // (its spacing, borders, line or font). "flat" overrides those by class.
+      const style = `box-sizing:border-box;min-height:0;max-height:${h}px;overflow:hidden`;
+      decos.push(Decoration.node(s.pos, s.pos + node!.nodeSize, { style, ...(s.flat && { class: "essman-fit-flat" }) }));
       continue;
     }
     const tail = s.tail ? s.tail.toFixed(2) : "";
