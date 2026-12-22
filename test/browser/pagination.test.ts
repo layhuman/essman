@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Browser, Page } from "playwright-core";
+import { OpcPackage, CT, REL_TYPES, ROOT_NS_ATTRS } from "@essman/ooxml";
 import { findChromium, launch, openPage } from "./harness.js";
 import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun } from "../build-docx.js";
 import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt } from "../pdf-words.js";
@@ -627,6 +628,54 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     // Different first page with no first-page footer: Word leaves page 1's footer blank.
     expect(hf[0].footer).toBe("");
     expect(hf.slice(1).map((x) => x.footer)).toEqual(hf.slice(1).map((_, i) => `Page ${i + 2} of ${r.pageCount}`));
+  });
+
+  it("redraws headers and footers when the first-page and odd/even settings are toggled", async () => {
+    const line = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const pkg = OpcPackage.fromZip(buildDocx(fill(3), { header: line("HDR default"), firstHeader: line("HDR first"), footer: line("FTR default") }));
+    // The builder has no first-page footer or even-page parts: add them.
+    const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+    let refs = "";
+    for (const [kind, type, t] of [["header", "even", "HDR even"], ["footer", "even", "FTR even"], ["footer", "first", "FTR first"]] as const) {
+      const part = `word/${kind}-${type}.xml`;
+      const tag = kind === "header" ? "w:hdr" : "w:ftr";
+      pkg.setText(part, `<${tag} ${ns}>${line(t)}</${tag}>`);
+      pkg.ensureContentType(part, CT[kind]);
+      const id = pkg.addRelationship("word/document.xml", REL_TYPES[kind], `${kind}-${type}.xml`);
+      refs += `<w:${kind}Reference w:type="${type}" r:id="${id}"/>`;
+    }
+    pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace("<w:sectPr>", `<w:sectPr>${refs}`));
+
+    const { plain, first, both, even, off } = await page.evaluate(async (b64) => {
+      const E = (window as any).essman;
+      const m = document.getElementById("m")!;
+      m.replaceChildren();
+      const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+      const read = async () => {
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        return [...document.querySelectorAll(".essman-frame")].slice(0, 3).map((f) =>
+          [".essman-header", ".essman-footer"].map((s) => f.querySelector(s)?.textContent ?? "").join(" | "));
+      };
+      const plain = await read();
+      ed.commands.differentFirstPage(true);
+      const first = await read();
+      ed.commands.evenAndOddHeaders(true);
+      const both = await read();
+      ed.commands.differentFirstPage(false);
+      const even = await read();
+      ed.commands.evenAndOddHeaders(false);
+      return { plain, first, both, even, off: await read() };
+    }, Buffer.from(pkg.toZip()).toString("base64"));
+
+    const d = "HDR default | FTR default";
+    const f = "HDR first | FTR first";
+    const e = "HDR even | FTR even";
+    expect(plain).toEqual([d, d, d]);
+    expect(first).toEqual([f, d, d]);
+    expect(both).toEqual([f, e, d]);
+    expect(even).toEqual([d, e, d]);
+    expect(off).toEqual([d, d, d]);
   });
 
   it("aligns text at right tab stops with dot leaders", async () => {

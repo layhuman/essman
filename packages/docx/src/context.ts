@@ -66,7 +66,7 @@ export function loadContext(d: EssmanDocument): DocumentContext {
     theme: themePart ? parseTheme(pkg.getXml(themePart)?.root) : EMPTY_THEME,
     sectPr: last?.n === "w:sectPr" ? last : undefined,
     defaultTabStopPt: tab ? twipsToPt(tab) : 36,
-    evenAndOddHeaders: !!child(settings, "w:evenAndOddHeaders") && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "0",
+    evenAndOddHeaders: !!child(settings, "w:evenAndOddHeaders") && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "0" && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "false",
     stylesPart,
     numberingPart,
     footnotesPart: pkg.relatedPart(mainPart, REL_TYPES.footnotes),

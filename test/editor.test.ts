@@ -6,6 +6,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { OpcPackage, el, child, attr, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
 import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
+import { exportDocx, loadContext, withTitlePg, setEvenAndOddHeaders } from "@essman/docx";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -604,6 +605,178 @@ describe("EssmanEditor", () => {
     expect(x1).toBe(x2);
     expect(x1).toMatch(/<w:r><w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t xml:space="preserve">page field and an image: <\/w:t><w:drawing>/);
     expect(OpcPackage.fromZip(e1.exportDocx()).getText("word/numbering.xml")).toBe(OpcPackage.fromZip(e2.exportDocx()).getText("word/numbering.xml"));
+    e1.destroy();
+    e2.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Different first page, odd and even pages
+// ---------------------------------------------------------------------------
+
+describe("different first page and odd/even pages", () => {
+  const names = (e: XElement | undefined) => (e?.c ?? []).map((c) => (typeof c === "string" ? c : c.n));
+  const settingsOf = (bytes: Uint8Array) => OpcPackage.fromZip(bytes).getXml("word/settings.xml")!.root;
+  const p = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const sectPr = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>`;
+  /**
+   * Three sections: the first ends at a paragraph, the second at one inside a
+   * control, then the final one. The first declares the headers; the others
+   * inherit them.
+   */
+  const threeSections = () => {
+    const pkg = OpcPackage.fromZip(buildDocx(
+      p("one", sectPr) + `<w:sdt><w:sdtPr><w:id w:val="31"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${p("two", sectPr)}</w:sdtContent></w:sdt>` + p("three"),
+      { header: p("DEFAULT"), firstHeader: p("FIRST") },
+    ));
+    const xml = pkg.getText("word/document.xml")!;
+    const refs = xml.match(/<w:headerReference [^>]*\/>/g)!.join("");
+    pkg.setText("word/document.xml", xml.replace(/<w:headerReference [^>]*\/>/g, "").replace("<w:sectPr>", `<w:sectPr>${refs}`));
+    return importDocx(pkg.toZip());
+  };
+  const posOf = (editor: EssmanEditor, text: string) => {
+    selectText(editor, text);
+    return editor.view.state.selection.from;
+  };
+  const flags = (editor: EssmanEditor) => [0, 1, 2].map((s) => editor.differentFirstPage(s));
+  const headerText = (editor: EssmanEditor) => editor.root.querySelector(".essman-frame .essman-header")?.textContent ?? "";
+
+  it("sets w:titlePg in schema order and removes it, keeping everything else", () => {
+    const before = el("w:sectPr", { "w:rsidR": "00AB" }, [
+      el("w:headerReference", { "w:type": "first", "r:id": "rId9" }),
+      el("w:footerReference", { "w:type": "default", "r:id": "rId8" }),
+      el("w:pgSz"), el("w:cols"), el("w:docGrid"),
+    ]);
+    const on = withTitlePg(before, true);
+    expect(names(on)).toEqual(["w:headerReference", "w:footerReference", "w:pgSz", "w:cols", "w:titlePg", "w:docGrid"]);
+    expect(on.a).toEqual({ "w:rsidR": "00AB" });
+    expect(withTitlePg(on, false)).toEqual(before);
+    expect(names(withTitlePg(undefined, true))).toEqual(["w:titlePg"]);
+  });
+
+  it("sets w:evenAndOddHeaders in schema order and removes it", () => {
+    const d = createDocument();
+    setEvenAndOddHeaders(d, true);
+    expect(names(d.pkg.getXml("word/settings.xml")!.root)).toEqual(["w:zoom", "w:defaultTabStop", "w:evenAndOddHeaders", "w:characterSpacingControl", "w:compat"]);
+    expect(loadContext(d).evenAndOddHeaders).toBe(true);
+    setEvenAndOddHeaders(d, false);
+    expect(names(d.pkg.getXml("word/settings.xml")!.root)).toEqual(["w:zoom", "w:defaultTabStop", "w:characterSpacingControl", "w:compat"]);
+  });
+
+  it("creates the settings part only when switching on a document without one", () => {
+    const d = createDocument();
+    const rels = "word/_rels/document.xml.rels";
+    d.pkg.setText(rels, d.pkg.getText(rels)!.replace(/<Relationship [^>]*Target="settings.xml"\/>/, ""));
+    d.pkg.setText("[Content_Types].xml", d.pkg.getText("[Content_Types].xml")!.replace(/<Override PartName="\/word\/settings.xml"[^>]*\/>/, ""));
+    d.pkg.parts.delete("word/settings.xml");
+    setEvenAndOddHeaders(d, false);
+    expect(d.pkg.has("word/settings.xml")).toBe(false);
+    setEvenAndOddHeaders(d, true);
+    expect(names(d.pkg.getXml("word/settings.xml")!.root)).toEqual(["w:evenAndOddHeaders"]);
+    expect(d.pkg.getText(rels)).toContain('Target="settings.xml"');
+    expect(d.pkg.getText("[Content_Types].xml")).toContain('PartName="/word/settings.xml"');
+    expect(loadContext(importDocx(exportDocx(d))).evenAndOddHeaders).toBe(true);
+  });
+
+  it("reads w:evenAndOddHeaders with w:val 0 or false as off", () => {
+    for (const [val, on] of [["0", false], ["false", false], ["1", true], ["true", true]] as const) {
+      const d = createDocument();
+      const xml = d.pkg.getText("word/settings.xml")!.replace("<w:characterSpacingControl", `<w:evenAndOddHeaders w:val="${val}"/><w:characterSpacingControl`);
+      d.pkg.setText("word/settings.xml", xml);
+      expect(loadContext(d).evenAndOddHeaders, val).toBe(on);
+    }
+  });
+
+  it("switches the first page per section, inside a content control too, and survives export", () => {
+    let changes = 0;
+    let updates = 0;
+    const editor = new EssmanEditor(mount(), { document: threeSections(), onChange: () => changes++, onUpdate: () => updates++ });
+    expect(flags(editor)).toEqual([false, false, false]);
+    for (const [section, text] of [[0, "one"], [1, "two"], [2, "three"]] as const) {
+      cursorAt(editor, posOf(editor, text));
+      changes = updates = 0;
+      expect(editor.commands.differentFirstPage()).toBe(true);
+      expect(flags(editor)).toEqual([0, 1, 2].map((s) => s <= section));
+      expect(changes).toBeGreaterThan(0);
+      expect(updates).toBeGreaterThan(0);
+    }
+    const back = new EssmanEditor(mount(), { document: importDocx(editor.exportDocx()) });
+    expect(flags(back)).toEqual([true, true, true]);
+    // References to the headers are still where they were.
+    expect(docXml(back).match(/<w:headerReference /g)).toHaveLength(2);
+    expect(back.commands.differentFirstPage(false, 1)).toBe(true);
+    expect(flags(back)).toEqual([true, false, true]);
+    expect(back.commands.differentFirstPage(false, 2)).toBe(true);
+    const out = OpcPackage.fromZip(back.exportDocx());
+    expect(out.getText("word/document.xml")!.match(/<w:titlePg\/>/g)).toHaveLength(1);
+    expect(out.has("word/header1.xml") && out.has("word/header2.xml")).toBe(true);
+    for (const bad of [-1, 3, 0.5]) expect(back.setDifferentFirstPage(true, bad), String(bad)).toBe(false);
+    editor.destroy();
+    back.destroy();
+  });
+
+  it("switches odd and even pages for the whole document and keeps the parts", () => {
+    let changes = 0;
+    const editor = new EssmanEditor(mount(), { document: threeSections(), onChange: () => changes++ });
+    expect(editor.evenAndOddHeaders).toBe(false);
+    expect(editor.commands.evenAndOddHeaders()).toBe(true);
+    expect(editor.evenAndOddHeaders).toBe(true);
+    expect(changes).toBe(1);
+    expect(child(settingsOf(editor.exportDocx()), "w:evenAndOddHeaders")).toBeDefined();
+    expect(importDocx(editor.exportDocx()).pkg.has("word/header2.xml")).toBe(true);
+    expect(loadContext(importDocx(editor.exportDocx())).evenAndOddHeaders).toBe(true);
+    expect(editor.commands.evenAndOddHeaders()).toBe(true);
+    expect(editor.evenAndOddHeaders).toBe(false);
+    expect(child(settingsOf(editor.exportDocx()), "w:evenAndOddHeaders")).toBeUndefined();
+    editor.destroy();
+  });
+
+  it("does nothing in a read-only editor", () => {
+    const editor = new EssmanEditor(mount(), { document: threeSections(), editable: false });
+    expect(editor.setDifferentFirstPage(true, 0)).toBe(false);
+    expect(editor.setEvenAndOddHeaders(true)).toBe(false);
+    expect(editor.differentFirstPage(0)).toBe(false);
+    expect(editor.evenAndOddHeaders).toBe(false);
+    editor.destroy();
+  });
+
+  it("redraws the page and closes the open header only when its type changes", async () => {
+    const editor = new EssmanEditor(mount(), { document: threeSections() });
+    await editor.layoutSettled();
+    expect(headerText(editor)).toBe("DEFAULT");
+    cursorAt(editor, posOf(editor, "three"));
+    expect(editor.editHeaderFooter("header", 0)).toBe(true);
+    // Page 1 is odd: its header stays the default one.
+    editor.setEvenAndOddHeaders(true);
+    expect(editor.headerFooter).not.toBeNull();
+    // Without a section, the open header's section is meant, not the cursor's.
+    editor.setDifferentFirstPage();
+    expect(flags(editor)).toEqual([true, false, false]);
+    expect(editor.headerFooter).toBeNull();
+    await editor.layoutSettled();
+    expect(headerText(editor)).toBe("FIRST");
+    editor.destroy();
+  });
+
+  it("reaches a collaborating editor's pages", async () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(b, u, "remote"));
+    b.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(a, u, "remote"));
+    const e1 = new EssmanEditor(mount(), { document: threeSections(), collab: { ydoc: a } });
+    const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
+    await tick();
+    await e2.layoutSettled();
+    expect(headerText(e2)).toBe("DEFAULT");
+    // The first section ends at a paragraph: only the body changes, no package part.
+    e1.setDifferentFirstPage(true, 0);
+    await tick();
+    await e2.layoutSettled();
+    expect(e2.differentFirstPage(0)).toBe(true);
+    expect(headerText(e2)).toBe("FIRST");
+    e1.setEvenAndOddHeaders(true);
+    await tick();
+    expect(e2.evenAndOddHeaders).toBe(true);
     e1.destroy();
     e2.destroy();
   });

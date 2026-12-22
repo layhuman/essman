@@ -121,7 +121,9 @@ export class PageFrames {
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
     const noteLabels = layout.footnotes.map((ids) => ids.map((id) => this.host.footnoteLabel(id)));
-    const key = JSON.stringify([n, gap, layout.pages, numbers, layout.sections.length, layout.footnotes, noteLabels, this.held]);
+    // Which headers each section shows: a collaborator can change that in the body alone.
+    const slots = infos.map((s) => [s.titlePg, s.headers, s.footers]);
+    const key = JSON.stringify([n, gap, layout.pages, numbers, slots, layout.footnotes, noteLabels, this.held]);
     if (key === this.lastKey) return;
     this.lastKey = key;
 
