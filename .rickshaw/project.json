@@ -1,0 +1,12 @@
+{
+  "verify": "pnpm verify --base {base}",
+  "install": "pnpm install --frozen-lockfile",
+  "mainBranch": "main",
+  "tracker": {
+    "type": "github-projects",
+    "owner": "layhuman",
+    "repo": "layhuman/essman",
+    "project": 2,
+    "columns": { "In Review": "Done (not deployed)", "Merged": "Staged" }
+  }
+}

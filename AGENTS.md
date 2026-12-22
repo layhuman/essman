@@ -43,10 +43,13 @@ Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and
 | :--- | :--- | :--- |
 | gives one concrete, scoped edit instruction | `edit` | the user approves at checkpoints |
 | says "next item" or names a roadmap ID | `roadmap-item` | delegated: 1 item = 1 commit, local, never pushed |
+| says "lead", or gives an ID such as `GH-24` (trial) | `rickshaw-lead` | on the item's own branch; the user approves each push and merge |
 | brings new work, a bug, feedback, a tracker ticket | `roadmap-intake` | the user approves (`docs(roadmap)`) |
 | asks for a plan, or a Tier 1 item comes up | `roadmap-plan` | the user approves the plan commit |
 | is exploring a thought | `idea` | none (read-only) |
 | asks for a review of pending work | `review` | none (read-only) |
 | says a release happened, or roadmap or log pass ~500 lines | `roadmap-release` | delegated, local |
 
-Anything that changes code goes through `edit` or `roadmap-item`; unsure which lane, ask before editing. **Roles:** Claude Code coordinates and writes no code; Kilo Code sessions implement (`.agents/rules/roadmap-workflow.md`, "Roles"; read it before taking an item). The rules of each mode are in `.agents/rules/roadmap-workflow.md`.
+Anything that changes code goes through `edit`, `roadmap-item` or `rickshaw-lead`; unsure which lane, ask before editing. **Roles:** Claude Code coordinates and writes no code; Kilo Code sessions implement (`.agents/rules/roadmap-workflow.md`, "Roles"; read it before taking an item). The rules of each mode are in `.agents/rules/roadmap-workflow.md`.
+
+**Rickshaw trial:** items started with `rickshaw start` follow the `rickshaw-lead` and `rickshaw-worker` skills, and the roles and branches those describe, wherever another file here says otherwise. Read [.agents/rules/rickshaw-trial.md](.agents/rules/rickshaw-trial.md) before taking any item.

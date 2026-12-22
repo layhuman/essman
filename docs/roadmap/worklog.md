@@ -9,6 +9,13 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-22 Direct: set up the Rickshaw trial
+
+- **What changed:** Rickshaw's lead and worker skills, its settings (`.rickshaw/project.json`) and the trial rules (`.agents/rules/rickshaw-trial.md`); `AGENTS.md` routes to them (PD-14). `B3` completes a bare address to `https://` (PD-13).
+- **Verification:** `pnpm verify` passes (agent files only); `rickshaw items` reads the board.
+- **Review:** a subagent with fresh context: no blockers; its should-fixes are in the trial rules. Those fixes were not reviewed again.
+- **Next:** the owner pushes `main`, then a new session leads `GH-24` (`B3`).
+
 ## 2026-12-22 R5 Layout tests independent of the installed fonts
 
 - **What changed:** Four tests in `test/browser/pagination.test.ts` no longer depend on which font a machine has. `fill(pages)` builds text for the narrow case (CI's Carlito; DejaVu is about 70% wider and only adds pages), the first line of a page is measured as the line box, and the split-rows test makes every row taller than a page. `docs/testing-and-debugging.md` names the fonts CI installs and how to run the tests with them locally. Nothing asserted was loosened; the row test asserts more.
