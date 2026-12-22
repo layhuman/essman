@@ -14,7 +14,7 @@ import { noteLabels } from "./notes.js";
 import type { DocumentContext } from "@essman/docx";
 import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
 import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
-import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
+import { documentSections, columnFrame, bodyBlocks, endsSectionOnly } from "./sections.js";
 
 export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
 
@@ -150,7 +150,8 @@ function tabParagraph(p: PMNode, pos: number, ctx: DocumentContext, decos: Decor
 
 function numberParagraph(p: PMNode, pos: number, ctx: DocumentContext, tracker: NumberingTracker, decos: Decoration[]) {
   const numPr = paragraphNumPr(ctx, p);
-  if (!numPr) return;
+  // An empty section-break paragraph shows no number and does not count (as in Word).
+  if (!numPr || endsSectionOnly(p)) return;
   const label = tracker.next(numPr.numId, numPr.ilvl);
   if (!label) return;
   const lvl = label.level;

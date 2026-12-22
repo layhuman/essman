@@ -15,7 +15,8 @@
  * Rules implemented: widow/orphan control (2 lines), keep with next, keep
  * lines together, page break before, page breaks (w:br type=page), section
  * breaks (nextPage/oddPage/evenPage), table rows kept whole (vertically
- * merged rows move together).
+ * merged rows move together). An empty section-break paragraph after a page
+ * break stays on the break's page.
  */
 import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
@@ -26,7 +27,7 @@ import { noteReference } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
-import { bodyBlocks } from "./sections.js";
+import { bodyBlocks, endsSectionOnly } from "./sections.js";
 import type { PageGeometry } from "./stylesheet.js";
 
 export interface PageMetrics {
@@ -445,7 +446,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   /** Rows whose footnote references were assigned page by page. */
   const splitRefs = new Set<Unit>();
   let section = 0;
-  let forceNext = false;
+  /** What makes the next unit start a page: a page break ending a paragraph, or a section break. */
+  let forceNext = null as "page" | "section" | null;
   let newSection = false;
 
   const newPage = () => {
@@ -507,8 +509,13 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const u = units[i];
     let { top, bottom } = measure(u);
     const pPr = u.pPr ?? [];
-    const forced = forceNext || (u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true);
-    forceNext = false;
+    const breakBefore = u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true;
+    // An empty section-break paragraph after a page break takes no page: it
+    // stays on the break's page (even past its last line) and the break
+    // applies to what follows.
+    const carried = forceNext === "page" && !breakBefore && u.kind === "p" && endsSectionOnly(u.node);
+    const forced = !carried && (forceNext !== null || breakBefore);
+    if (!carried) forceNext = null;
     const firstRow = u.table && u.pos === u.table.pos + 1;
     if (forced && top > pageStart(k) + EPS) {
       // Before a table, the spacer goes before the table (not inside it).
@@ -523,8 +530,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     u.page = k;
 
     if (u.kind === "p") {
-      const res = layoutParagraph(u, top, bottom);
-      if (res === "move") moveWhole(i, top);
+      if (!carried && layoutParagraph(u, top, bottom) === "move") moveWhole(i, top);
     } else {
       const own = refsIn(u, u.pos, u.end);
       if (bottom > limitWith(k, own) + EPS) {
@@ -556,8 +562,9 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const a = geoOf(section - 1);
       const b = geoOf(section);
       const resized = Math.abs(a.widthPt - b.widthPt) > 0.5 || Math.abs(a.heightPt - b.heightPt) > 0.5;
-      if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = true;
-      else newSection = false;
+      if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = "section";
+      // With a page break carried over, the page it starts is the new section's first.
+      else if (!carried) newSection = false;
     }
   }
 
@@ -739,7 +746,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         if (forcedAt === undefined) return "ok";
         // Forced page break: what follows starts the next page.
         if (forcedAt >= end) {
-          forceNext = true;
+          forceNext = "page";
           return "ok";
         }
         addSpacer(forcedAt, "inline", caret(forcedAt, 1).top);

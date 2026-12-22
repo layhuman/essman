@@ -490,6 +490,16 @@ describe("content controls in the body", () => {
     editor.destroy();
   });
 
+  it("gives an empty section-break paragraph no list number", () => {
+    const sectionEnd = (inner: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:sectPr/></w:pPr>${inner}</w:p>`;
+    const bookmark = `<w:bookmarkStart w:id="0" w:name="end"/><w:bookmarkEnd w:id="0"/>`;
+    const body = sectionEnd("") + control(sectionEnd(bookmark)) + numbered("chapter") + sectionEnd("<w:r><w:t>text</w:t></w:r>") + numbered("next");
+    const editor = new EssmanEditor(mount(), { document: importDocx(withNumbering(buildDocx(body))) });
+    const labels = [...editor.root.querySelectorAll(".essman-num")].map((n) => n.textContent);
+    expect(labels).toEqual(["1.", "2.", "3."]);
+    editor.destroy();
+  });
+
   it("insets a control's inner blocks to their section's column, never the control itself", () => {
     const sect = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
     // A landscape section, then a letter one (the final sectPr): the letter
