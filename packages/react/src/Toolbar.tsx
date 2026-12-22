@@ -1,6 +1,7 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { EssmanEditor, FormatState, StyleOption } from "@essman/editor";
 import { Icon } from "./icons.js";
+import { LinkField } from "./LinkField.js";
 
 const FONTS = [
   "Aptos", "Arial", "Book Antiqua", "Calibri", "Cambria", "Century Schoolbook", "Courier New",
@@ -13,7 +14,7 @@ const HIGHLIGHTS: [string, string][] = [
 ];
 
 const CSS = `
-.essman-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 8px;border-bottom:1px solid #dadce0;background:#f8f9fa;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124}
+.essman-toolbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 8px;border-bottom:1px solid #dadce0;background:#f8f9fa;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124}
 .essman-toolbar .grp{display:flex;align-items:center;gap:2px;padding:0 6px;border-right:1px solid #dadce0}
 .essman-toolbar .grp:last-child{border-right:0}
 .essman-toolbar button{min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:4px;background:transparent;cursor:pointer;font:inherit;color:inherit;padding:0 6px}
@@ -23,6 +24,7 @@ const CSS = `
 .essman-toolbar select{height:28px;border:1px solid #dadce0;border-radius:4px;background:#fff;font:inherit;padding:0 4px}
 .essman-toolbar input[type=color]{width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer}
 .essman-toolbar .sw{display:inline-block;width:12px;height:12px;border:1px solid #888;vertical-align:middle}
+.essman-toolbar .essman-toolbar-link{position:absolute;top:calc(100% + 4px);left:0;z-index:1000;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:4px;border:1px solid #dadce0;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 `;
 
 let cssInjected = false;
@@ -34,13 +36,24 @@ function useToolbarCss() {
   cssInjected = true;
 }
 
-function Btn(p: { title: string; onClick: () => void; pressed?: boolean; disabled?: boolean; children: ReactNode }) {
+function Btn(p: {
+  title: string;
+  onClick: () => void;
+  pressed?: boolean;
+  disabled?: boolean;
+  /** The button opens something: `aria-expanded` says whether it is open. */
+  expanded?: boolean;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
+  children: ReactNode;
+}) {
   return (
     <button
+      ref={p.buttonRef}
       type="button"
       title={p.title}
       aria-label={p.title}
       aria-pressed={p.pressed === undefined ? undefined : p.pressed}
+      aria-expanded={p.expanded === undefined ? undefined : p.expanded}
       disabled={p.disabled}
       // Keep the editor's selection when clicking.
       onMouseDown={(e) => e.preventDefault()}
@@ -57,13 +70,81 @@ export interface ToolbarProps {
   styles: StyleOption[];
 }
 
+/** The toolbar's link field while it is open. */
+interface LinkState {
+  value: string;
+  /** The selection was on a link when the field opened: an empty address removes it. */
+  existing: boolean;
+  error: string | null;
+}
+
 export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
   useToolbarCss();
   const c = editor.commands;
   const fileInput = useRef<HTMLInputElement>(null);
+  // The field's state lives here, so typing survives the re-render of every format change.
+  const [link, setLink] = useState<LinkState | null>(null);
+  const linkOpen = link !== null;
+  const linkBtn = useRef<HTMLButtonElement>(null);
+  const linkCard = useRef<HTMLDivElement>(null);
+  const linkInput = useRef<HTMLInputElement>(null);
   const fonts = f.fontFamily && !FONTS.includes(f.fontFamily) ? [f.fontFamily, ...FONTS] : FONTS;
   const sizes = f.fontSizePt && !SIZES.includes(f.fontSizePt) ? [...SIZES, f.fontSizePt].sort((a, b) => a - b) : SIZES;
   const styleList = f.styleId && !styles.some((s) => s.id === f.styleId) ? [...styles, { id: f.styleId, name: f.styleId }] : styles;
+
+  /** Close the field. The document takes the focus back: the button never took it from the field. */
+  const closeLink = () => {
+    setLink(null);
+    editor.focus();
+  };
+  /** The button toggles the field; it opens with the address of the link the selection is on. */
+  const toggleLink = () => {
+    if (link) closeLink();
+    else setLink({ value: f.link ?? "", existing: f.link !== null, error: null });
+  };
+
+  // The field takes the focus when it opens, with its address selected as in the context menu.
+  useLayoutEffect(() => {
+    if (!link) return;
+    linkInput.current?.focus({ preventScroll: true });
+    linkInput.current?.select();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkOpen]);
+
+  // The card hangs under the link button. The toolbar wraps on a narrow
+  // screen, so it is placed at every opening and pulled back inside the window.
+  useLayoutEffect(() => {
+    const card = linkCard.current;
+    const btn = linkBtn.current;
+    if (!card || !btn) return;
+    const doc = card.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const place = () => {
+      const bar = (card.offsetParent ?? card.parentElement)?.getBoundingClientRect();
+      if (!bar) return;
+      const margin = 8;
+      const room = doc.documentElement.clientWidth - margin - card.getBoundingClientRect().width;
+      card.style.left = `${Math.max(margin, Math.min(btn.getBoundingClientRect().left, room)) - bar.left}px`;
+    };
+    place();
+    win.addEventListener("resize", place);
+    return () => win.removeEventListener("resize", place);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkOpen]);
+
+  // A press outside the card and the button closes the field without a change.
+  useEffect(() => {
+    if (!link) return;
+    const doc = linkCard.current?.ownerDocument;
+    if (!doc) return;
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!linkCard.current?.contains(target) && !linkBtn.current?.contains(target)) setLink(null);
+    };
+    doc.addEventListener("pointerdown", outside, true);
+    return () => doc.removeEventListener("pointerdown", outside, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkOpen]);
 
   const onImage = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -136,15 +217,7 @@ export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
         <Btn title="Increase indent (Tab)" onClick={c.indent}><Icon name="indent" /></Btn>
       </div>
       <div className="grp">
-        <Btn
-          title="Link"
-          pressed={!!f.link}
-          onClick={() => {
-            const href = window.prompt("Link address (empty to remove)", f.link ?? "https://");
-            if (href === null) return;
-            c.link(href.trim() ? href.trim() : null);
-          }}
-        >
+        <Btn buttonRef={linkBtn} title="Link" pressed={!!f.link} expanded={linkOpen} onClick={toggleLink}>
           <Icon name="link" />
         </Btn>
         <Btn
@@ -171,6 +244,21 @@ export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
           }}
         />
       </div>
+      {link && (
+        <div ref={linkCard} className="essman-toolbar-link">
+          <LinkField
+            editor={editor}
+            value={link.value}
+            error={link.error}
+            existing={link.existing}
+            onChange={(value) => setLink((cur) => cur && { ...cur, value })}
+            onError={(message) => setLink((cur) => cur && { ...cur, error: message })}
+            onDone={closeLink}
+            onCancel={closeLink}
+            inputRef={linkInput}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -9,6 +9,10 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-22 B3 The toolbar's link field (Rickshaw, [GH-24](../items/GH-24.md))
+
+---
+
 ## 2026-12-22 Direct: set up the Rickshaw trial
 
 - **What changed:** Rickshaw's lead and worker skills, its settings (`.rickshaw/project.json`) and the trial rules (`.agents/rules/rickshaw-trial.md`); `AGENTS.md` routes to them (PD-14). `B3` completes a bare address to `https://` (PD-13).

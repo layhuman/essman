@@ -101,6 +101,7 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
           error: el.querySelector("[role='alert']")?.textContent ?? null,
           input: !!el.querySelector("input"),
           inputValue: (el.querySelector("input") as HTMLInputElement | null)?.value ?? null,
+          rules: el.querySelector("input") ? W.fieldRules(el) : null,
           rect: el.getBoundingClientRect().toJSON(),
           focusLabel: (el.querySelector(":focus")?.textContent ?? document.activeElement?.tagName ?? "").trim(),
         };
@@ -113,6 +114,42 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
         return n;
       };
       W.docText = () => W.ed.view.state.doc.textContent;
+      /** The address of the link on the first text `text` is in, or null. */
+      W.linkOn = (text: string) => {
+        let href: string | null = null;
+        W.ed.view.state.doc.descendants((n: any) => {
+          if (href === null && n.isText && n.text.includes(text)) href = n.marks.find((m: any) => m.type.name === "link")?.attrs.href ?? null;
+        });
+        return href;
+      };
+      /** Every link address in the document, in order. */
+      W.docLinks = () => {
+        const out: string[] = [];
+        W.ed.view.state.doc.descendants((n: any) => {
+          if (n.isText) for (const m of n.marks) if (m.type.name === "link") out.push(m.attrs.href);
+        });
+        return out;
+      };
+      /** How the link field follows the UI rule: control heights, focus ring, names, invalid state, layout. */
+      W.fieldRules = (root: HTMLElement) => {
+        const input = root.querySelector("input") as HTMLInputElement;
+        const ok = root.querySelector("button[type='submit']") as HTMLButtonElement;
+        const alert = root.querySelector("[role='alert']");
+        const s = getComputedStyle(input);
+        const ir = input.getBoundingClientRect();
+        const kr = ok.getBoundingClientRect();
+        return {
+          inputHeight: ir.height,
+          okHeight: kr.height,
+          ring: `${s.outlineStyle} ${s.outlineWidth}`,
+          inputLabel: input.getAttribute("aria-label"),
+          okLabel: ok.getAttribute("aria-label"),
+          invalid: input.getAttribute("aria-invalid"),
+          // OK sits beside the input; the message, when there is one, is under them.
+          okBesideInput: Math.abs(kr.top + kr.height / 2 - ir.top - ir.height / 2) <= 1.5 && kr.left >= ir.right,
+          messageBelow: alert ? alert.getBoundingClientRect().top >= ir.bottom - 0.5 : null,
+        };
+      };
       // Record, after every handler has run, what the browser was told about each contextmenu event.
       W.contextmenuLog = [] as boolean[];
       document.addEventListener("contextmenu", (e) => W.contextmenuLog.push(e.defaultPrevented));
@@ -430,30 +467,45 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
     expect(await page.evaluate(() => (window as any).ed.headerFooter)).toBe(null);
   }, 30_000);
 
+  /** Put the caret in the view with a real click, then select a word. */
+  const selectWord = async (word: string) => {
+    const point = await page.evaluate((w) => (window as any).pointAt((window as any).at(w)), word);
+    await page.mouse.click(point.x, point.y);
+    await page.evaluate((w) => {
+      const W = window as any;
+      W.select(W.at(w), W.at(w) + w.length);
+    }, word);
+  };
+  /** Right-click inside the selected word (the selection stays) and open the Add link field. */
+  const openAddLink = async (word: string) => {
+    const point = await page.evaluate((w) => (window as any).pointAt((window as any).at(w) + 1), word);
+    await rightClick(point.x, point.y);
+    await clickItem("Add link\u2026");
+  };
+  /** Type `address` into the open field and press Enter. */
+  const submitAddress = async (address: string) => {
+    await page.keyboard.type(address);
+    await page.keyboard.press("Enter");
+  };
+  const link = () => page.evaluate(() => (window as any).ed.formatState().link);
+  const REFUSED =
+    "This address can't be a link. Use a web address (https://…), an email (mailto:…), a phone number (tel:…) or a #bookmark.";
+
   it("enters the link address in the menu and reports a refused address", async () => {
     await mount();
-    // A real click puts the caret in the view and gives it the focus, so a selection reaches the DOM.
-    const selectWord = async () => {
-      const point = await page.evaluate(() => (window as any).pointAt((window as any).at("selectable")));
-      await page.mouse.click(point.x, point.y);
-      await page.evaluate(() => {
-        const W = window as any;
-        const from = W.at("selectable");
-        W.select(from, from + "selectable".length);
-      });
-    };
-    await selectWord();
-    await rightClickText("selectable");
-    await clickItem("Add link\u2026");
+    await selectWord("selectable");
+    await openAddLink("selectable");
     expect((await menu()).input).toBe(true);
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
-    await page.keyboard.type("https://example.com/contract");
-    await page.keyboard.press("Enter");
+    // OK is beside the input, where the message will go under them.
+    expect((await menu()).rules).toMatchObject({ okBesideInput: true, messageBelow: null });
+    await submitAddress("https://example.com/contract");
     // The link command and the closing of the menu are asynchronous from here.
     await expect
-      .poll(() => page.evaluate(() => (window as any).ed.formatState().link), { timeout: 10_000 })
+      .poll(() => link(), { timeout: 10_000 })
       .toBe("https://example.com/contract");
     await noMenu();
+    expect(await page.evaluate(() => (window as any).linkOn("selectable"))).toBe("https://example.com/contract");
 
     // Edit link prefills; Escape returns to the entries; Remove link removes.
     await rightClickText("selectable");
@@ -463,33 +515,86 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
     expect((await menu()).input).toBe(false);
     await clickItem("Remove link");
     await noMenu();
-    expect(await page.evaluate(() => (window as any).ed.formatState().link)).toBe(null);
+    expect(await link()).toBe(null);
+    expect(await page.evaluate(() => (window as any).linkOn("selectable"))).toBe(null);
 
-    // Addresses the editor refuses keep the field open with the menu's own
-    // message: no scheme (the browser's own validation would have caught this
-    // without noValidate), and an unsafe scheme.
-    for (const address of ["example.com", "javascript:alert(1)"]) {
-      await selectWord();
-      await rightClickText("selectable");
-      await clickItem("Add link\u2026");
-      await page.keyboard.type(address);
-      await page.keyboard.press("Enter");
+    // An unsafe scheme is refused: the field stays open, keeps the text and
+    // says what is allowed, and the document is not touched.
+    await selectWord("selectable");
+    await openAddLink("selectable");
+    await submitAddress("javascript:alert(1)");
+    const m = await menu();
+    expect(m.error).toBe(REFUSED);
+    expect(m.input).toBe(true);
+    expect(m.inputValue).toBe("javascript:alert(1)");
+    // The field follows the UI rule: controls of at least 28 px, a focus ring, names, aria-invalid on an alert.
+    expect(m.rules).toMatchObject({ ring: "solid 2px", inputLabel: "Link address", okLabel: "Apply link", invalid: "true", okBesideInput: true, messageBelow: true });
+    expect(m.rules.inputHeight).toBeGreaterThanOrEqual(28);
+    expect(m.rules.okHeight).toBeGreaterThanOrEqual(28);
+    expect(await page.evaluate(() => (window as any).docLinks())).toEqual([]);
+    await escape();
+    expect((await menu()).input).toBe(false);
+
+    // A host without a scheme is completed (PD-13)…
+    await clickItem("Add link\u2026");
+    await submitAddress("example.com");
+    await expect.poll(() => link(), { timeout: 10_000 }).toBe("https://example.com");
+    await noMenu();
+    expect(await page.evaluate(() => (window as any).linkOn("selectable"))).toBe("https://example.com");
+    await page.evaluate(() => (window as any).ed.commands.link(null));
+
+    // …and an anchor inside the document is allowed as typed.
+    await openAddLink("selectable");
+    await submitAddress("#bookmark");
+    await expect.poll(() => link(), { timeout: 10_000 }).toBe("#bookmark");
+    await noMenu();
+  }, 30_000);
+
+  it("completes an address typed without a scheme to https://", async () => {
+    await mount();
+    // A different word each time: a linked word is offered Edit link, not Add link.
+    const cases: [word: string, typed: string, href: string][] = [
+      ["selectable", "www.example.com", "https://www.example.com"],
+      ["Intro", "example.com/terms", "https://example.com/terms"],
+      ["more", "  www.example.com/terms  ", "https://www.example.com/terms"],
+    ];
+    for (const [word, typed, href] of cases) {
+      await selectWord(word);
+      await openAddLink(word);
+      await submitAddress(typed);
+      await expect.poll(() => link(), { timeout: 10_000 }).toBe(href);
+      await noMenu();
+      expect(await page.evaluate((w) => (window as any).linkOn(w), word), word).toBe(href);
+    }
+  }, 30_000);
+
+  it("refuses what the editor refuses with one message, and accepts an email address and a phone number as typed", async () => {
+    await mount();
+    await selectWord("selectable");
+    const before = await page.evaluate(() => ({ links: (window as any).docLinks(), text: (window as any).docText() }));
+    for (const address of ["foo", "a@example.com"]) {
+      await openAddLink("selectable");
+      await submitAddress(address);
       const m = await menu();
-      expect(m.error, address).toBe("This address is not allowed.");
-      expect(m.input, address).toBe(true);
+      expect(m.error, address).toBe(REFUSED);
+      expect(m.inputValue, address).toBe(address);
+      expect(m.rules, address).toMatchObject({ invalid: "true" });
+      expect(await page.evaluate(() => ({ links: (window as any).docLinks(), text: (window as any).docText() }))).toEqual(before);
+      // Escape leaves the field for the entries, and again closes the menu.
       await escape();
       expect((await menu()).input).toBe(false);
+      await escape();
+      await noMenu();
     }
-    // An anchor inside the document is allowed, without a scheme.
-    await selectWord();
-    await rightClickText("selectable");
-    await clickItem("Add link\u2026");
-    await page.keyboard.type("#bookmark");
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(() => page.evaluate(() => (window as any).ed.formatState().link), { timeout: 10_000 })
-      .toBe("#bookmark");
-    await noMenu();
+    for (const address of ["mailto:a@example.com", "tel:+15551234"]) {
+      await openAddLink("selectable");
+      await submitAddress(address);
+      await expect.poll(() => link(), { timeout: 10_000 }).toBe(address);
+      await noMenu();
+      expect(await page.evaluate(() => (window as any).linkOn("selectable"))).toBe(address);
+      // The word is linked now; unlinked for the next address.
+      await page.evaluate(() => (window as any).ed.commands.link(null));
+    }
   }, 30_000);
 
   it("closes when the window resizes and never calls window.close", async () => {
