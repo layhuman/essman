@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { tableCommands, type EssmanEditor, type StoryKind } from "@essman/editor";
 import { Icon, type IconName } from "./icons.js";
+import { LinkField } from "./LinkField.js";
 
 /** One entry of the context menu. */
 export interface ContextMenuItem {
@@ -53,10 +54,6 @@ const CSS = `
 .essman-menu button[disabled]{opacity:.4;cursor:default;background:none;box-shadow:none}
 .essman-menu .essman-menu-icon{display:inline-flex;width:16px;height:16px;flex:none;color:#5f6368}
 .essman-menu [role="separator"]{height:0;margin:5px -4px;border-top:1px solid #e8eaed}
-.essman-menu .essman-menu-link{display:flex;align-items:center;gap:4px;padding-bottom:4px}
-.essman-menu .essman-menu-link input{flex:1;min-width:0;height:28px;border:1px solid #dadce0;border-radius:4px;padding:0 8px;font:inherit;color:inherit;background:#fff}
-.essman-menu .essman-menu-link input:focus{outline:2px solid #a8c7fa;outline-offset:-1px;border-color:#a8c7fa}
-.essman-menu .essman-menu-error{margin:0;padding:0 2px 4px;font-size:12px;color:#b3261e}
 .essman-menu .essman-menu-notice{display:block;max-width:280px;padding:8px 10px;white-space:normal}
 `;
 
@@ -326,20 +323,11 @@ export function ContextMenu({ editor, open, onClose }: ContextMenuProps) {
     }
   };
 
-  const submitLink = (e: FormEvent) => {
-    e.preventDefault();
-    if (!link) return;
-    const href = link.value.trim();
-    if (!href && !link.existing) {
-      setLink({ ...link, error: "Enter an address, or press Escape to cancel." });
-      return;
-    }
-    if (editor.commands.link(href || null)) onClose(true);
-    else {
-      // exec puts the focus on the document; the message invites a correction, so the field takes it back.
-      setLink({ ...link, error: "This address is not allowed." });
-      inputRef.current?.focus({ preventScroll: true });
-    }
+  /** Leave the link field for the menu's entries. */
+  const leaveLink = () => {
+    setLink(null);
+    const first = rootRef.current?.querySelector<HTMLElement>("button:not([disabled])");
+    (first ?? rootRef.current)?.focus({ preventScroll: true });
   };
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
@@ -347,11 +335,8 @@ export function ContextMenu({ editor, open, onClose }: ContextMenuProps) {
       if (e.key === "Escape") {
       e.preventDefault();
       if (notice) closeRef.current(true);
-      else if (link) {
-        setLink(null);
-        const first = rootRef.current?.querySelector<HTMLElement>("button:not([disabled])");
-        (first ?? rootRef.current)?.focus({ preventScroll: true });
-      } else closeRef.current(true);
+      else if (link) leaveLink();
+      else closeRef.current(true);
       return;
     }
     if (notice) return;
@@ -383,22 +368,17 @@ export function ContextMenu({ editor, open, onClose }: ContextMenuProps) {
       ) : (
         <>
           {link && (
-            <form className="essman-menu-link" onSubmit={submitLink} noValidate>
-              <input
-                ref={inputRef}
-                type="url"
-                aria-label="Link address"
-                aria-invalid={link.error ? true : undefined}
-                placeholder="https://"
-                spellCheck={false}
-                value={link.value}
-                onChange={(e) => setLink({ ...link, value: e.target.value })}
-              />
-              <button type="submit" title="Apply" aria-label="Apply link">OK</button>
-              {link.error && (
-                <p role="alert" className="essman-menu-error">{link.error}</p>
-              )}
-            </form>
+            <LinkField
+              editor={editor}
+              value={link.value}
+              error={link.error}
+              existing={link.existing}
+              onChange={(value) => setLink({ ...link, value })}
+              onError={(message) => setLink({ ...link, error: message })}
+              onDone={() => onClose(true)}
+              onCancel={leaveLink}
+              inputRef={inputRef}
+            />
           )}
           <div role="menu" aria-label="Document menu">
             {open.groups.map((group, gi) => (
