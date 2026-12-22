@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-22 R5 Layout tests independent of the installed fonts
+
+- **What changed:** Four tests in `test/browser/pagination.test.ts` no longer depend on which font a machine has. `fill(pages)` builds text for the narrow case (CI's Carlito; DejaVu is about 70% wider and only adds pages), the first line of a page is measured as the line box, and the split-rows test makes every row taller than a page. `docs/testing-and-debugging.md` names the fonts CI installs and how to run the tests with them locally. Nothing asserted was loosened; the row test asserts more.
+- **Verification:** `pnpm verify --all` with the private corpus: 13 checks pass, after `R6`. The implementer ran all 40 layout tests with DejaVu, the Windows fonts and CI's fonts.
+- **Review:** coordinator session, no findings.
+- **Notes:** R5 found that the one CI failure that was not about fonts was a product bug in PDF export (`R6`). The only Chromium installed here is now 1208, the same build as CI.
+- **Next:** push `main`; read the CI result.
+
+---
+
 ## 2026-12-22 R6 Mixed-size PDFs
 
 - **What changed:** Printing a document whose pages have different sizes no longer shrinks it or misnames page sizes on Chromium 1208 (`packages/editor/src/print.ts`, `editor.ts`). The print document hides horizontal overflow (`overflow-x:hidden` on `html,body`). Instead of one copy of the page stack per run of equal pages, the one stack's blocks are stamped with the run they print on (`stampRuns`) and Chromium fragments it into the runs' named page sizes; each block's text column is shifted into its run's page box, and a page-filling spacer that crosses a run boundary gets a zero strut so it is cut instead of moved whole. Used by both `printableHtml()` and `printLayout()`.

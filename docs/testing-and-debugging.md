@@ -29,8 +29,29 @@ Two checks do not depend on an area. `hygiene` rejects private documents, docume
 
 ## 2. Requirements for the layout and PDF tests
 
-- **Chromium:** `npx playwright-core install chromium-headless-shell`, or set `ESSMAN_CHROMIUM` to a Chrome or Chromium binary. Without it these tests are skipped.
+- **Chromium:** `npx playwright-core install chromium-headless-shell`, or set `ESSMAN_CHROMIUM` to a Chrome or Chromium binary. Without it these tests are skipped. CI and the gate use the build playwright-core pins (`chromium_headless_shell-<revision>` in `~/.cache/ms-playwright`); another build may paginate or print differently.
 - **`pdftotext`** (poppler-utils): without it the word-position checks are skipped.
+- **Fonts change line breaks, and the layout tests run with whatever is installed.** The test documents take the theme's default font stack (`Aptos, Calibri, Carlito, Segoe UI, Helvetica Neue, Arial, sans-serif`), so the font they get is the first one a machine has:
+  - **CI** (`.github/workflows/ci.yml`, ubuntu-24.04) installs `fonts-liberation`, `fonts-crosextra-carlito` and `fonts-crosextra-caladea`, so the tests run in **Carlito** (Calibri's widths), with Liberation (Times New Roman's and Arial's widths) for anything that names those.
+  - **A machine with only DejaVu** falls back to DejaVu Sans, which is much wider: the same text takes about 70% more lines.
+
+  Tests that need a page count therefore use `fill(pages)` in `test/browser/pagination.test.ts`, sized for the narrow case, and never assert an upper bound that a wide font would cross. To run the tests with CI's fonts without installing them:
+
+  ```bash
+  apt-get download fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea
+  mkdir -p /tmp/essman-ci-fonts && for d in fonts-*.deb; do dpkg -x "$d" /tmp/essman-ci-fonts; done
+  cat > /tmp/essman-ci-fonts.conf <<'EOF'
+  <?xml version="1.0"?>
+  <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+  <fontconfig>
+    <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+    <dir>/tmp/essman-ci-fonts/usr/share/fonts</dir>
+  </fontconfig>
+  EOF
+  FONTCONFIG_FILE=/tmp/essman-ci-fonts.conf pnpm exec vitest run test/browser test/pdf.test.ts
+  ```
+
+  The same file with `/mnt/c/Windows/Fonts` as the `<dir>` (WSL) runs the tests with Calibri, Times New Roman and Arial, which have Carlito's and Liberation's widths. `apt-get download` leaves the `.deb` files in the current directory: remove them, the gate's hygiene check rejects them.
 
 ## 3. Real documents
 
@@ -45,3 +66,4 @@ Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The 
 - **A line or row is missing at a page edge in print:** Chromium does not split a line box or table row across pages; spacers must be split at the paper edge (`Spacer.tail`).
 - **`.js` files appear in `packages/*/src`:** `tsc -b` emits. Use `pnpm typecheck`.
 - **`pnpm install` fails with `ERR_PNPM_IGNORED_BUILDS`:** pnpm runs a dependency's build script only once it is allowed in `pnpm-workspace.yaml` (`allowBuilds`). `esbuild` is allowed; allow a new one with `pnpm approve-builds <package>`.
+- **A page printed smaller than its text expects, or at the wrong page size (`prints each section at its own page size and orientation`):** Chromium 1208 (the build playwright-core 1.58.2 pins) shrinks the whole print when the stack is wider than the first page, and misnames page boxes of a fixed-height container. `print.ts` hides the overflow (`overflow-x:hidden` on `html,body`) and prints the one stack with `stampRuns`; if this test fails again with the first word at about 55.6pt instead of 72pt, the overflow rule has stopped working on the Chromium in use.

@@ -39,6 +39,15 @@ function text(seed: number, words: number): string {
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 const p = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${esc(t)}</w:t></w:r></w:p>`;
 
+/**
+ * Paragraphs of test words that fill at least `pages` pages under any
+ * reasonable font: sized for a narrow font (Carlito, Calibri, Times New Roman
+ * or Liberation at 11pt, about 700 words to a page), so a wide one (DejaVu
+ * Sans, about 400) only adds pages. Line breaks depend on the fonts a machine
+ * has, so every page-count assertion must hold for both.
+ */
+const fill = (pages: number) => Array.from({ length: Math.ceil((pages * 700) / 90) }, (_, i) => p(text(i, 90))).join("");
+
 interface Inspect {
   pageCount: number;
   P: number;
@@ -142,11 +151,12 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
   it("splits rows across pages between lines, including rows taller than a page", async () => {
     const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${t}</w:tc>`;
     const row = (i: number) => {
-      // Row 6 is taller than a page; others are a few lines to a third of a page.
-      const paras = i === 6 ? Array.from({ length: 14 }, (_, j) => p(text(i * 20 + j, 60))).join("") : p(text(i, 40 + (i % 3) * 120));
-      return `<w:tr>${cell(p(`Row ${i}`), 2000)}${cell(paras, 7000)}</w:tr>`;
+      // Every row is taller than a page (14 paragraphs, over 50 lines even in a narrow font),
+      // so each page break falls inside a row whatever fonts are installed.
+      const paras = (i: number) => Array.from({ length: 14 }, (_, j) => p(text(i * 20 + j, 60))).join("");
+      return `<w:tr>${cell(p(`Row ${i}`), 2000)}${cell(paras(i), 7000)}</w:tr>`;
     };
-    const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="7000"/></w:tblGrid>${Array.from({ length: 14 }, (_, i) => row(i)).join("")}</w:tbl>`;
+    const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="7000"/></w:tblGrid>${Array.from({ length: 8 }, (_, i) => row(i)).join("")}</w:tbl>`;
     const r = await render(page, p("Intro") + table + p("After"));
     expect(r.violations).toEqual([]);
     const info = await page.evaluate(() => {
@@ -163,10 +173,10 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       // Every page the table is on is filled: no page ends with more than a few lines of free space.
       return { spans, mask: getComputedStyle(table).maskImage || (getComputedStyle(table) as any).webkitMaskImage, rowsInDoc: ed.view.state.doc.child(1).childCount };
     });
-    expect(info.rowsInDoc).toBe(14);
+    expect(info.rowsInDoc).toBe(8);
     expect(info.spans.filter((n) => n > 1).length).toBeGreaterThan(1); // some rows split
     expect(Math.max(...info.spans)).toBeGreaterThanOrEqual(2);
-    expect(info.spans[6]).toBeGreaterThanOrEqual(2); // the oversized row
+    for (const [i, n] of info.spans.entries()) expect(n, `row ${i} spans pages`).toBeGreaterThanOrEqual(2); // every row is taller than a page
     expect(info.mask).toContain("linear-gradient");
     // No row spacers: every break falls inside a row here.
     const rowSpacers = await page.evaluate(() => document.querySelectorAll("tr.essman-spacer").length);
@@ -329,15 +339,27 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(saved.body).toBeGreaterThan(1000);
     });
 
-    it("moves the body down on every page when the header grows", async () => {
-      await render(page, body, { header: `<w:p><w:r><w:t>H</w:t></w:r></w:p>` });
-      const firstLineTops = () => page.evaluate(() => {
+    /** Top of the first body line box on each page, in pt from the page's top (the text rect sits half-leading lower; that varies by font). */
+    const firstLineTops = () =>
+      page.evaluate(() => {
         const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const lineH = (el: Element) => parseFloat(getComputedStyle(el).lineHeight);
         const range = document.createRange();
-        range.selectNodeContents(document.querySelector(".ProseMirror")!);
-        const rects = [...range.getClientRects()].filter((x) => x.height > 5 && x.height < 40);
-        return frames.map((f) => Math.min(...rects.filter((x) => x.top >= f.top && x.bottom <= f.bottom).map((x) => x.top - f.top)) * 0.75);
+        const tops = frames.map(() => Infinity);
+        for (const para of document.querySelector(".ProseMirror")!.querySelectorAll("p")) {
+          range.selectNodeContents(para);
+          const lh = lineH(para);
+          for (const x of [...range.getClientRects()].filter((r) => r.height > 5 && r.height < 40)) {
+            const top = x.top - (lh - x.height) / 2;
+            const k = frames.findIndex((f) => top >= f.top - 1 && x.bottom <= f.bottom + 1);
+            if (k >= 0) tops[k] = Math.min(tops[k], (top - frames[k].top) * 0.75);
+          }
+        }
+        return tops;
       });
+
+    it("moves the body down on every page when the header grows", async () => {
+      await render(page, fill(3), { header: `<w:p><w:r><w:t>H</w:t></w:r></w:p>` });
       const before = await firstLineTops();
       expect(before[0]).toBeCloseTo(72, 0);
       await dblclickPage(0, 40);
@@ -417,7 +439,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
 
     it("locks a content control in the header, edits an open one, and outlines controls without taking space", async () => {
       const sdt = (id: string, lock: string, text: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock ? `<w:lock w:val="${lock}"/>` : ""}</w:sdtPr><w:sdtContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
-      const body = Array.from({ length: 6 }, (_, i) => p(text(i, 90))).join("");
+      const body = fill(2);
       await render(page, body, { header: sdt("42", "contentLocked", "LOCKED") + sdt("43", "", "OPEN") + p("Plain") });
       await dblclickPage(1, 40);
       const controls = () => page.evaluate(() => [...document.querySelectorAll(".essman-hf-editing .essman-sdt")].map((el) => ({ text: el.textContent, active: el.classList.contains("essman-sdt-active"), outline: getComputedStyle(el).outlineStyle })));
@@ -477,7 +499,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     const sdt = (inner: string, lock = "") => `<w:sdt><w:sdtPr><w:id w:val="77"/>${lock ? `<w:lock w:val="${lock}"/>` : ""}</w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
 
     it("splits a control longer than a page with every line inside a page body", async () => {
-      const inner = Array.from({ length: 14 }, (_, i) => p(text(i, 90))).join("");
+      const inner = fill(3);
       const r = await render(page, p("Intro") + sdt(inner) + p("After"));
       expect(r.pageCount).toBeGreaterThan(2);
       expect(r.violations).toEqual([]);
@@ -567,7 +589,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
 
     it("lays a footnote referenced inside a control at the bottom of its page", async () => {
       const footnotes: Record<string, string> = { "1": footnoteXml("NOTEINSIDE explains it.") };
-      const inner = p(text(1, 200)) + `<w:p><w:r><w:t xml:space="preserve">${esc(text(2, 60))} REFMARK</w:t></w:r>${footnoteRefRun("1")}</w:p>` + p(text(3, 200)) + p(text(4, 200));
+      const inner = fill(2) + `<w:p><w:r><w:t xml:space="preserve">${esc(text(2, 60))} REFMARK</w:t></w:r>${footnoteRefRun("1")}</w:p>` + p(text(3, 200)) + p(text(4, 200));
       const r = await render(page, sdt(inner), { footnotes } as Record<string, any>);
       expect(r.pageCount).toBeGreaterThan(1);
       expect(r.violations).toEqual([]);
