@@ -2,11 +2,24 @@
   "verify": "pnpm verify --base {base}",
   "install": "pnpm install --frozen-lockfile",
   "mainBranch": "main",
+  "workers": {
+    "glm-flash": {
+      "tool": "kilo",
+      "model": "zai-coding-plan/glm-5.3-flash",
+      "commands": [
+        "pnpm *"
+      ],
+      "atOnce": 2
+    }
+  },
   "tracker": {
     "type": "github-projects",
     "owner": "layhuman",
     "repo": "layhuman/essman",
     "project": 2,
-    "columns": { "In Review": "Done (not deployed)", "Merged": "Staged" }
+    "columns": {
+      "In Review": "Done (not deployed)",
+      "Merged": "Staged"
+    }
   }
 }

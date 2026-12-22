@@ -45,7 +45,8 @@ The user decides for each item, and can switch at any time.
 
 For each part, run `rickshaw part <ID> <number>`. It creates the worktree and prints the worker's prompt.
 
-- **A worker you can start yourself:** give it the printed prompt. The worktree already exists, so do not let your tool create another.
+- **A worker named under "workers" in `.rickshaw/project.json`:** add `--worker <name>`. Rickshaw starts it in the background and prints where its log is. There is nothing to paste.
+- **A worker you can start yourself with your own tool:** give it the printed prompt. The worktree already exists, so do not let your tool create another.
 - **A worker in another tool:** give the user the prompt to paste, and tell them which folder to open. If that tool makes its own worktrees, add `--branch-only`.
 
 Then run `rickshaw wait <ID> --any` in the background and tell the user what you are waiting for. If you cannot wait in the background, ask the user to tell you when a worker stops.
@@ -53,13 +54,13 @@ Then run `rickshaw wait <ID> --any` in the background and tell the user what you
 | Exit code | Meaning | What to do |
 | :--- | :--- | :--- |
 | 0 | A part is ready, or all have landed | Review it |
-| 2 | A worker has a question | Answer it, or ask the user. Write the answer to a file outside the repository, run `rickshaw return <part> <file>`, and pass on the prompt |
+| 2 | A worker has a question | Answer it, or ask the user. Write the answer to a file outside the repository, run `rickshaw return <part> <file>`, and pass on the prompt, or add `--worker <name>` to start the worker again. If the worker stopped without a signal, read the log it names and `git status` in its worktree first: it may have run out of quota, or been refused a command it needs |
 | 3 | Time ran out | Ask the user whether the worker is still going, then wait again |
 
 ## 5. Review and merge each part
 
 1. Read the whole diff: `git diff <item branch>...ready/<part>`. Judge the code, not the worker's report. Check it against the brief, the acceptance checks and the project's review rules. Look for missing tests, weakened checks and changes outside the brief.
-2. If something is wrong, write a numbered list to a file outside the repository, run `rickshaw return <part> <file>`, and pass on the prompt. Do not fix the worker's code yourself, because you would then be reviewing your own work.
+2. If something is wrong, write a numbered list to a file outside the repository, run `rickshaw return <part> <file>` as in step 4, and pass on the prompt unless `--worker` started it. Do not fix the worker's code yourself, because you would then be reviewing your own work.
 3. If a part fails review twice, tell the user, and give it to a stronger model or take it over. To take it over, merge it with step 4 and fix it on the item branch. To drop it instead, remove its worktree and delete `<part>`, `ready/<part>` and `blocked/<part>`; ask first if it has work that is nowhere else.
 4. If it is right, merge it: `git merge --no-ff ready/<part>`. Then wait for the next part.
 
@@ -70,7 +71,7 @@ Then run `rickshaw wait <ID> --any` in the background and tell the user what you
 3. Write the Outcome: what changed, which checks ran and their results, who reviewed it, and what is left. Commit it.
 4. Show the user the result, and ask for approval to push and open the pull request. Refer to the issue with `Refs`, never `Closes`: an issue is closed when its work is live.
 5. After opening it, run `rickshaw move <ID> In Review`. Fix what CI and reviewers find.
-6. Once it is merged, run `rickshaw finish <ID>`.
+6. Once it is merged, ask whether to delete its branch on origin too, then run `rickshaw finish <ID>`, with `--delete-remote` if the user said yes.
 
 Unrelated items each get their own branch and pull request. To test them together, merge them into a temporary branch and delete it afterwards.
 
@@ -78,4 +79,4 @@ Unrelated items each get their own branch and pull request. To test them togethe
 
 When everything the user chose is finished, say so and suggest starting the next item in a new session, because a fresh session works better than a long one. If the user would rather continue here, continue.
 
-<!-- Installed by rickshaw 0.1.0. Do not edit: changes are lost on upgrade. 568aa11b9364 -->
+<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. 6608bf660277 -->
