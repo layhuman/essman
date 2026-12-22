@@ -2,7 +2,7 @@
  * Headers and footers as parts: creating them and referencing them from a
  * section. Editing their content goes through readStory / writeStory.
  */
-import { type XElement, CT, REL_TYPES, ROOT_NS_ATTRS, parseXml, child, elements, el } from "@essman/ooxml";
+import { type XElement, CT, REL_TYPES, ROOT_NS_ATTRS, SECTPR_ORDER, SETTINGS_ORDER, parseXml, child, elements, el, setProp, removeProp } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
 import type { HeaderFooterType } from "./context.js";
 
@@ -50,6 +50,36 @@ export function withStoryReference(sectPr: XElement | undefined, kind: StoryKind
   const rest = kids.filter((e) => e.n !== "w:headerReference" && e.n !== "w:footerReference");
   const ordered = [...refs, ref].sort((a, b) => (a.n === b.n ? 0 : a.n === "w:headerReference" ? -1 : 1));
   return { n: "w:sectPr", a: sectPr?.a, c: [...ordered, ...rest] };
+}
+
+/** A copy of `sectPr` with "Different first page" (w:titlePg) on or off. */
+export function withTitlePg(sectPr: XElement | undefined, on: boolean): XElement {
+  const kids = elements(sectPr);
+  return { n: "w:sectPr", a: sectPr?.a, c: on ? setProp(kids, el("w:titlePg"), SECTPR_ORDER) : removeProp(kids, "w:titlePg") };
+}
+
+/**
+ * Switch "Different odd and even pages" (w:evenAndOddHeaders in the settings
+ * part, for the whole document). Switching it on creates the settings part if
+ * the document has none.
+ */
+export function setEvenAndOddHeaders(d: EssmanDocument, on: boolean): void {
+  const { pkg, mainPart } = d;
+  const related = pkg.relatedPart(mainPart, REL_TYPES.settings);
+  const part = related ?? `${mainPart.slice(0, mainPart.lastIndexOf("/") + 1)}settings.xml`;
+  let xml = pkg.getXml(part);
+  if (!on && (!related || !xml)) return;
+  if (!xml) {
+    const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+    xml = parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings ${ns}/>`);
+  }
+  const kids = elements(xml.root);
+  xml.root.c = on ? setProp(kids, el("w:evenAndOddHeaders"), SETTINGS_ORDER) : removeProp(kids, "w:evenAndOddHeaders");
+  pkg.setXml(part, xml);
+  if (!related) {
+    pkg.ensureContentType(part, CT.settings);
+    pkg.addRelationship(mainPart, REL_TYPES.settings, "settings.xml");
+  }
 }
 
 /** Replace the body's final section properties in the main part. */
