@@ -130,18 +130,24 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
         });
         return out;
       };
-      /** How the link field follows the UI rule: control heights, focus ring, names, invalid state. */
+      /** How the link field follows the UI rule: control heights, focus ring, names, invalid state, layout. */
       W.fieldRules = (root: HTMLElement) => {
         const input = root.querySelector("input") as HTMLInputElement;
         const ok = root.querySelector("button[type='submit']") as HTMLButtonElement;
+        const alert = root.querySelector("[role='alert']");
         const s = getComputedStyle(input);
+        const ir = input.getBoundingClientRect();
+        const kr = ok.getBoundingClientRect();
         return {
-          inputHeight: input.getBoundingClientRect().height,
-          okHeight: ok.getBoundingClientRect().height,
+          inputHeight: ir.height,
+          okHeight: kr.height,
           ring: `${s.outlineStyle} ${s.outlineWidth}`,
           inputLabel: input.getAttribute("aria-label"),
           okLabel: ok.getAttribute("aria-label"),
           invalid: input.getAttribute("aria-invalid"),
+          // OK sits beside the input; the message, when there is one, is under them.
+          okBesideInput: Math.abs(kr.top + kr.height / 2 - ir.top - ir.height / 2) <= 1.5 && kr.left >= ir.right,
+          messageBelow: alert ? alert.getBoundingClientRect().top >= ir.bottom - 0.5 : null,
         };
       };
       // Record, after every handler has run, what the browser was told about each contextmenu event.
@@ -491,6 +497,8 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
     await openAddLink("selectable");
     expect((await menu()).input).toBe(true);
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
+    // OK is beside the input, where the message will go under them.
+    expect((await menu()).rules).toMatchObject({ okBesideInput: true, messageBelow: null });
     await submitAddress("https://example.com/contract");
     // The link command and the closing of the menu are asynchronous from here.
     await expect
@@ -520,7 +528,7 @@ describe.skipIf(!chromium)("context menu (Chromium)", () => {
     expect(m.input).toBe(true);
     expect(m.inputValue).toBe("javascript:alert(1)");
     // The field follows the UI rule: controls of at least 28 px, a focus ring, names, aria-invalid on an alert.
-    expect(m.rules).toMatchObject({ ring: "solid 2px", inputLabel: "Link address", okLabel: "Apply link", invalid: "true" });
+    expect(m.rules).toMatchObject({ ring: "solid 2px", inputLabel: "Link address", okLabel: "Apply link", invalid: "true", okBesideInput: true, messageBelow: true });
     expect(m.rules.inputHeight).toBeGreaterThanOrEqual(28);
     expect(m.rules.okHeight).toBeGreaterThanOrEqual(28);
     expect(await page.evaluate(() => (window as any).docLinks())).toEqual([]);

@@ -32,6 +32,7 @@ const CSS = `
 .essman-link-field{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding-bottom:4px}
 .essman-link-field input{flex:1;min-width:0;height:28px;border:1px solid #dadce0;border-radius:4px;padding:0 8px;font:inherit;color:inherit;background:#fff}
 .essman-link-field input:focus{outline:2px solid #a8c7fa;outline-offset:-1px;border-color:#a8c7fa}
+.essman-link-field button[type=submit]{flex:none;width:auto}
 .essman-link-field .essman-menu-error{flex-basis:100%;margin:0;padding:0 2px 4px;font-size:12px;color:#b3261e}
 `;
 

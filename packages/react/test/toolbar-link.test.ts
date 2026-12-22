@@ -149,21 +149,26 @@ describe.skipIf(!chromium)("toolbar link field (Chromium)", () => {
         const ok = card.querySelector("button[type='submit']") as HTMLButtonElement;
         const alert = card.querySelector("[role='alert']");
         const s = getComputedStyle(input);
+        const ir = input.getBoundingClientRect();
+        const kr = ok.getBoundingClientRect();
         return {
           value: input.value,
           placeholder: input.placeholder,
           focused: document.activeElement === input,
           error: alert?.textContent ?? null,
           // The UI rule: controls of at least 28 px, a focus ring, names, aria-invalid on an alert.
+          // OK sits beside the input; the message, when there is one, is under them.
           rules: {
-            inputHeight: input.getBoundingClientRect().height,
-            okHeight: ok.getBoundingClientRect().height,
+            inputHeight: ir.height,
+            okHeight: kr.height,
             inputSize: parseFloat(s.fontSize),
             errorSize: alert ? parseFloat(getComputedStyle(alert).fontSize) : null,
             ring: `${s.outlineStyle} ${s.outlineWidth}`,
             inputLabel: input.getAttribute("aria-label"),
             okLabel: ok.getAttribute("aria-label"),
             invalid: input.getAttribute("aria-invalid"),
+            okBesideInput: Math.abs(kr.top + kr.height / 2 - ir.top - ir.height / 2) <= 1.5 && kr.left >= ir.right,
+            messageBelow: alert ? alert.getBoundingClientRect().top >= ir.bottom - 0.5 : null,
           },
           rect: card.getBoundingClientRect().toJSON(),
         };
@@ -223,6 +228,7 @@ describe.skipIf(!chromium)("toolbar link field (Chromium)", () => {
     expect(f.placeholder).toBe("https://");
     expect(f.focused).toBe(true);
     expect(f.error).toBeNull();
+    expect(f.rules).toMatchObject({ okBesideInput: true, messageBelow: null });
     expect(await page.evaluate(() => (window as any).selection())).toEqual(wanted);
     expect(await promptCalls()).toBe(0);
     // The card hangs under the button, at its left edge unless that would leave the window.
@@ -370,7 +376,7 @@ describe.skipIf(!chromium)("toolbar link field (Chromium)", () => {
     await submitAddress("foo");
     const f = await field();
     expect(f.error).toBe(REFUSED);
-    expect(f.rules).toMatchObject({ ring: "solid 2px", inputLabel: "Link address", okLabel: "Apply link", invalid: "true" });
+    expect(f.rules).toMatchObject({ ring: "solid 2px", inputLabel: "Link address", okLabel: "Apply link", invalid: "true", okBesideInput: true, messageBelow: true });
     expect(f.rules.inputHeight).toBeGreaterThanOrEqual(28);
     expect(f.rules.okHeight).toBeGreaterThanOrEqual(28);
     expect(f.rules.inputSize).toBeGreaterThanOrEqual(12);
