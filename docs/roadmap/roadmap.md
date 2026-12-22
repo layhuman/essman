@@ -38,7 +38,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 | L2 | **Section geometry for pictures and new objects.** Floating pictures placed relative to the page, and new tables and pictures, use the last section's size and margins. [#5] | Todo |
 | L3 | **Long footnotes** continue on the next page. [#6] | Todo |
 | L4 | **Endnotes** shown at the end of the document or section. [#7] | Todo |
-| L5 | **Different first page, and odd and even pages:** commands to switch them on and off. [#8] | Todo |
+| L5 | **Different first page, and odd and even pages:** commands to switch them on and off. [#8] | Staged |
 | L6 | **Header rows above the continuation of a split row**, so tables with header rows can split a row that would fit on a page. [#9] | Todo |
 | L7 | **Text columns.** Deferred by PD-5. [#11] | Decide |
 | L8 | **Wrapping around a picture's outline.** Deferred by PD-5. [#12] | Decide |

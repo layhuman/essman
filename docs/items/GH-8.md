@@ -90,4 +90,17 @@ Approved 2026-12-22: Planned mode, single part assigned to `claude`. Engine comm
 
 ## Outcome
 
-<!-- Written when the work is finished: what changed, which checks ran, who reviewed it, what is left. -->
+- **What changed:**
+  - `packages/ooxml/src/props.ts`: added `SECTPR_ORDER` (`CT_SectPr`, §17.6.17) and `SETTINGS_ORDER` (`CT_Settings`, §17.15.1.78).
+  - `packages/docx/src/story.ts`: added `withTitlePg(sectPr, on)` and `setEvenAndOddHeaders(d, on)` using `setProp` / `removeProp`, preserving attributes and leaving existing header/footer parts and references untouched when turned off, and creating `word/settings.xml` (with content type and relationship) if missing when turning odd/even pages on.
+  - `packages/docx/src/context.ts`: read `w:evenAndOddHeaders` with `w:val="false"` as off (matching `w:titlePg`).
+  - `packages/editor/src/editor.ts`: extracted `updateSectionProps`, added `currentSection()`, `storySlotType()`, `changePageSetting()`, `differentFirstPage(section?)`, `setDifferentFirstPage(on?, section?)`, `evenAndOddHeaders` getter, `setEvenAndOddHeaders(on?)`, and `commands.differentFirstPage` / `commands.evenAndOddHeaders`.
+  - `packages/editor/src/pages.ts`: included each section's `titlePg`, `headers`, and `footers` in the `PageFrames.render` cache key so collaborating editors redraw headers/footers when a peer toggles `w:titlePg` in the body.
+  - `test/editor.test.ts` and `test/browser/pagination.test.ts`: added unit, editor, collaboration, round-trip, and Chromium rendering tests covering all acceptance checks.
+- **Checks run:** `pnpm verify --base main` on the item branch — **11 passed, 0 failed in 43.5s** (no `NOT RUN` lines): `hygiene`, `typecheck`, `build`, `roundtrip` (parts 1/3, 2/3, 3/3), `editor`, `layout`, `pdf`, `react`, `playground`.
+- **Review:** Independent read-only review subagent (`research`): **Approve** (0 blockers, 0 should-fix, 2 nits: `SETTINGS_ORDER` prefixes `mathPr`/`schemaLibrary` with `w:` instead of `m:`/`sl:` — latent only, does not affect `w:evenAndOddHeaders`; `## Outcome` now filled in).
+- **Notes / What is left:**
+  - `claude` worker implemented Part 1 (`GH-8-p1`), staged all changes, and passed `pnpm verify` (11/11), but could not run `git commit` in non-interactive mode (`.claude/settings.json` prompts on `git commit`). Lead reviewed the staged diff, committed it on `GH-8-p1` (`83c13ce`), and merged it (`--no-ff`) into `GH-8-l5-different-first-page-and-odd-and-even`.
+  - Optional future cleanup: support namespace prefixes in `order()` for `m:mathPr` and `sl:schemaLibrary` in `SETTINGS_ORDER`.
+  - `main` has 2 unpushed commits (`2433e56`, `42730b2`) that will appear in the PR unless pushed to `origin/main` first.
+  - No `@essman/react` toolbar/context-menu controls were included (engine commands only, per approved scope).
