@@ -139,6 +139,65 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(Math.abs(firstLine(1)[1].top - r.P)).toBeLessThan(2);
   });
 
+  describe("empty section-break paragraphs", () => {
+    /** A section with a taller bottom margin than the last one, to tell their pages apart. */
+    const sect = (type: string) => `<w:sectPr><w:type w:val="${type}"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const pageBreak = `<w:r><w:br w:type="page"/></w:r>`;
+    const breakPara = `<w:p><w:r><w:t>Before</w:t></w:r>${pageBreak}</w:p>`;
+    const marker = (type: string) => `<w:p><w:pPr>${sect(type)}</w:pPr></w:p>`;
+    const sdt = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="78"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const bottomMargins = () => page.evaluate(() => (window as any).ed.pageGeometries().map((g: any) => g.marginBottomPt));
+    /** Two pages, the last block's text at the top of page 2, which belongs to the second section. */
+    const expectOnPage2 = async (r: Inspect, block: number, overflowing?: number) => {
+      // Only the section-break paragraph of a full page may reach below the body.
+      expect(r.violations.filter((v) => !v.startsWith(`line of block ${overflowing} `))).toEqual([]);
+      expect(r.pageCount).toBe(2);
+      const line = r.lines.find((l) => l.block === block)!;
+      expect(line.page).toBe(1);
+      expect(Math.abs(line.top - r.P)).toBeLessThan(2);
+      expect(await bottomMargins()).toEqual([108, 72]);
+    };
+
+    for (const type of ["nextPage", "continuous"]) {
+      it(`takes no page after a page break (${type})`, async () => {
+        await expectOnPage2(await render(page, breakPara + marker(type) + p("After")), 2);
+      });
+
+      it(`takes no page after a page break inside a content control (${type})`, async () => {
+        await expectOnPage2(await render(page, sdt(breakPara + marker(type)) + p("After")), 2);
+      });
+    }
+
+    it("keeps its page with text in it, or without a page break before it", async () => {
+      const withText = await render(page, breakPara + p("Own text", sect("nextPage")) + p("After"));
+      expect(withText.pageCount).toBe(3);
+      expect(withText.lines.map((l) => l.page)).toEqual([0, 1, 2]);
+      const noBreak = await render(page, p("Before") + marker("nextPage") + p("After"));
+      expect(noBreak.pageCount).toBe(2);
+      // Two section breaks in a row each start a page; only the page break's page is shared.
+      const two = await render(page, breakPara + marker("nextPage") + marker("nextPage") + p("After"));
+      expect(two.pageCount).toBe(3);
+      expect(two.lines.at(-1)!.page).toBe(2);
+    });
+
+    it("leaves no blank page when the page break's page is full to the last line", async () => {
+      // 36pt lines, so that the page holds a whole number of them.
+      const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+      const lines = Array.from({ length: 16 }, (_, i) => p(`Line ${i}`, exact)).join("");
+      const last = `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>`;
+      const end = `<w:p><w:pPr>${exact}${sect("nextPage")}</w:pPr><w:bookmarkStart w:id="1" w:name="end"/><w:bookmarkEnd w:id="1"/></w:p>`;
+      const r = await render(page, lines + last + end + p("After"));
+      // The section-break paragraph does not fit below the last line.
+      const overflow = await page.evaluate(() => {
+        const marker = document.querySelectorAll(".ProseMirror > p")[17].getBoundingClientRect();
+        const frame = document.querySelector(".essman-frame")!.getBoundingClientRect();
+        return marker.bottom - (frame.bottom - ((window as any).ed.pageGeometries()[0].marginBottomPt * 96) / 72);
+      });
+      expect(overflow).toBeGreaterThan(1);
+      await expectOnPage2(r, 18, 17);
+    });
+  });
+
   it("breaks tables between rows that cannot split and keeps merged rows together", async () => {
     const row = (i: number) => `<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${i % 5 === 1 ? '<w:vMerge w:val="restart"/>' : i % 5 === 2 ? "<w:vMerge/>" : ""}</w:tcPr>${p(`Row ${i}`)}</w:tc><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(text(i, 10 + (i % 4) * 20))}</w:tc></w:tr>`;
     const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>${Array.from({ length: 70 }, (_, i) => row(i)).join("")}</w:tbl>`;
