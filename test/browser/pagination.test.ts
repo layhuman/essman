@@ -876,6 +876,8 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
   it("produces a print document with one page per sheet", async () => {
     const html = await page.evaluate(async () => (window as any).ed.printableHtml());
     expect(html).toContain("@page{size:612pt 792pt;margin:0}");
+    // The no-shrink rule must reach the browser's print dialog too (R6).
+    expect(html).toContain("overflow-x:hidden");
     expect((html.match(/class="essman-frame"/g) ?? []).length).toBeGreaterThan(1);
     expect((page as Page & { errors: string[] }).errors).toEqual([]);
   });

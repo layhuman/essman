@@ -30,7 +30,7 @@ import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
 import { PageFrames } from "./pages.js";
-import { printDocumentHtml, printCss, printRuns, runStyles, inlineBlobUrls } from "./print.js";
+import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } from "./print.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
@@ -379,11 +379,6 @@ export class EssmanEditor implements C.CommandHost {
     return this.tabStyleEl.sheet!;
   }
 
-  /** Width of the page element (the widest page), in points. */
-  private pageWidthPt(): number {
-    return columnFrame(documentSections(this.view.state.doc, this.ctx.sectPr)).widthPt;
-  }
-
   /** Each page's size and margins (its section's), in points. */
   pageGeometries(): PageGeometry[] {
     return (this.lastLayout?.pages ?? []).map((p) => ({ ...p.geometry }));
@@ -429,7 +424,14 @@ export class EssmanEditor implements C.CommandHost {
       await this.layoutSettled();
       const tabRules = [...this.tabSheet().cssRules].map((r) => r.cssText).join("\n");
       const runs = printRuns(this.lastLayout?.pages ?? []);
-      return printDocumentHtml(await inlineBlobUrls(this.page.outerHTML), `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, runs, this.pageWidthPt());
+      const undo = stampRuns(this.page, this.view.dom as HTMLElement, runs);
+      let html: string;
+      try {
+        html = await inlineBlobUrls(this.page.outerHTML);
+      } finally {
+        undo();
+      }
+      return printDocumentHtml(html, `${BASE_CSS}\n${this.styleEl.textContent ?? ""}\n${tabRules}`, this.scopeClass, runs);
     } finally {
       this.gap = prevGap;
       this.root.classList.remove("essman-printing");
@@ -453,29 +455,13 @@ export class EssmanEditor implements C.CommandHost {
     await this.layoutSettled();
     const doc = this.root.ownerDocument;
     const runs = printRuns(this.lastLayout?.pages ?? []);
+    const flow = this.view.dom as HTMLElement;
+    const undoStamps = stampRuns(this.page, flow, runs);
     const style = doc.createElement("style");
     style.textContent = printCss(runs);
     doc.head.appendChild(style);
-    // Several page sizes: a copy of the page stack per run of equal pages (see print.ts).
-    const copies: HTMLElement[] = [];
-    if (runs.length > 1) {
-      runs.forEach((r, i) => {
-        const st = runStyles(r, i, this.pageWidthPt());
-        const box = doc.createElement("div");
-        box.className = "essman-print-run";
-        box.style.cssText = st.container;
-        const shift = doc.createElement("div");
-        shift.style.cssText = st.shift;
-        shift.appendChild(this.page.cloneNode(true));
-        box.appendChild(shift);
-        this.root.appendChild(box);
-        copies.push(box);
-      });
-      this.page.style.display = "none";
-    }
     return () => {
-      for (const c of copies) c.remove();
-      this.page.style.display = "";
+      undoStamps();
       style.remove();
       this.gap = prevGap;
       this.root.classList.remove("essman-printing");

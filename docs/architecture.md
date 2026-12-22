@@ -215,9 +215,13 @@ is page `n` of the PDF. `printableHtml()` / `print()` do the same into a
 standalone document for the browser's print dialog.
 
 With several page sizes, consecutive pages of one size form a run
-(`printRuns`), and each run is printed as a CSS named page of its size
-holding a copy of the page stack shifted to that run's first page and clipped
-to its pages, so one PDF mixes portrait and landscape pages.
+(`printRuns`), and each run is printed as a CSS named page of its size: the
+stack's blocks are stamped with their run (`stampRuns`) and Chromium fragments
+the one stack into the runs' page sizes, so one PDF mixes portrait and
+landscape pages. The stack is as wide as the widest page, which Chromium
+answers by shrinking the whole print; the print document hides that overflow
+(`overflow-x:hidden`). Page-filling spacers that cross a run boundary get a
+zero strut: an empty box is moved whole to the next page instead of being cut.
 
 Chromium cannot split a line box or table row across printed pages; it moves
 it to the next page instead. That is why inline and row spacers are split at

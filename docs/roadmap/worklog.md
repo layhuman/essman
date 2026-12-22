@@ -9,6 +9,16 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-22 R6 Mixed-size PDFs
+
+- **What changed:** Printing a document whose pages have different sizes no longer shrinks it or misnames page sizes on Chromium 1208 (`packages/editor/src/print.ts`, `editor.ts`). The print document hides horizontal overflow (`overflow-x:hidden` on `html,body`). Instead of one copy of the page stack per run of equal pages, the one stack's blocks are stamped with the run they print on (`stampRuns`) and Chromium fragments it into the runs' named page sizes; each block's text column is shifted into its run's page box, and a page-filling spacer that crosses a run boundary gets a zero strut so it is cut instead of moved whole. Used by both `printableHtml()` and `printLayout()`.
+- **Verification:** `pnpm verify --all` with the private corpus: 13 checks pass. On the 5 corpus documents with more than one page size, `main` printed wrongly sized pages in 3 (pages 1 and 2, 2, and 1); with this change none. The test for sections fails on plain `main` and passes.
+- **Review:** coordinator session, no findings.
+- **Notes:** The coordinator's own suggestion in the row (`overflow-x:hidden` alone) was incomplete: it fixed the scale and the first words but left the last page of a run misnamed; the implementer found that. This is a bigger change than the row said. It could only be tested on Chromium 1208; whether newer builds still need the overflow rule is unknown, and the rule is harmless there. The code uses a few measured offsets (a 2px margin when naming a block's run, a zero-width strut), covered by the PDF tests for sections, split rows, footnotes and content controls.
+- **Next:** `R5` (parked on `ready/R5`, font-independent layout tests), then push and read CI.
+
+---
+
 ## 2026-12-21 B2 A link survives a re-read of the page
 
 - **What changed:** The link mark always writes `data-essman` on the page, so when something outside the view changes an attribute on a link's element (a browser extension, a host script) and the view re-reads it, the exact mark comes back instead of a bare `href`. Before, a file link lost its `w:` attributes, an in-document link lost its `w:anchor`, and a link with a target that is not live lost its hyperlink entirely.

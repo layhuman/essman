@@ -29,20 +29,25 @@ export function printRuns(pages: PageInfo[]): PrintRun[] {
 
 /**
  * Print CSS. With one page size the gapless page stack prints as it is; with
- * several, each run of equal pages is a copy of the stack (see printRunsHtml)
- * on a CSS named page of its size.
+ * several, the stack's blocks carry data-essman-run (see stampRuns) and each
+ * run of equal pages prints on a CSS named page of its size, so one document
+ * mixes portrait and landscape sheets. The stack is as wide as the widest
+ * page, which Chromium counts as horizontal overflow and answers by shrinking
+ * the whole print (first-page width over widest-page width, Chromium 1208);
+ * the root's overflow-x:hidden stops the shrink.
  */
 export function printCss(runs: PrintRun[]): string {
   const total = runs.reduce((h, r) => Math.max(h, r.topPx + r.heightPx), 0);
   const pageRule = runs.length === 1 ? `@page{size:${runs[0].widthPt}pt ${runs[0].heightPt}pt;margin:0}` : `@page{margin:0}\n${runs.map((r, i) => `@page essman-run-${i}{size:${r.widthPt}pt ${r.heightPt}pt}`).join("\n")}`;
+  const runRules = runs.length > 1 ? runs.map((_, i) => `[data-essman-run="${i}"]{page:essman-run-${i}}`).join("") : "";
   return `
 ${pageRule}
-html,body{margin:0;padding:0;background:#fff}
+html,body{margin:0;padding:0;background:#fff;overflow-x:hidden}
 *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 .essman-root{padding:0!important;margin:0!important;overflow:visible!important;height:auto!important;background:#fff!important}
 .essman-page{margin:0!important;height:${total}px!important;min-height:0!important;overflow:hidden!important}
-.essman-print-run{position:relative;overflow:hidden}
-.essman-frame{box-shadow:none!important;clip-path:inset(1px 0 0 0)}
+${runRules}
+.essman-frame{box-shadow:none!important;clip-path:inset(1px 0 0 0);left:0!important;right:auto!important}
 .essman-hf{opacity:1!important}
 .ProseMirror-gapcursor,.ProseMirror-yjs-cursor,.essman-page-break,.essman-column-break{display:none!important}
 .ProseMirror-selectednode{outline:none!important}
@@ -51,24 +56,77 @@ html,body{margin:0;padding:0;background:#fff}
 `;
 }
 
-/** The style of run i's container, and of the wrapper that shifts the page stack into it. */
-export function runStyles(r: PrintRun, i: number, pageWidthPt: number): { container: string; shift: string } {
-  return {
-    container: `page:essman-run-${i};width:${r.widthPt}pt;height:${r.heightPx}px`,
-    shift: `margin-top:${-r.topPx}px;margin-left:${-(pageWidthPt - r.widthPt) / 2}pt`,
+/**
+ * Stamp the stack's flow blocks with the run (printRuns) each prints on, so
+ * Chromium fragments the one stack into the runs' named page sizes, and shift
+ * each block's text column into its run's page box (pages are centred on the
+ * stack as wide as the widest page; the box shows the box-width slice from
+ * the stack's left edge, so the column moves left by the centring offset and
+ * its right margin grows by the same amount — the column keeps its width and
+ * nothing re-wraps). Blocks are measured against the stack: at a zero gap the
+ * papers tile exactly, so raw offsets line up with the runs' tops. A block
+ * that reaches into the next run — a content control across a section change
+ * — passes the stamp and the shift down to its children, each of which starts
+ * inside one run. No-op for a single run. Returns the undo.
+ */
+export function stampRuns(stack: HTMLElement, flow: HTMLElement, runs: PrintRun[]): () => void {
+  if (runs.length < 2) return () => {};
+  const stackWidthPt = Math.max(...runs.map((r) => r.widthPt));
+  const stackTop = stack.getBoundingClientRect().top;
+  const scale = flow.offsetHeight ? flow.getBoundingClientRect().height / flow.offsetHeight || 1 : 1;
+  const undo: (() => void)[] = [];
+  const runAt = (y: number): number => {
+    let i = 0;
+    for (let k = 0; k < runs.length; k++) if (runs[k].topPx <= y + 0.5) i = k;
+    return i;
   };
+  const stamp = (el: HTMLElement, depth: number) => {
+    const r = el.getBoundingClientRect();
+    const top = (r.top - stackTop) / scale;
+    const from = runAt(top);
+    // Name by the run of the element's tail: a block that crosses a boundary
+    // (a page-filling spacer, a control across a section change) continues
+    // into the next box, which then opens exactly at the paper tile where the
+    // previous box is full — naming it by its head would break mid-page.
+    const run = runAt((r.bottom - stackTop) / scale - 2);
+    el.setAttribute("data-essman-run", String(run));
+    // An empty page filler is not fragmented: Chromium moves an empty box
+    // whole to the next page, which shifts everything after it by the
+    // filler's height. A zero strut inside makes the filler breakable, and
+    // it is then cut at the tile like any other block: its head stays on the
+    // page it fills, its tail rides at the top of the next one, invisibly.
+    if (run !== from && el.classList.contains("essman-spacer") && !el.firstElementChild) {
+      const strut = el.ownerDocument.createElement("span");
+      strut.textContent = "​";
+      strut.style.cssText = "display:block;height:0;font-size:0;line-height:0";
+      el.appendChild(strut);
+      undo.push(() => strut.remove());
+    }
+    const c = (stackWidthPt - runs[run].widthPt) / 2;
+    if (c > 0.01) {
+      for (const name of ["--es-l", "--es-r"] as const) {
+        const had = el.style.getPropertyValue(name);
+        const value = parseFloat(had);
+        if (!had || Number.isNaN(value)) continue;
+        el.style.setProperty(name, `${(value + (name === "--es-l" ? -c : c)).toFixed(2)}pt`);
+        undo.push(() => el.style.setProperty(name, had));
+      }
+    }
+    if (depth < 32 && run !== from) {
+      for (const child of el.children) if (child instanceof HTMLElement) stamp(child, depth + 1);
+    }
+  };
+  for (const child of flow.children) if (child instanceof HTMLElement) stamp(child, 0);
+  undo.push(() => {
+    for (const el of flow.querySelectorAll<HTMLElement>("[data-essman-run]")) el.removeAttribute("data-essman-run");
+  });
+  return () => undo.reverse().forEach((f) => f());
 }
 
-export function printDocumentHtml(pageHtml: string, css: string, scopeClass: string, runs: PrintRun[], pageWidthPt: number): string {
+export function printDocumentHtml(pageHtml: string, css: string, scopeClass: string, runs: PrintRun[]): string {
   // Strip editing affordances from the snapshot.
   const page = pageHtml.replace(/\scontenteditable="(true|false)"/g, "").replace(/\sspellcheck="[^"]*"/g, "");
-  const body = runs.length === 1
-    ? page
-    : runs.map((r, i) => {
-        const st = runStyles(r, i, pageWidthPt);
-        return `<div class="essman-print-run" style="${st.container}"><div style="${st.shift}">${page}</div></div>`;
-      }).join("");
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Document</title><style>${css}\n${printCss(runs)}</style></head><body><div class="essman-root essman-paged essman-printing ${scopeClass}">${body}</div></body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Document</title><style>${css}\n${printCss(runs)}</style></head><body><div class="essman-root essman-paged essman-printing ${scopeClass}">${page}</div></body></html>`;
 }
 
 /**
