@@ -10,6 +10,20 @@
         "pnpm *"
       ],
       "atOnce": 2
+    },
+    "gemini": {
+      "tool": "agy",
+      "model": "gemini-4-carbon-medium",
+      "commands": [
+        "pnpm *"
+      ]
+    },
+    "claude": {
+      "tool": "claude",
+      "model": "sonnet",
+      "commands": [
+        "pnpm *"
+      ]
     }
   },
   "tracker": {
