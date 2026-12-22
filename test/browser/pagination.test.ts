@@ -3,7 +3,7 @@ import type { Browser, Page } from "playwright-core";
 import { OpcPackage, CT, REL_TYPES, ROOT_NS_ATTRS } from "@essman/ooxml";
 import { findChromium, launch, openPage } from "./harness.js";
 import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun } from "../build-docx.js";
-import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt } from "../pdf-words.js";
+import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt, words } from "../pdf-words.js";
 
 /** Load .docx bytes into a fresh editor on the test page and return printableHtml(). */
 async function printableHtml(page: Page, docx: Uint8Array): Promise<{ html: string; pages: number }> {
@@ -137,6 +137,188 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(firstLine(4)[0].page).toBe(3);
     // "After break" sits at the top of page 2's body.
     expect(Math.abs(firstLine(1)[1].top - r.P)).toBeLessThan(2);
+  });
+
+  describe("empty section-break paragraphs", () => {
+    /** A section with a taller bottom margin than the last one, to tell their pages apart. */
+    const sect = (type: string) => `<w:sectPr><w:type w:val="${type}"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const pageBreak = `<w:r><w:br w:type="page"/></w:r>`;
+    const breakPara = `<w:p><w:r><w:t>Before</w:t></w:r>${pageBreak}</w:p>`;
+    const marker = (type: string) => `<w:p><w:pPr>${sect(type)}</w:pPr></w:p>`;
+    const sdt = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="78"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const bottomMargins = () => page.evaluate(() => (window as any).ed.pageGeometries().map((g: any) => g.marginBottomPt));
+    /** Run the layout again, and expect it to change nothing. */
+    const expectSettled = async () => {
+      const changes = await page.evaluate(async () => {
+        const ed = (window as any).ed;
+        const dispatch = ed.view.dispatch.bind(ed.view);
+        let n = 0;
+        ed.view.dispatch = (tr: unknown) => (n++, dispatch(tr));
+        for (let i = 0; i < 3; i++) await ed.layoutSettled();
+        ed.view.dispatch = dispatch;
+        return n;
+      });
+      expect(changes).toBe(0);
+    };
+    /** Two pages, the last block's text at the top of page 2, which belongs to the second section. */
+    const expectOnPage2 = async (r: Inspect, block: number) => {
+      expect(r.violations).toEqual([]);
+      expect(r.pageCount).toBe(2);
+      const line = r.lines.find((l) => l.block === block)!;
+      expect(line.page).toBe(1);
+      expect(Math.abs(line.top - r.P)).toBeLessThan(2);
+      expect(await bottomMargins()).toEqual([108, 72]);
+      await expectSettled();
+    };
+
+    for (const type of ["nextPage", "continuous"]) {
+      it(`takes no page after a page break (${type})`, async () => {
+        await expectOnPage2(await render(page, breakPara + marker(type) + p("After")), 2);
+      });
+
+      it(`takes no page after a page break inside a content control (${type})`, async () => {
+        await expectOnPage2(await render(page, sdt(breakPara + marker(type)) + p("After")), 2);
+      });
+    }
+
+    it("keeps its page with text in it, or without a page break before it", async () => {
+      const withText = await render(page, breakPara + p("Own text", sect("nextPage")) + p("After"));
+      expect(withText.pageCount).toBe(3);
+      expect(withText.lines.map((l) => l.page)).toEqual([0, 1, 2]);
+      const noBreak = await render(page, p("Before") + marker("nextPage") + p("After"));
+      expect(noBreak.pageCount).toBe(2);
+      // Two section breaks in a row each start a page; only the page break's page is shared.
+      const two = await render(page, breakPara + marker("nextPage") + marker("nextPage") + p("After"));
+      expect(two.pageCount).toBe(3);
+      expect(two.lines.at(-1)!.page).toBe(2);
+    });
+
+    it("leaves no blank page when the page break's page is full to the last line", async () => {
+      // 36pt lines, so that the page holds a whole number of them.
+      const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+      const lines = Array.from({ length: 16 }, (_, i) => p(`Line ${i}`, exact)).join("");
+      const last = `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>`;
+      const end = `<w:p><w:pPr>${exact}${sect("nextPage")}</w:pPr><w:bookmarkStart w:id="1" w:name="end"/><w:bookmarkEnd w:id="1"/></w:p>`;
+      const r = await render(page, lines + last + end + p("After"));
+      // There is no room below the last line, so the section-break paragraph takes none.
+      const height = await page.evaluate(() => document.querySelectorAll(".ProseMirror > p")[17].getBoundingClientRect().height);
+      expect(height).toBeLessThan(1);
+      await expectOnPage2(r, 18);
+      // The print document carries the class and its rule.
+      const html: string = await page.evaluate(() => (window as any).ed.printableHtml());
+      expect(html).toMatch(/<p[^>]*class="essman-fit-flat"/);
+      expect(html).toContain("p.essman-fit-flat{");
+    });
+
+    const side = `w:val="single" w:sz="48" w:space="0" w:color="000000"`;
+    for (const [what, own] of [
+      ["line height", `<w:spacing w:before="0" w:after="0" w:line="1600" w:lineRule="exact"/>`],
+      ["spacing", `<w:spacing w:before="480" w:after="480"/>`],
+      ["borders", `<w:pBdr><w:top ${side}/><w:bottom ${side}/></w:pBdr>`],
+    ]) {
+      it(`gives a flat section-break paragraph its own ${what} back when room appears`, async () => {
+        const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+        const body =
+          Array.from({ length: 17 }, (_, i) => p(`Line ${i}`, exact)).join("") +
+          `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>` +
+          `<w:p><w:pPr>${own}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr></w:p>` +
+          p("After");
+        await render(page, body);
+        const r = await page.evaluate(async () => {
+          const E = (window as any).essman;
+          let ed = (window as any).ed;
+          /** The position of the paragraph that carries the section break. */
+          const markerPos = () => {
+            let at = -1;
+            ed.view.state.doc.descendants((n: any, pos: number) => {
+              if (at < 0 && n.attrs.pPr?.some((x: any) => x.n === "w:sectPr")) at = pos;
+              return at < 0;
+            });
+            return at;
+          };
+          const marker = async () => {
+            await ed.layoutSettled();
+            await ed.layoutSettled();
+            const dom = ed.view.nodeDOM(markerPos()) as HTMLElement;
+            // The room is measured, to within half a pixel: compare it apart from the rest.
+            const room = parseFloat(dom.style.maxHeight) || 0;
+            const style = dom.getAttribute("style")?.replace(/max-height: [\d.]+px/, "max-height") ?? null;
+            return { height: dom.getBoundingClientRect().height, style, class: dom.className, room };
+          };
+          /** The same, in a freshly opened copy of the exported document (which replaces the editor). */
+          const reopened = async () => {
+            const bytes = ed.exportDocx();
+            const m = document.getElementById("m")!;
+            m.replaceChildren();
+            ed = (window as any).ed = new E.EssmanEditor(m, { document: E.importDocx(bytes) });
+            return marker();
+          };
+          const flat = await marker();
+          const { doc } = ed.view.state;
+          ed.view.dispatch(ed.view.state.tr.delete(0, doc.child(0).nodeSize + doc.child(1).nodeSize + doc.child(2).nodeSize));
+          const freed = await marker();
+          const freedCopy = await reopened();
+          ed.view.dispatch(ed.view.state.tr.insertText("x", markerPos() + 1));
+          const typed = await marker();
+          const typedCopy = await reopened();
+          return { flat, freed, freedCopy, typed, typedCopy };
+        });
+        expect(r.flat.height).toBeLessThan(1);
+        const same = (live: (typeof r)["freed"], copy: (typeof r)["freed"]) => {
+          expect({ ...live, room: 0 }).toEqual({ ...copy, room: 0 });
+          expect(Math.abs(live.room - copy.room)).toBeLessThan(1);
+        };
+        same(r.freed, r.freedCopy);
+        expect(r.freed.height).toBeGreaterThan(20);
+        same(r.typed, r.typedCopy);
+      });
+    }
+
+    it("keeps a tall section-break paragraph above the paper edge", async () => {
+      const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+      const body =
+        Array.from({ length: 18 }, (_, i) => p(`Line ${i}`, exact)).join("") +
+        `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>` +
+        `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="3000" w:lineRule="exact"/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="360" w:left="1440" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:pPr></w:p>` +
+        p("After");
+      const r = await render(page, body);
+      expect(r.pageCount).toBe(2);
+      expect(Math.abs(r.lines.find((l) => l.block === 20)!.top - r.P)).toBeLessThan(2);
+      await expectSettled();
+    });
+
+    const tall = [
+      {
+        name: "spaced heading, 0.5in bottom margin",
+        spacing: `<w:spacing w:before="480" w:after="0" w:line="480" w:lineRule="auto"/>`,
+        rPr: `<w:rPr><w:sz w:val="36"/></w:rPr>`,
+        bottom: 720,
+        lines: 18,
+      },
+      { name: "80pt line, 1in bottom margin", spacing: `<w:spacing w:before="0" w:after="0" w:line="1600" w:lineRule="exact"/>`, rPr: "", bottom: 1440, lines: 17 },
+    ];
+    for (const c of tall) {
+      it.skipIf(!hasPdftotext())(`prints the pages after a tall section-break paragraph as on screen (${c.name})`, async () => {
+        // 36pt lines: with these, the page break's page is full.
+        const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+        const margins = `<w:pgMar w:top="1440" w:right="1440" w:bottom="${c.bottom}" w:left="1440" w:header="0" w:footer="0" w:gutter="0"/>`;
+        const body =
+          Array.from({ length: c.lines }, (_, i) => p(`Line ${i}`, exact)).join("") +
+          `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>` +
+          `<w:p><w:pPr>${c.spacing}${c.rPr}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>${margins}</w:sectPr></w:pPr></w:p>` +
+          Array.from({ length: 60 }, (_, i) => p(`A${i}`, exact)).join("");
+        const { html, pages } = await printableHtml(page, buildDocx(body));
+        const ws = words(await printToPdf(browser, html));
+        const at = (t: string) => ws.find((w) => w.text === t)!;
+        // 18 lines of 36pt fit on each later page (1in top and bottom margins).
+        expect(pages).toBe(5);
+        expect(new Set(ws.map((w) => w.page)).size).toBe(pages);
+        expect(at("A0").page).toBe(1);
+        expect(Math.abs(at("A0").yMin - at("Line").yMin)).toBeLessThan(2);
+        expect(at("A40").page).toBe(3);
+        expect(Math.abs(at("A40").yMin - (at("A0").yMin + 4 * 36))).toBeLessThan(2);
+      }, 60_000);
+    }
   });
 
   it("breaks tables between rows that cannot split and keeps merged rows together", async () => {

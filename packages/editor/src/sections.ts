@@ -23,6 +23,35 @@ export function documentSections(doc: PMNode, finalSectPr: XElement | undefined)
   return out;
 }
 
+/** Inline content that draws nothing: range markers and comment anchors. */
+const UNSHOWN = new Set([
+  "w:bookmarkStart",
+  "w:bookmarkEnd",
+  "w:commentRangeStart",
+  "w:commentRangeEnd",
+  "w:commentReference",
+  "w:permStart",
+  "w:permEnd",
+  "w:moveFromRangeStart",
+  "w:moveFromRangeEnd",
+  "w:moveToRangeStart",
+  "w:moveToRangeEnd",
+]);
+
+/**
+ * Whether a paragraph only marks the end of a section: it carries the section
+ * break (its own w:sectPr) and has nothing to show. Word gives such a
+ * paragraph no page of its own after a page break, and no list number.
+ */
+export function endsSectionOnly(p: PMNode): boolean {
+  if (!getProp(p.attrs.pPr as PropList | null, "w:sectPr")) return false;
+  for (let i = 0; i < p.childCount; i++) {
+    const c = p.child(i);
+    if (c.type.name !== "opaque_inline" || !UNSHOWN.has((c.attrs.x as XElement).n)) return false;
+  }
+  return true;
+}
+
 export interface BodyBlock {
   /** The block node (a paragraph, table or opaque block — never a control). */
   node: PMNode;

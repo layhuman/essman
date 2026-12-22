@@ -15,18 +15,19 @@
  * Rules implemented: widow/orphan control (2 lines), keep with next, keep
  * lines together, page break before, page breaks (w:br type=page), section
  * breaks (nextPage/oddPage/evenPage), table rows kept whole (vertically
- * merged rows move together).
+ * merged rows move together). An empty section-break paragraph after a page
+ * break stays on the break's page, clipped to the room left in its body.
  */
 import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { getProp, getPropVal, attr, onOff, elements, type PropList, type XElement } from "@essman/ooxml";
 import type { DocumentContext } from "@essman/docx";
-import { noteReference } from "@essman/model";
+import { noteReference, pPrCss } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
-import { bodyBlocks } from "./sections.js";
+import { bodyBlocks, endsSectionOnly } from "./sections.js";
 import type { PageGeometry } from "./stylesheet.js";
 
 export interface PageMetrics {
@@ -38,7 +39,11 @@ export interface PageMetrics {
 
 export interface Spacer {
   pos: number;
-  kind: "block" | "inline" | "row" | "clip";
+  /**
+   * "fit" adds no space: it limits the paragraph at `pos` (an empty
+   * section-break paragraph carried over a page break) to `height`.
+   */
+  kind: "block" | "inline" | "row" | "clip" | "fit";
   height: number;
   /**
    * Inline and row spacers are split in two: `height` ends just before the
@@ -63,6 +68,8 @@ export interface Spacer {
    * instead (from the third value to the second, split at the paper edge).
    */
   zones?: number[];
+  /** "fit": its spacing, borders and line do not fit, so they are dropped. */
+  flat?: boolean;
 }
 
 export interface PageInfo {
@@ -126,8 +133,9 @@ export function paginationPlugin(host: PaginationHost): Plugin<PluginState> {
         if (!tr.docChanged) return old;
         // Keep spacers in place until the next layout pass, to avoid flicker.
         const spacers = old.spacers
-          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, -1), repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)) }))
-          .filter((s) => s.pos > 0 && s.pos < state.doc.content.size);
+          // A "fit" belongs to the node after `pos`, so it moves with what is inserted before it.
+          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, s.kind === "fit" ? 1 : -1), repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)) }))
+          .filter((s) => s.pos > 0 && s.pos < state.doc.content.size && (s.kind !== "fit" || carriable(state.doc.nodeAt(s.pos))));
         return { spacers, deco: spacerDecorations(state.doc, spacers) };
       },
     },
@@ -165,6 +173,16 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
       continue;
     }
     const h = s.height.toFixed(2);
+    if (s.kind === "fit") {
+      const node = doc.nodeAt(s.pos);
+      if (!carriable(node)) continue;
+      // ProseMirror removes a changed decoration's style properties from the
+      // element by name, so none here may be one the paragraph sets itself
+      // (its spacing, borders, line or font). "flat" overrides those by class.
+      const style = `box-sizing:border-box;min-height:0;max-height:${h}px;overflow:hidden`;
+      decos.push(Decoration.node(s.pos, s.pos + node!.nodeSize, { style, ...(s.flat && { class: "essman-fit-flat" }) }));
+      continue;
+    }
     const tail = s.tail ? s.tail.toFixed(2) : "";
     const cols = s.cols ?? 1;
     const opts = (side: number, part: string) => ({ side, key: `sp:${s.kind}:${part}:${h}:${tail}:${cols}`, ignoreSelection: true, marks: [] });
@@ -216,6 +234,17 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     }, { side: -1, key, ignoreSelection: true, marks: [] }));
   }
   return DecorationSet.create(doc, decos);
+}
+
+/** Whether `node` is a paragraph that can be carried over a page break (see paginate). */
+function carriable(node: PMNode | null): boolean {
+  return node?.type.name === "paragraph" && endsSectionOnly(node);
+}
+
+/** Height (pt) of a paragraph's vertical spacing and borders, as its CSS sets them. */
+function spacingAndBordersPt(pPr: PropList): number {
+  const css = pPrCss(pPr);
+  return ["padding-top", "padding-bottom", "border-top", "border-bottom"].reduce((h, name) => h + (parseFloat(css[name] ?? "") || 0), 0);
 }
 
 /** A non-editable copy of the table row at `pos`, as rendered. */
@@ -321,7 +350,7 @@ function sameZones(a: number[] | undefined, b: number[] | undefined): boolean {
 function sameSpacers(a: Spacer[], b: Spacer[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols || String(a[i].repeat ?? "") !== String(b[i].repeat ?? "") || !sameZones(a[i].zones, b[i].zones)) return false;
+    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols || a[i].flat !== b[i].flat || String(a[i].repeat ?? "") !== String(b[i].repeat ?? "") || !sameZones(a[i].zones, b[i].zones)) return false;
   }
   return true;
 }
@@ -445,7 +474,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   /** Rows whose footnote references were assigned page by page. */
   const splitRefs = new Set<Unit>();
   let section = 0;
-  let forceNext = false;
+  /** What makes the next unit start a page: a page break ending a paragraph, or a section break. */
+  let forceNext = null as "page" | "section" | null;
   let newSection = false;
 
   const newPage = () => {
@@ -507,8 +537,13 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const u = units[i];
     let { top, bottom } = measure(u);
     const pPr = u.pPr ?? [];
-    const forced = forceNext || (u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true);
-    forceNext = false;
+    const breakBefore = u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true;
+    // An empty section-break paragraph after a page break takes no page: it
+    // stays on the break's page (even past its last line) and the break
+    // applies to what follows.
+    const carried = forceNext === "page" && !breakBefore && u.kind === "p" && endsSectionOnly(u.node);
+    const forced = !carried && (forceNext !== null || breakBefore);
+    if (!carried) forceNext = null;
     const firstRow = u.table && u.pos === u.table.pos + 1;
     if (forced && top > pageStart(k) + EPS) {
       // Before a table, the spacer goes before the table (not inside it).
@@ -521,10 +556,10 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     if (pushToBody(u, top)) ({ top, bottom } = measure(u));
     u.top = top;
     u.page = k;
+    if (carried) fitCarried(u, top, bottom);
 
     if (u.kind === "p") {
-      const res = layoutParagraph(u, top, bottom);
-      if (res === "move") moveWhole(i, top);
+      if (!carried && layoutParagraph(u, top, bottom) === "move") moveWhole(i, top);
     } else {
       const own = refsIn(u, u.pos, u.end);
       if (bottom > limitWith(k, own) + EPS) {
@@ -556,9 +591,24 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const a = geoOf(section - 1);
       const b = geoOf(section);
       const resized = Math.abs(a.widthPt - b.widthPt) > 0.5 || Math.abs(a.heightPt - b.heightPt) > 0.5;
-      if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = true;
-      else newSection = false;
+      if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = "section";
+      // With a page break carried over, the page it starts is the new section's first.
+      else if (!carried) newSection = false;
     }
+  }
+
+  /**
+   * Keep a carried paragraph inside page k's body (above its footnotes): a box
+   * that crosses the paper edge prints on the next sheet and shifts every later
+   * line. The limit depends only on the paragraph's top and the page, never on
+   * its own height, so a second pass computes the same one.
+   */
+  function fitCarried(u: Unit, top: number, bottom: number) {
+    const room = Math.max(0, Math.min(limitWith(k), paperEnd(k) - scale) - top);
+    const flat = room < scale || spacingAndBordersPt(u.pPr ?? []) * PX * scale > room;
+    spacers.push({ pos: u.pos, kind: "fit", height: room / scale, ...(flat && { flat }) });
+    // What follows was measured below the paragraph at its current height.
+    offset += Math.min(0, (flat ? 0 : room) - (bottom - top));
   }
 
   /**
@@ -739,7 +789,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         if (forcedAt === undefined) return "ok";
         // Forced page break: what follows starts the next page.
         if (forcedAt >= end) {
-          forceNext = true;
+          forceNext = "page";
           return "ok";
         }
         addSpacer(forcedAt, "inline", caret(forcedAt, 1).top);
