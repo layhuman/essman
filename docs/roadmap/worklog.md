@@ -9,6 +9,10 @@ Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. For
 
 ---
 
+## 2026-12-22 L10 No blank page for an empty section break (Rickshaw, [GH-25](../items/GH-25.md))
+
+---
+
 ## 2026-12-22 L5 Different first page, and odd and even pages (Rickshaw, [GH-8](../items/GH-8.md))
 
 ---

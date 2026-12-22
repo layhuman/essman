@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-12-21. Owner: `@tnuocca-wen`.
+Last updated: 2026-12-22. Owner: `@tnuocca-wen`.
 
 Track progress by changing the **Status** column. Each item is one reviewable change (one commit or a small series). Statuses: `Todo`, `Decide` (waiting on an answer in [Open questions](#open-questions)), `Doing`, `Done (not deployed)`, `Staged`, `Live`, `Dropped`. What the last three mean here is in [platform-principles.md](../../.agents/rules/platform-principles.md).
 
@@ -43,7 +43,7 @@ Done before this roadmap existed: phase 1 (model, round trip, editor, collaborat
 | L7 | **Text columns.** Deferred by PD-5. [#11] | Decide |
 | L8 | **Wrapping around a picture's outline.** Deferred by PD-5. [#12] | Decide |
 | L9 | **Corpus leftovers:** three public test documents still have one or two lines outside the page body (`tdf143384`, `FDO77715`, `tdf81345`). [#10] | Todo |
-| L10 | **One public test document, `tdf170602_exportContext`, lays out to 18 pages where Word saved 17** (15 before `L1b`). Almost its whole body sits in a content control that starts with a cover page. Find where the extra page comes from (a section break, a page break after the cover page, spacing) and fix it with a synthetic test. [#25] | Todo |
+| L10 | **One public test document, `tdf170602_exportContext`, lays out to 18 pages where Word saved 17** (15 before `L1b`). Almost its whole body sits in a content control that starts with a cover page. Find where the extra page comes from (a section break, a page break after the cover page, spacing) and fix it with a synthetic test. [#25] | Staged |
 
 ## B. Bugs found in review
 
