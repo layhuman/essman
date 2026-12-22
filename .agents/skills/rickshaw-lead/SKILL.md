@@ -49,12 +49,12 @@ For each part, run `rickshaw part <ID> <number>`. It creates the worktree and pr
 - **A worker you can start yourself with your own tool:** give it the printed prompt. The worktree already exists, so do not let your tool create another.
 - **A worker in another tool:** give the user the prompt to paste, and tell them which folder to open. If that tool makes its own worktrees, add `--branch-only`.
 
-Then run `rickshaw wait <ID> --any` in the background and tell the user what you are waiting for. If you cannot wait in the background, ask the user to tell you when a worker stops.
+Then run `rickshaw wait <ID> --any` in the background and tell the user what you are waiting for. If you used `--worker`, also tell them that `rickshaw watch <ID>` in a terminal shows the work as it happens. If you cannot wait in the background, ask the user to tell you when a worker stops.
 
 | Exit code | Meaning | What to do |
 | :--- | :--- | :--- |
 | 0 | A part is ready, or all have landed | Review it |
-| 2 | A worker has a question | Answer it, or ask the user. Write the answer to a file outside the repository, run `rickshaw return <part> <file>`, and pass on the prompt, or add `--worker <name>` to start the worker again. If the worker stopped without a signal, read the log it names and `git status` in its worktree first: it may have run out of quota, or been refused a command it needs |
+| 2 | A worker has a question | Answer it, or ask the user. Write the answer to a file outside the repository, run `rickshaw return <part> <file>`, and pass on the prompt, or add `--worker <name>` to start the worker again. If the worker stopped without a signal, read the log it names and `git status` in its worktree first: it may have run out of quota, or been refused a command it needs. If the work is finished and only the commit was refused, commit it in its worktree, run `rickshaw done` there, and review it as usual |
 | 3 | Time ran out | Ask the user whether the worker is still going, then wait again |
 
 ## 5. Review and merge each part
@@ -79,4 +79,4 @@ Unrelated items each get their own branch and pull request. To test them togethe
 
 When everything the user chose is finished, say so and suggest starting the next item in a new session, because a fresh session works better than a long one. If the user would rather continue here, continue.
 
-<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. 6608bf660277 -->
+<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. a75303929bd9 -->
