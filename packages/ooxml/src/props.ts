@@ -44,6 +44,41 @@ export const TBLPR_ORDER = order([
   "tblCaption", "tblDescription", "tblPrChange",
 ]);
 
+/** CT_SectPr child order (§17.6.17). Header and footer references may interleave. */
+export const SECTPR_ORDER = order([
+  "headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar",
+  "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote",
+  "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange",
+]);
+
+/** CT_Settings child order (§17.15.1.78). */
+export const SETTINGS_ORDER = order([
+  "writeProtection", "view", "zoom", "removePersonalInformation", "removeDateAndTime",
+  "doNotDisplayPageBoundaries", "displayBackgroundShape", "printPostScriptOverText",
+  "printFractionalCharacterWidth", "printFormsData", "embedTrueTypeFonts", "embedSystemFonts",
+  "saveSubsetFonts", "saveFormsData", "mirrorMargins", "alignBordersAndEdges",
+  "bordersDoNotSurroundHeader", "bordersDoNotSurroundFooter", "gutterAtTop", "hideSpellingErrors",
+  "hideGrammaticalErrors", "activeWritingStyle", "proofState", "formsDesign", "attachedTemplate",
+  "linkStyles", "stylePaneFormatFilter", "stylePaneSortMethod", "documentType", "mailMerge",
+  "revisionView", "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection",
+  "autoFormatOverride", "styleLockTheme", "styleLockQFSet", "defaultTabStop", "autoHyphenation",
+  "consecutiveHyphenLimit", "hyphenationZone", "doNotHyphenateCaps", "showEnvelope",
+  "summaryLength", "clickAndTypeStyle", "defaultTableStyle", "evenAndOddHeaders",
+  "bookFoldRevPrinting", "bookFoldPrinting", "bookFoldPrintingSheets",
+  "drawingGridHorizontalSpacing", "drawingGridVerticalSpacing", "displayHorizontalDrawingGridEvery",
+  "displayVerticalDrawingGridEvery", "doNotUseMarginsForDrawingGridOrigin",
+  "drawingGridHorizontalOrigin", "drawingGridVerticalOrigin", "doNotShadeFormData",
+  "noPunctuationKerning", "characterSpacingControl", "printTwoOnOne", "strictFirstAndLastChars",
+  "noLineBreaksAfter", "noLineBreaksBefore", "savePreviewPicture", "doNotValidateAgainstSchema",
+  "saveInvalidXml", "ignoreMixedContent", "alwaysShowPlaceholderText", "doNotDemarcateInvalidXml",
+  "saveXmlDataOnly", "useXSLTWhenSaving", "saveThroughXslt", "showXMLTags",
+  "alwaysMergeEmptyNamespace", "updateFields", "hdrShapeDefaults", "footnotePr", "endnotePr",
+  "compat", "docVars", "rsids", "mathPr", "attachedSchema", "themeFontLang", "clrSchemeMapping",
+  "doNotIncludeSubdocsInStats", "doNotAutoCompressPictures", "forceUpgrade", "captions",
+  "readModeInkLockDown", "smartTagType", "schemaLibrary", "shapeDefaults", "doNotEmbedSmartTags",
+  "decimalSymbol", "listSeparator",
+]);
+
 export function getProp(list: PropList | null | undefined, name: string): XElement | undefined {
   if (!list) return undefined;
   for (const p of list) if (p.n === name) return p;

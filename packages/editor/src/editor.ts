@@ -18,12 +18,12 @@ import { ySyncPlugin, yCursorPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, 
 import type { Awareness } from "y-protocols/awareness";
 import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
-  type ListKind, type ParsedXml, type PropList,
+  type ListKind, type ParsedXml, type PropList, type XElement,
 } from "@essman/ooxml";
 import { schema, restoreAtomMarks } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
-  addHeaderFooterPart, withStoryReference, setFinalSectPr,
+  addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
 import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
@@ -699,8 +699,19 @@ export class EssmanEditor implements C.CommandHost {
     const d = this.documentState;
     const { part, rId } = addHeaderFooterPart(d, kind);
     const target = type === "default" ? 0 : section;
-    if (target >= layout.sections.length - 1) {
-      setFinalSectPr(d, withStoryReference(this.ctx.sectPr, kind, type, rId));
+    this.updateSectionProps(target, layout.sections.length, (sectPr) => withStoryReference(sectPr, kind, type, rId));
+    this.refreshContext();
+    return part;
+  }
+
+  /**
+   * Rewrite the w:sectPr of section `target` of `count`: the body's final one,
+   * or the one in the paragraph that ends the section. The caller refreshes
+   * the context afterwards.
+   */
+  private updateSectionProps(target: number, count: number, update: (sectPr: XElement | undefined) => XElement) {
+    if (target >= count - 1) {
+      setFinalSectPr(this.documentState, update(this.ctx.sectPr));
     } else {
       // A section ending at a paragraph: its w:sectPr is in that paragraph's
       // properties — inside a content control too (the shared walk, sections.ts).
@@ -715,14 +726,88 @@ export class EssmanEditor implements C.CommandHost {
       }
       if (at >= 0) {
         const node = this.view.state.doc.nodeAt(at)!;
-        const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? withStoryReference(e, kind, type, rId) : e));
-        // Word stores the reference in the paragraph's own properties, inside
-        // the control: bookkeeping a content lock would refuse (sdt.ts).
+        const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? update(e) : e));
+        // Word stores section properties in the paragraph's own properties,
+        // inside the control: bookkeeping a content lock would refuse (sdt.ts).
         this.view.dispatch(allowLockedContent(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false)));
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Different first page, odd and even pages
+  // -------------------------------------------------------------------------
+
+  /**
+   * Whether section `section` (0-based) has a different first page. Defaults to
+   * the section of the open header/footer, or else of the cursor.
+   */
+  differentFirstPage(section = this.currentSection()): boolean {
+    const sectPr = documentSections(this.view.state.doc, this.ctx.sectPr)[section];
+    return sectionInfo(this.documentState, sectPr).titlePg;
+  }
+
+  /**
+   * Switch "Different first page" for a section (omit `on` to toggle).
+   * Switching it off keeps the first-page header and footer for later. Returns
+   * false in a read-only editor or if there is no such section.
+   */
+  setDifferentFirstPage(on?: boolean, section = this.currentSection()): boolean {
+    if (this.opts.editable === false) return false;
+    const count = documentSections(this.view.state.doc, this.ctx.sectPr).length;
+    if (!Number.isInteger(section) || section < 0 || section >= count) return false;
+    const current = this.differentFirstPage(section);
+    const next = on ?? !current;
+    if (next !== current) this.changePageSetting(() => this.updateSectionProps(section, count, (sectPr) => withTitlePg(sectPr, next)));
+    return true;
+  }
+
+  /** Whether odd and even pages have different headers and footers. */
+  get evenAndOddHeaders(): boolean {
+    return this.ctx.evenAndOddHeaders;
+  }
+
+  /**
+   * Switch "Different odd and even pages" for the document (omit `on` to
+   * toggle). Switching it off keeps the even-page headers and footers for
+   * later. Returns false in a read-only editor.
+   */
+  setEvenAndOddHeaders(on?: boolean): boolean {
+    if (this.opts.editable === false) return false;
+    const next = on ?? !this.evenAndOddHeaders;
+    if (next !== this.evenAndOddHeaders) this.changePageSetting(() => setEvenAndOddHeaders(this.documentState, next));
+    return true;
+  }
+
+  /** The section of the open header/footer, or else of the body cursor. */
+  private currentSection(): number {
+    if (this.story && this.lastLayout) {
+      const slot = this.frames?.slotAt(this.lastLayout, this.story.target.page, this.story.target.kind);
+      if (slot) return slot.section;
+    }
+    const { doc, selection } = this.view.state;
+    const blocks = bodyBlocks(doc);
+    const at = blocks.find((b) => selection.$from.pos < b.pos + b.node.nodeSize) ?? blocks[blocks.length - 1];
+    return at?.section ?? 0;
+  }
+
+  /** The reference type (default, first, even) of the header/footer being edited. */
+  private storySlotType(): HeaderFooterType | undefined {
+    if (!this.story || !this.lastLayout) return undefined;
+    // The last layout's section properties are stale until pagination runs again.
+    const layout = { ...this.lastLayout, sections: documentSections(this.view.state.doc, this.ctx.sectPr) };
+    return this.frames?.slotAt(layout, this.story.target.page, this.story.target.kind)?.type;
+  }
+
+  /** Apply a change to which headers and footers pages show, and redraw. */
+  private changePageSetting(change: () => void) {
+    const before = this.storySlotType();
+    change();
     this.refreshContext();
-    return part;
+    // The edited page now shows another header/footer.
+    if (this.storySlotType() !== before) this.closeHeaderFooter(false);
+    this.opts.onChange?.(this);
+    this.opts.onUpdate?.(this);
   }
 
   /**
@@ -842,6 +927,8 @@ export class EssmanEditor implements C.CommandHost {
     editHeader: (page = 0) => this.editHeaderFooter("header", page),
     editFooter: (page = 0) => this.editHeaderFooter("footer", page),
     closeHeaderFooter: () => this.closeHeaderFooter(),
+    differentFirstPage: (on?: boolean, section?: number) => this.setDifferentFirstPage(on, section),
+    evenAndOddHeaders: (on?: boolean) => this.setEvenAndOddHeaders(on),
     table: (rows: number, cols: number) => this.exec(C.insertTable(this, rows, cols)),
     image: (bytes: Uint8Array, ext: string, widthPx: number, heightPx: number) => this.exec(C.insertImage(this, bytes, ext, widthPx, heightPx)),
     link: (href: string | null) => this.exec(C.setLink(this, href)),
