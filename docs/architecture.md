@@ -126,7 +126,9 @@ result is compared with the current spacers so a settled layout does not
 redraw. The pass applies page breaks, section breaks, page-break-before,
 keep-with-next chains, keep-lines-together and widow/orphan control (with
 binary search over `coordsAtPos` to find line boundaries). Vertically merged
-rows are moved as a group.
+rows are moved as a group. An empty section-break paragraph that follows a
+page break takes no page of its own: it stays on the break's page, clipped to
+the room left in that page's body, so it never crosses the paper edge in print.
 
 Tables continue across pages the way Word's do:
 
