@@ -586,7 +586,12 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     if (u.sectPr) {
       section++;
       newSection = true;
-      const type = attr(elements(u.sectPr).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
+      // In OOXML, w:type says how its own section starts, and a paragraph's
+      // w:sectPr describes the section that ends here, so a break takes its
+      // type from the section that starts after it: sections[section]. The
+      // last section is the body's final w:sectPr (which some documents lack),
+      // and a missing section or w:type means nextPage.
+      const type = attr(elements(sections[section]).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
       // A continuous break to a different page size or orientation starts a new page (as in Word).
       const a = geoOf(section - 1);
       const b = geoOf(section);
