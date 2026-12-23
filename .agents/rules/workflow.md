@@ -11,7 +11,8 @@ Items are built with **Rickshaw**: the `rickshaw` command and the `rickshaw-*` s
 3. **Repository profile:** [platform-principles.md](platform-principles.md) and the rule files and how-to skills it links. The repository's gates, shared libraries, frameworks and commands live there, never in this file or the core skills (the seam is described in the `sync-agent-docs` skill).
 4. **ADRs:** [docs/adr/](../../docs/adr/). Permanent architectural and domain rules.
 5. **Decisions:** [docs/decisions.md](../../docs/decisions.md). Product, UX and workflow decisions the user has made. Read it before asking the user anything.
-6. **Plans and ideas:** governed by [docs/DOCUMENTATION_STANDARD.md](../../docs/DOCUMENTATION_STANDARD.md).
+6. **Ideas:** `docs/ideas/`; its [README](../../docs/ideas/README.md) is the index and holds the statuses.
+7. **Plans:** governed by [docs/DOCUMENTATION_STANDARD.md](../../docs/DOCUMENTATION_STANDARD.md).
 
 An older queue or log that the profile names is history: do not take work from it or write to it.
 
@@ -19,7 +20,7 @@ An older queue or log that the profile names is history: do not take work from i
 
 | Skill | When to use |
 | :--- | :--- |
-| `idea` | Exploring a thought before deciding to build it. Changes no code and no tracker items |
+| `rickshaw-idea` | Optional: exploring an idea, or trying it out in an experiment, before there is an item |
 | `rickshaw-intake` | New work, bugs or feedback go into the tracker |
 | `rickshaw-lead` | Planning and building an item, up to the merged pull request |
 | `rickshaw-worker` | Building one part of an item for a lead |
@@ -82,6 +83,7 @@ ADRs are permanent, items are not. Write one before the code for a cross-cutting
 The user delegated this decision; follow it exactly.
 
 - **Items:** the lead and its workers commit on the item's own branches without asking, as soon as a step is complete and its checks pass. The lead merges its workers' `ready/` branches whole, after reviewing them.
+- **Experiments:** the agent commits on a `try/` branch without asking. Such a branch is never merged; `rickshaw start <ID> --from <name>` turns it into an item.
 - **Everything else,** direct edits included, is committed only when the user approves.
 - **Never push, open a pull request or merge into `main` without the user's approval.**
 - **Message:** `type(scope): <ID> summary` for an item, such as `fix(api): GH-24 reject expired tokens`, and `type(scope): summary` otherwise. The body says what changed and why, wrapped at 72 columns.

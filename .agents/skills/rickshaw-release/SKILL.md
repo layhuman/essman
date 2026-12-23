@@ -21,4 +21,4 @@ The project's own rules (`AGENTS.md` and what it links) add to this skill, for e
 
 If a deployment was rolled back, ask the user what is running now, and move the affected items back with `rickshaw move <ID> Merged`, or Staged. An issue that was closed by Live has to be reopened in the tracker as well.
 
-<!-- Installed by rickshaw 0.3.0. Do not edit: changes are lost on upgrade. c6c6c2e5d5e4 -->
+<!-- Installed by rickshaw 0.5.0. Do not edit: changes are lost on upgrade. c6c6c2e5d5e4 -->

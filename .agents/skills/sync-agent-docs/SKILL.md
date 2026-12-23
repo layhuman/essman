@@ -23,7 +23,7 @@ Rules: [workflow.md](../../rules/workflow.md) (Definition of Done: an agent-faci
 
 ## The seam (core vs. profile)
 
-- **Core** files are liftable verbatim into another repository: `workflow.md` and the skills `idea`, `edit`, `review`, `ui-check`, `verify`, `commit`, `sync-agent-docs`.
+- **Core** files are liftable verbatim into another repository: `workflow.md` and the skills `edit`, `review`, `ui-check`, `verify`, `commit`, `sync-agent-docs`.
 - **Profile** files are rewritten per repository: `platform-principles.md`, `ui-ux.md`, `mcp-servers.md`, the skills `schema-change` and `fidelity-check`, the gate's path map, and `.rickshaw/project.json`.
 - **Installed** files belong to Rickshaw: the `rickshaw-*` skills and their wrappers. The rules on size and single statements below do not apply to them.
 - **A core file never names** this repository's source paths, frameworks, services, test or build commands, ADR numbers, or tracker keys. It names a slot instead ("the shared libraries the profile names", "the profile's `schema-change` skill").
