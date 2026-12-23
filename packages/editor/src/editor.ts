@@ -6,7 +6,7 @@
  *   const docx = editor.exportDocx();
  */
 import { EditorState, type Command, type Plugin, TextSelection, NodeSelection, Selection } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { EditorView, type Decoration } from "prosemirror-view";
 import { type Node as PMNode } from "prosemirror-model";
 import { keymap } from "prosemirror-keymap";
 import { history, undo as pmUndo, redo as pmRedo, undoDepth, redoDepth } from "prosemirror-history";
@@ -20,13 +20,13 @@ import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
   type ListKind, type ParsedXml, type PropList, type XElement,
 } from "@essman/ooxml";
-import { schema, restoreAtomMarks } from "@essman/model";
+import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
-import { documentSections, columnFrame, bodyBlocks } from "./sections.js";
+import { documentSections, columnFrame, bodyBlocks, anchorFrameOf } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
 import { PageFrames } from "./pages.js";
@@ -34,7 +34,7 @@ import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } fro
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
-import { opaqueInlineView, BROWSER_IMAGE } from "./nodeviews.js";
+import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer } from "./clipboard.js";
 import * as C from "./commands.js";
@@ -362,9 +362,32 @@ export class EssmanEditor implements C.CommandHost {
         if (this.story && this.story.target.page >= result.pages.length) this.closeHeaderFooter(false);
         this.story?.place();
         this.frames?.render(result);
+        this.placeBodyPictures(result);
         this.opts.onLayout?.(this);
       },
     };
+  }
+
+  /**
+   * Move the body's pictures positioned on the page or its margins to their
+   * page: the one their paragraph starts on, plus the page breaks inside the
+   * paragraph before them.
+   */
+  private placeBodyPictures(layout: LayoutResult) {
+    const sheet = this.page.getBoundingClientRect();
+    const scale = this.page.offsetHeight ? sheet.height / this.page.offsetHeight || 1 : 1;
+    placePageAnchors(this.view.dom, (el) => {
+      const para = el.closest("p");
+      if (!para) return undefined;
+      const top = (para.getBoundingClientRect().top - sheet.top) / scale;
+      let k = layout.pages.length - 1;
+      while (k > 0 && layout.pages[k].top > top + 1) k--;
+      for (const spacer of para.querySelectorAll(".essman-spacer-inline")) {
+        if (spacer.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) k++;
+      }
+      const page = layout.pages[Math.min(k, layout.pages.length - 1)];
+      return { page: page.geometry, paperTop: sheet.top + page.top * scale };
+    });
   }
 
   private tabStyleEl?: HTMLStyleElement;
@@ -507,8 +530,16 @@ export class EssmanEditor implements C.CommandHost {
     return this.ctx;
   }
 
+  /** The width of the text column at the cursor, or of the page whose header or footer is being edited. */
   contentWidthPt(): number {
-    return this.geometry.widthPt - this.geometry.marginLeftPt - this.geometry.marginRightPt;
+    return anchorFrameOf(this.cursorGeometry()).contentWidthPt;
+  }
+
+  private cursorGeometry(): PageGeometry {
+    if (this.story) return this.lastLayout?.pages[this.story.target.page]?.geometry ?? this.geometry;
+    const { doc, selection } = this.view.state;
+    const block = bodyBlocks(doc).filter((b) => b.pos <= selection.from).pop();
+    return block ? sectionGeometry(documentSections(doc, this.ctx.sectPr)[block.section]) : this.geometry;
   }
 
   addList(kind: ListKind): string {
@@ -541,9 +572,10 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   /** @internal Used by the picture node view. */
-  anchorFrame() {
-    const g = this.geometry;
-    return { contentWidthPt: g.widthPt - g.marginLeftPt - g.marginRightPt, marginLeftPt: g.marginLeftPt, pageWidthPt: g.widthPt };
+  anchorFrame(decorations: readonly Decoration[]): AnchorFrame {
+    // The layout plugin gives each floating picture its section's frame (layout.ts).
+    const own = decorations.find((d) => d.spec.pageWidthPt !== undefined);
+    return own ? (own.spec as AnchorFrame) : anchorFrameOf(this.geometry);
   }
 
   mediaUrl(rId: string): string | undefined {

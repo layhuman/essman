@@ -90,7 +90,17 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   package. Anchored pictures (`wp:anchor`) are placed by `@essman/model`'s
   `anchorCss`: square/tight/through wrapping becomes a CSS float, top-and-bottom
   a block, and no wrapping an absolutely positioned box (behind text uses a
-  negative `z-index` inside the editor's own stacking context).
+  negative `z-index` inside the editor's own stacking context). Each floating
+  picture is placed against its own section and page: in the body the layout
+  plugin puts the section's column and page on the picture as a decoration; a
+  header or footer uses the page it is drawn on. Once laid out, pictures
+  positioned vertically on the page or its margins are moved there: a body
+  picture's page is the one its paragraph starts on, plus the page breaks
+  inside the paragraph before it. A body picture without wrapping keeps an
+  empty element in its line and positions a box inside it, because pagination
+  measures the node's element to find the text around it. New tables and
+  pictures take the width of the section at the cursor, or of the page whose
+  header or footer is being edited.
 - **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
   stable id. After layout, `fitTabs` measures where each tab starts and writes
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
@@ -219,6 +229,9 @@ is inset to its section's text column with `--es-l` / `--es-r` (sections.ts;
 tables use them in their margins, cells reset them). The blocks inside a
 content control carry the insets, the control itself never: custom properties
 are inherited, so the same values may be set again deeper down.
+Anything sized or placed by a page (floating pictures, new tables and
+pictures) takes the geometry of its own section or page, never the body's
+final section (see "Pictures").
 
 ## Printing and PDF
 

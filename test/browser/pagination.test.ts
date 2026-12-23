@@ -1451,3 +1451,331 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect((page as Page & { errors: string[] }).errors).toEqual([]);
   });
 });
+
+describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromium)", () => {
+  let browser: Browser;
+  let page: Page;
+  beforeAll(async () => {
+    browser = await launch();
+    page = await openPage(browser);
+  }, 60_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  /** A landscape section with 36pt margins; buildDocx's final section is portrait Letter with 72pt ones. */
+  const LANDSCAPE = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>`;
+  const r = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+  const para = (runs: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}${runs}</w:p>`;
+  const PAGE_BREAK = `<w:r><w:br w:type="page"/></w:r>`;
+  const emu = (pt: number) => `<wp:posOffset>${pt * 12700}</wp:posOffset>`;
+  const align = (a: string) => `<wp:align>${a}</wp:align>`;
+  const front = (o: Parameters<typeof anchorRun>[0]) => anchorRun({ wrap: "<wp:wrapNone/>", sizePt: 50, ...o });
+  /** Check 1's pictures, each in its own paragraph. */
+  const across = () => [
+    front({ hFrom: "page", h: emu(20) }),
+    front({ hFrom: "page", h: align("right") }),
+    front({ hFrom: "margin", h: align("right") }),
+    front({ hFrom: "column", h: align("right") }),
+  ].map((a) => para(a + r("Across")) + para(r("gap")) + para(r("gap")) + para(r("gap"))).join("");
+  /** Check 4's pictures: 20pt from the page's top, at the bottom of the page, at the bottom of the margin. */
+  const down = () =>
+    front({ hFrom: "page", h: emu(20), vFrom: "page", v: emu(20) }) +
+    front({ hFrom: "page", h: emu(100), vFrom: "page", v: align("bottom") }) +
+    front({ hFrom: "page", h: emu(180), vFrom: "margin", v: align("bottom") });
+
+  interface Pic { page: number; left: number; right: number; top: number; bottom: number }
+
+  async function open(docx: Uint8Array, opts: Record<string, string> = {}): Promise<void> {
+    await page.evaluate(
+      async ({ b64, opts }) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const ed = new E.EssmanEditor(m, { document: E.importDocx(bytes), ...opts });
+        (window as any).ed = ed;
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+      },
+      { b64: Buffer.from(docx).toString("base64"), opts },
+    );
+  }
+
+  /** The body's floating pictures in document order: their page, and distances (pt) from the paper's edges. */
+  const pictures = (): Promise<Pic[]> =>
+    page.evaluate(() => {
+      const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+      return [...document.querySelectorAll(".essman-page > .ProseMirror .essman-anchor")].map((el) => {
+        const b = el.getBoundingClientRect();
+        const mid = b.top + b.height / 2;
+        const k = frames.findIndex((f) => mid >= f.top && mid <= f.bottom);
+        const f = frames[k];
+        return { page: k, left: (b.left - f.left) * 0.75, right: (f.right - b.right) * 0.75, top: (b.top - f.top) * 0.75, bottom: (f.bottom - b.bottom) * 0.75 };
+      });
+    });
+
+  /** The page each paragraph text starting with `mark` is drawn on. */
+  const pagesOf = (mark: string): Promise<number[]> =>
+    page.evaluate((mark) => {
+      const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+      const walker = document.createTreeWalker(document.querySelector(".essman-page > .ProseMirror")!, NodeFilter.SHOW_TEXT);
+      const out: number[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        for (let i = n.textContent!.indexOf(mark); i >= 0; i = n.textContent!.indexOf(mark, i + 1)) {
+          const range = document.createRange();
+          range.setStart(n, i);
+          range.setEnd(n, i + mark.length);
+          const b = range.getBoundingClientRect();
+          out.push(frames.findIndex((f) => b.top >= f.top - 1 && b.bottom <= f.bottom + 1));
+        }
+      }
+      return out;
+    }, mark);
+
+  const near = (actual: number, expected: number, what: string) => expect(Math.abs(actual - expected), `${what}: ${actual.toFixed(2)}, expected ${expected}`).toBeLessThanOrEqual(1);
+  const expectAcross = (pics: Pic[], margin: number, what: string) => {
+    near(pics[0].left, 20, `${what}, 20pt from the page's left`);
+    near(pics[1].right, 0, `${what}, right of the page`);
+    near(pics[2].right, margin, `${what}, right of the margin`);
+    near(pics[3].right, margin, `${what}, right of the column`);
+  };
+
+  it("places a picture without wrapping horizontally on its own section's page", async () => {
+    await open(buildDocx(across() + para(r("End"), LANDSCAPE) + across()));
+    const pics = await pictures();
+    expect(pics.length).toBe(8);
+    expectAcross(pics.slice(0, 4), 36, "landscape");
+    expectAcross(pics.slice(4), 72, "portrait");
+  });
+
+  it("places the column's pictures by their section in web layout", async () => {
+    await open(buildDocx(across() + para(r("End"), LANDSCAPE) + across()), { layout: "web" });
+    // Distance from each picture's right edge to its paragraph's right edge (its text column).
+    const right = await page.evaluate(() =>
+      [...document.querySelectorAll(".essman-anchor")].map((a) => (a.closest("p")!.getBoundingClientRect().right - a.getBoundingClientRect().right) * 0.75));
+    near(right[3], 0, "right of the column, landscape");
+    near(right[7], 0, "right of the column, portrait");
+  });
+
+  it("wraps text around a picture at its own section's margins", async () => {
+    const square = (h: string) => para(anchorRun({ hFrom: "margin", h, sizePt: 50 }) + r(text(1, 60)));
+    const both = square(align("right")) + square(align("center"));
+    await open(buildDocx(both + para(r("End"), LANDSCAPE) + both));
+    const pics = await pictures();
+    near(pics[0].right, 36, "right-aligned, landscape");
+    near(pics[1].left, (792 - 50) / 2, "centred, landscape");
+    near(pics[2].right, 72, "right-aligned, portrait");
+    near(pics[3].left, (612 - 50) / 2, "centred, portrait");
+  });
+
+  it("moves pictures at once when a section break is added or removed, as when reopened", async () => {
+    const before = para(front({ hFrom: "page", h: align("right") }) + r("Across")) + para(anchorRun({ hFrom: "margin", h: align("center"), sizePt: 50 }) + r(text(2, 40)));
+    const after = para(front({ hFrom: "margin", h: align("right") }) + r("After"));
+    const two = buildDocx(before + para(r("End"), LANDSCAPE) + after);
+    const one = buildDocx(before + para(r("End")) + after);
+    const places = async () => (await pictures()).map((p) => [p.page, Math.round(p.left), Math.round(p.right)]);
+    await open(two);
+    const reopenedTwo = await places();
+    await open(one);
+    const reopenedOne = await places();
+    expect(reopenedOne).not.toEqual(reopenedTwo);
+
+    await open(two);
+    /** Add or remove the break on the paragraph "End". */
+    const setBreak = (on: boolean) =>
+      page.evaluate(async (on) => {
+        const ed = (window as any).ed;
+        const { state } = ed.view;
+        let at = -1;
+        state.doc.forEach((n: any, pos: number) => { if (n.textContent === "End") at = pos; });
+        const node = state.doc.nodeAt(at);
+        const saved = ((window as any).sectPr ??= node.attrs.pPr.find((e: any) => e.n === "w:sectPr"));
+        const pPr = node.attrs.pPr?.filter((e: any) => e.n !== "w:sectPr") ?? [];
+        ed.view.dispatch(state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr: on ? [...pPr, saved] : pPr }));
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+      }, on);
+    await page.evaluate(() => delete (window as any).sectPr);
+    await setBreak(false);
+    expect(await places()).toEqual(reopenedOne);
+    await setBreak(true);
+    expect(await places()).toEqual(reopenedTwo);
+    near((await pictures())[0].right, 0, "right of the landscape page, with the break back");
+  });
+
+  /** Check 4's assertions for the three pictures of one `down()`. */
+  const expectDown = (pics: Pic[], on: number, marginBottom: number, what: string) => {
+    for (const p of pics) expect(p.page, `${what}: page`).toBe(on);
+    near(pics[0].top, 20, `${what}, 20pt from the page's top`);
+    near(pics[1].bottom, 0, `${what}, bottom of the page`);
+    near(pics[2].bottom, marginBottom, `${what}, bottom of the margin`);
+  };
+  /** A paragraph long enough to continue on the next page, its pictures near its end. */
+  const continued = () => para(r(text(5, 1200)) + down() + r("MARK continued " + text(6, 20)));
+
+  for (const sections of [1, 2]) {
+    it(`places a picture without wrapping vertically on its page (${sections} section${sections > 1 ? "s" : ""})`, async () => {
+      const part = () =>
+        para(down() + r("MARK plain")) +
+        para(r(text(3, 30))) +
+        para(r("Before the break") + PAGE_BREAK + down() + r("MARK broken")) +
+        fill(1) +
+        continued();
+      const body = sections === 1 ? part() : part() + para(r("End"), LANDSCAPE) + part();
+      await open(buildDocx(body));
+      const pics = await pictures();
+      const on = await pagesOf("MARK");
+      const starts = await pagesOf("Before the break");
+      expect(pics.length).toBe(9 * sections);
+      expect(on.length).toBe(3 * sections);
+      const margins = sections === 1 ? [72] : [36, 72];
+      margins.forEach((margin, s) => {
+        expect(on[3 * s + 1], "the break moves the pictures on").toBe(starts[s] + 1);
+        ["plain", "after a page break", "continued"].forEach((what, i) => {
+          expectDown(pics.slice(9 * s + 3 * i, 9 * s + 3 * i + 3), on[3 * s + i], margin, `section ${s + 1}, ${what}`);
+        });
+      });
+      // The moved pictures do not move the page breaks: the text alone breaks in the same places.
+      const breaks = () => page.evaluate(() => {
+        const top = document.querySelector(".essman-frame")!.getBoundingClientRect().top;
+        return [...document.querySelectorAll(".essman-spacer")].map((s) => [Math.round(s.getBoundingClientRect().top - top), Math.round(s.getBoundingClientRect().height)]);
+      });
+      const withPictures = await breaks();
+      await open(buildDocx(body.replaceAll(down(), "")));
+      expect(withPictures).toEqual(await breaks());
+    });
+  }
+
+  it("takes no blank page for a picture without wrapping between a page break and its text", async () => {
+    // 100pt down, the picture is well away from the text it follows the break with.
+    const broken = (k: number) => para(PAGE_BREAK + front({ h: emu(200), v: emu(100) }) + r(`MARK ${k}`));
+    await open(buildDocx(para(r("Start")) + [1, 2, 3, 4].map(broken).join("")));
+    expect(await page.evaluate(() => (window as any).ed.pageCount)).toBe(5);
+    expect(await pagesOf("MARK")).toEqual([1, 2, 3, 4]);
+  });
+
+  for (const [what, picture] of [["an inline picture", inlineRun(50)], ["a picture without wrapping", front({ h: emu(200) })]] as const) {
+    it(`drags ${what} to another paragraph once it is selected`, async () => {
+      const gaps = para(r("gap")).repeat(5);
+      await open(buildDocx(para(picture + r("Source")) + gaps + para(r("Target paragraph"))));
+      /** The index of the paragraph holding the picture. */
+      const holder = () =>
+        page.evaluate(() => {
+          let at = -1;
+          (window as any).ed.view.state.doc.forEach((n: any, _pos: number, i: number) => n.descendants((c: any) => { if (c.type.name === "opaque_inline") at = i; }));
+          return at;
+        });
+      const selected = () =>
+        page.evaluate(() => ({
+          outlined: document.querySelectorAll(".essman-page > .ProseMirror .ProseMirror-selectednode").length,
+          draggable: document.querySelector<HTMLElement>(".essman-page > .ProseMirror .essman-picture")!.draggable,
+        }));
+      expect(await holder()).toBe(0);
+      const from = (await page.locator(".essman-page > .ProseMirror .essman-picture img").boundingBox())!;
+      const to = (await page.locator(".essman-page > .ProseMirror p", { hasText: "Target" }).boundingBox())!;
+      const [x, y] = [from.x + from.width / 2, from.y + from.height / 2];
+      await page.mouse.click(x, y);
+      expect((await selected()).outlined).toBe(1);
+      // Not a double click.
+      await page.waitForTimeout(600);
+      // A second click leaves it selected.
+      await page.mouse.click(x, y);
+      expect((await selected()).outlined).toBe(1);
+      await page.waitForTimeout(600);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 30, to.y + to.height / 2, { steps: 10 });
+      await page.mouse.up();
+      expect(await holder()).toBe(6);
+      // Deselected, the picture is neither outlined nor draggable.
+      await page.mouse.click(to.x + to.width - 5, to.y + to.height / 2);
+      expect(await selected()).toEqual({ outlined: 0, draggable: false });
+    });
+  }
+
+  it("places a picture after a page break on an exactly full page", async () => {
+    // 648pt of body (Letter, 1in margins) holds exactly 27 lines of 24pt.
+    const line = `<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>`;
+    const body = Array.from({ length: 26 }, (_, i) => para(r(`Line ${i}`), line)).join("") + para(r("Last") + PAGE_BREAK + down() + r("MARK full"), line);
+    await open(buildDocx(body));
+    const pics = await pictures();
+    expectDown(pics, (await pagesOf("MARK"))[0], 72, "full page");
+    expect((await pagesOf("MARK"))[0]).toBe(1);
+  });
+
+  it.skipIf(!hasPdftotext())("prints vertically placed pictures where the screen shows them", async () => {
+    const part = para(down() + r("MARK plain")) + para(r("Before the break") + PAGE_BREAK + down() + r("MARK broken"));
+    const docx = buildDocx(part + para(r("End"), LANDSCAPE) + part);
+    await open(docx);
+    const screen = await pictures();
+    const pages = (await pagesOf("MARK")).flatMap((k) => [k, k, k]);
+    expect(screen.map((p) => p.page)).toEqual(pages);
+    const { html } = await printableHtml(page, docx);
+    const pdf = await printToPdf(browser, html);
+    const red = ([r, g, b]: number[]) => r > 200 && g < 160 && b < 160;
+    screen.forEach((p, i) => {
+      expect(red(pixelAt(pdf, p.page, p.left + 3, p.top + 3)), `picture ${i + 1}, top left`).toBe(true);
+      expect(red(pixelAt(pdf, p.page, p.left + 47, p.top + 47)), `picture ${i + 1}, bottom right`).toBe(true);
+    });
+    for (const [i, p] of screen.entries()) near(p.top, i % 3 === 0 ? 20 : (i < 6 ? 612 : 792) - 50 - (i % 3 === 1 ? 0 : i < 6 ? 36 : 72), `picture ${i + 1}, top`);
+  }, 60_000);
+
+  /** `docx` with the final section's header references on the first section too. */
+  const headerOnBoth = (docx: Uint8Array) => {
+    const pkg = OpcPackage.fromZip(docx);
+    const xml = pkg.getText("word/document.xml")!;
+    const ref = xml.match(/<w:headerReference [^>]*\/>/)![0];
+    pkg.setText("word/document.xml", xml.replace("<w:sectPr>", `<w:sectPr>${ref}`));
+    return pkg.toZip();
+  };
+
+  it("places a header picture by the page it is drawn on", async () => {
+    const header = para(front({ hFrom: "page", h: align("right") }) + r("Letterhead"));
+    await open(headerOnBoth(buildDocx(para(r("One"), LANDSCAPE) + para(r("Two")), { header })));
+    const right = await page.evaluate(() =>
+      [...document.querySelectorAll(".essman-frame")].map((f) => (f.getBoundingClientRect().right - f.querySelector(".essman-anchor")!.getBoundingClientRect().right) * 0.75));
+    expect(right.length).toBe(2);
+    right.forEach((v, i) => near(v, 0, `page ${i + 1}`));
+  });
+
+  it("fits new tables and pictures to the section at the cursor or the edited page", async () => {
+    const header = para(r("Letterhead"));
+    const docx = headerOnBoth(buildDocx(para(r("One"), LANDSCAPE) + para(r("Two")), { header }));
+    /** Widths (pt) of a table and a too-wide picture inserted at the start of `where`. */
+    const widths = (where: "One" | "Two" | 0 | 1) =>
+      page.evaluate(async (where) => {
+        const ed = (window as any).ed;
+        if (typeof where === "number") {
+          ed.editHeaderFooter("header", where);
+        } else {
+          ed.closeHeaderFooter();
+          let at = -1;
+          ed.view.state.doc.forEach((n: any, pos: number) => { if (n.textContent === where) at = pos; });
+          const Selection = ed.view.state.selection.constructor;
+          ed.view.dispatch(ed.view.state.tr.setSelection(Selection.near(ed.view.state.doc.resolve(at + 1))));
+        }
+        const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+        ed.commands.image(png, "png", 2000, 100);
+        let picture = 0;
+        const find = (x: any): any => (x?.n === "wp:extent" ? x : (x?.c ?? []).map(find).find(Boolean));
+        ed.activeView.state.doc.descendants((n: any) => {
+          if (n.type.name === "opaque_inline") picture = Number(find(n.attrs.x)?.a.cx ?? 0) / 12700 || picture;
+        });
+        ed.commands.undo();
+        ed.commands.table(2, 2);
+        let table = 0;
+        ed.activeView.state.doc.descendants((n: any) => {
+          if (n.type.name === "table") table = n.attrs.tblGrid.c.reduce((w: number, col: any) => w + Number(col.a["w:w"]) / 20, 0);
+        });
+        ed.commands.undo();
+        await ed.layoutSettled();
+        return { table, picture };
+      }, where);
+    for (const [where, column] of [["One", 720], ["Two", 468], [0, 720], [1, 468]] as const) {
+      await open(docx);
+      const w = await widths(where);
+      near(w.table, column, `table at ${where}`);
+      near(w.picture, column, `picture at ${where}`);
+    }
+  });
+});
