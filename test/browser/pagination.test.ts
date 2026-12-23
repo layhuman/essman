@@ -139,12 +139,36 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(Math.abs(firstLine(1)[1].top - r.P)).toBeLessThan(2);
   });
 
+  it("reads a section break's type from the section that starts after it", async () => {
+    const sect = (type?: string) => `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ""}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const pageOf = (r: Inspect, block: number) => r.lines.find((l) => l.block === block)!.page;
+    // Sections typed nextPage, continuous, nextPage (the last is the body's
+    // final w:sectPr): the second starts on the first's page, the third a new
+    // page — the first section's own nextPage type starts no page.
+    const a = await render(page, p("One", sect("nextPage")) + p("Two", sect("continuous")) + p("Three"), { sectExtra: `<w:type w:val="nextPage"/>` });
+    expect(a.violations).toEqual([]);
+    expect(a.pageCount).toBe(2);
+    expect([pageOf(a, 0), pageOf(a, 1), pageOf(a, 2)]).toEqual([0, 0, 1]);
+    // The body's final w:sectPr decides the last break: a first section typed
+    // continuous before a final one with no type gives 2 pages — the first's
+    // own continuous type removes no page.
+    const b = await render(page, p("One", sect("continuous")) + p("Two"));
+    expect(b.violations).toEqual([]);
+    expect(b.pageCount).toBe(2);
+    expect([pageOf(b, 0), pageOf(b, 1)]).toEqual([0, 1]);
+    // A first section with no type before a final continuous one gives 1 page.
+    const c = await render(page, p("One", sect()) + p("Two"), { sectExtra: `<w:type w:val="continuous"/>` });
+    expect(c.violations).toEqual([]);
+    expect(c.pageCount).toBe(1);
+    expect([pageOf(c, 0), pageOf(c, 1)]).toEqual([0, 0]);
+  });
+
   describe("empty section-break paragraphs", () => {
     /** A section with a taller bottom margin than the last one, to tell their pages apart. */
-    const sect = (type: string) => `<w:sectPr><w:type w:val="${type}"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const sect = (type?: string) => `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ""}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
     const pageBreak = `<w:r><w:br w:type="page"/></w:r>`;
     const breakPara = `<w:p><w:r><w:t>Before</w:t></w:r>${pageBreak}</w:p>`;
-    const marker = (type: string) => `<w:p><w:pPr>${sect(type)}</w:pPr></w:p>`;
+    const marker = (type?: string) => `<w:p><w:pPr>${sect(type)}</w:pPr></w:p>`;
     const sdt = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="78"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
     const bottomMargins = () => page.evaluate(() => (window as any).ed.pageGeometries().map((g: any) => g.marginBottomPt));
     /** Run the layout again, and expect it to change nothing. */
@@ -172,12 +196,14 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     };
 
     for (const type of ["nextPage", "continuous"]) {
+      // The break's type comes from the section that starts after it, so it
+      // goes on the body's final w:sectPr (sectExtra), not on the marker's.
       it(`takes no page after a page break (${type})`, async () => {
-        await expectOnPage2(await render(page, breakPara + marker(type) + p("After")), 2);
+        await expectOnPage2(await render(page, breakPara + marker() + p("After"), { sectExtra: `<w:type w:val="${type}"/>` }), 2);
       });
 
       it(`takes no page after a page break inside a content control (${type})`, async () => {
-        await expectOnPage2(await render(page, sdt(breakPara + marker(type)) + p("After")), 2);
+        await expectOnPage2(await render(page, sdt(breakPara + marker()) + p("After"), { sectExtra: `<w:type w:val="${type}"/>` }), 2);
       });
     }
 

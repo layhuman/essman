@@ -201,7 +201,9 @@ Each section has its own page size, orientation and margins. Pages carry
 their section's geometry and paper top (`PageInfo.top`, `PageInfo.geometry`),
 so pagination, frames, headers and the header/footer editor place each page
 by its own size; a continuous section break that changes the page size starts
-a new page, as in Word. Horizontally the body is still one column: the page
+a new page, as in Word. A break's type is read from the section that starts
+after it, since `w:type` in a `w:sectPr` says how that section itself starts.
+Horizontally the body is still one column: the page
 element is as wide as the widest page, pages are centred on it, and each block
 is inset to its section's text column with `--es-l` / `--es-r` (sections.ts;
 tables use them in their margins, cells reset them). The blocks inside a
