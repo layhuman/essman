@@ -22,7 +22,7 @@ Where every piece of project knowledge lives, so a contributor or an AI agent ca
 ### `docs/` folders
 | Folder | Purpose | Rules |
 | :--- | :--- | :--- |
-| [`docs/ideas/`](ideas/README.md) | Thinking sandbox (`idea` skill). | Written once a discussion converges. Nothing is built from here; an idea becomes an item first. |
+| [`docs/ideas/`](ideas/README.md) | Ideas (`rickshaw-idea` skill). Optional. | Written once a discussion converges. Nothing reaches `main` from here; an idea becomes an item first. |
 | `docs/items/` | One file per item, named after its issue: scope, checks, plan, outcome. | Written by the item's lead on its branch. An Outcome on `main` means finished. Never archived. |
 | [`docs/roadmap/`](roadmap/roadmap.md) | The queue and log until 2026-12-23. | History; do not edit. The queue is now the tracker's board. |
 | `docs/plans/` | Blueprints that cover several items. A single item's plan is in its item file. | Never archived; set `Status: Executed` when done. |
