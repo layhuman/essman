@@ -166,6 +166,10 @@ as the fonts on it, not the paragraph mark's font (when every run has a direct
 size, the paragraph font size is the smallest of them), and
 `w:contextualSpacing` drops the space between neighbouring paragraphs of the
 same style, across a content control's edge included (as in Word).
+When a node decoration goes away, ProseMirror removes its inline properties by
+name, so a decoration must not set inline a property the element sets itself,
+unless it states the right value in every state; otherwise it uses a class with
+`!important`.
 
 Content controls in the body and in cells are no exception to any of this:
 `bodyBlocks` (`sections.ts`) is the one walk over the body's blocks that goes
