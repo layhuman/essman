@@ -375,6 +375,8 @@ interface Unit {
   /** Section properties ending after this unit (paragraph-level sectPr). */
   sectPr?: XElement;
   // Filled during layout:
+  /** Nothing of its section was placed before this unit. */
+  startsSection?: boolean;
   top?: number;
   page?: number;
 }
@@ -537,6 +539,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
+    u.startsSection = newSection;
     let { top, bottom } = measure(u);
     const pPr = u.pPr ?? [];
     const breakBefore = u.kind === "p" && onOff(pPr, "w:pageBreakBefore") === true;
@@ -585,7 +588,9 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (!splitRefs.has(u)) commit(u, u.pos, u.end, k);
     }
 
-    newSection = false;
+    // An invisible block (a bookmark directly in the body) takes no space, so it
+    // is not the section's content: the page after it can still be the first.
+    if (u.kind !== "block" || bottom - top > EPS) newSection = false;
     if (u.sectPr) {
       section++;
       newSection = true;
@@ -747,7 +752,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     while (j > 0 && !units[j - 1].sectPr && units[j - 1].page === k && units[j - 1].kind === "p" && onOff(units[j - 1].pPr, "w:keepNext") === true) j--;
     if (j < i && (units[j].top ?? 0) > pageStart(k) + EPS) {
       // A chain from the section's first unit takes the section's start with it.
-      if (j === 0 || units[j - 1].sectPr) newSection = true;
+      if (j === 0 || units[j].startsSection) newSection = true;
       addSpacer(units[j].pos, "block", units[j].top!);
       // Re-run the chain on the new page.
       for (let x = j; x < i; x++) {

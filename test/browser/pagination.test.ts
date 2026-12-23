@@ -258,6 +258,33 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(pagesOf(r, 17)).toEqual([1]);
       expect(r.headers).toEqual(["PREV 1", "FIRST 5"]);
     });
+
+    // Word files often hold bookmarks directly in the body, which take no space.
+    const bookmark = `<w:bookmarkStart w:id="1" w:name="mark"/><w:bookmarkEnd w:id="1"/>`;
+
+    it("shows a section's first page when a bookmark follows the break of a full page", async () => {
+      const r = await open(lines(17) + line("Last", sect()) + `<w:bookmarkEnd w:id="1"/>` + lines(20));
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5", "HDR 6"]);
+    });
+
+    it("shows a section's first page when a bookmark precedes its page break before", async () => {
+      const r = await open(line("Previous", sect()) + bookmark + line("First", "<w:pageBreakBefore/>") + lines(19));
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5", "HDR 6"]);
+    });
+
+    it("shows a section's first page when a bookmark precedes a kept-with-next paragraph that moves", async () => {
+      const r = await open(lines(16) + line("Last", sect()) + bookmark + line("Heading", "<w:keepNext/>") + line(text(1, 90), "<w:keepLines/>"));
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5"]);
+    });
+
+    it("shows a section's first page when its first table row moves there whole after a full page", async () => {
+      const r = await open(lines(17) + line("Last", sect()) + table);
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5"]);
+    });
   });
 
   describe("empty section-break paragraphs", () => {
