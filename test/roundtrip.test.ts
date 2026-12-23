@@ -3,9 +3,9 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
-import { OpcPackage, NumberingTracker, parseNumbering, el } from "@essman/ooxml";
+import { OpcPackage, NumberingTracker, parseNumbering, el, REL_TYPES } from "@essman/ooxml";
 import { schema, restoreAtomMarks, safeLinkTarget, atom } from "@essman/model";
-import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory } from "@essman/docx";
+import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory, addMedia, getMedia } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
 import { buildDocx } from "./build-docx.js";
@@ -171,6 +171,20 @@ describe("export after editing", () => {
     expect(rels).toContain('Target="https://essman.dev" TargetMode="External"');
     const xml = pkg.getText("word/document.xml")!;
     expect(xml.match(/w14:paraId="00000001"/g)?.length).toBe(1);
+  });
+
+  it("adds a picture's relationship to the part it is inserted in, relative to that part's folder", () => {
+    const d = createDocument();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const images = (part: string) => d.pkg.getRelationships(part).filter((r) => r.type === REL_TYPES.image);
+    for (const [part, target] of [["word/header1.xml", "media/image1.png"], ["other/header1.xml", "/word/media/image2.png"]] as const) {
+      const rId = addMedia(d, bytes, "png", part);
+      expect(images(part).map((r) => [r.id, r.target])).toEqual([[rId, target]]);
+      expect(getMedia(d, rId, part)?.bytes).toEqual(bytes);
+    }
+    expect(images(d.mainPart)).toEqual([]);
+    const rId = addMedia(d, bytes, "png");
+    expect(images(d.mainPart).map((r) => [r.id, r.target])).toEqual([[rId, "media/image3.png"]]);
   });
 
   it("writes text tabs and newlines as w:tab and w:br", () => {

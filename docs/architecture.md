@@ -101,7 +101,9 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   empty element in its line and positions a box inside it, because pagination
   measures the node's element to find the text around it. New tables and
   pictures take the width of the section at the cursor, or of the page whose
-  header or footer is being edited.
+  header or footer is being edited. A new picture's relationship goes to the
+  part being edited (the main part, or that header or footer), since an
+  `r:embed` id is looked up in the relationships of its own part.
 - **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
   stable id. After layout, `fitTabs` measures where each tab starts and writes
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
