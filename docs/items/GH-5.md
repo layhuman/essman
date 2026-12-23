@@ -128,11 +128,27 @@ Checks: `pnpm verify --base main` passes with no `NOT RUN` line.
 
 ## Notes
 
-Found while planning, from reading the code and not yet reproduced. Neither is part of this item:
+Found on the way, reproduced in Chromium, and not part of this item. Each needs its own item:
 
-- A picture inserted in a header or footer is stored as a relationship of the document's main part (`addMedia`), but read from the header's own part. It would not show, and the saved header would point to a missing or a wrong relationship.
-- A footnote's height is measured at the last section's width (`measureNote` in `pages.ts`), but drawn at its page's width. In a document whose sections differ, too much or too little room is kept for it.
+- **A picture inserted in a header or footer does not show.** `addMedia` stores its relationship for the document's main part, but the header reads its own part, which gets none. The saved header then points to a relationship it does not have.
+- **A footnote's height is measured at a width that is not its page's** (`measureNote` in `pages.ts`), when sections differ. A long note in a landscape section reserved 539px and was drawn 502px high.
+- **A paragraph's left border moves its floating pictures sideways** by the border's width: with 6pt, a picture 20pt from the page's left edge is at 26pt. Headers on `main` have the same fault.
 
 ## Outcome
 
-<!-- Written when the work is finished: what changed, which checks ran, who reviewed it, what is left. -->
+- **What changed:** floating pictures use the column, margins and page of their own section; in headers and footers, those of the page they are drawn on. Body pictures without wrapping that are positioned vertically on the page or its margins are now placed there. New tables and pictures fit the section at the cursor, or the page whose header or footer is being edited. `contentWidthPt()` keeps its signature and returns that width. `docs/architecture.md` states the rules.
+- **Also corrected:**
+  - A page break followed by a picture without wrapping could leave blank pages, because pagination measured the picture instead of the text.
+  - Footer pictures aligned to the page's bottom were up to 21pt off.
+  - In a scaled editor, pictures in the edited footer of a later page were far off.
+- **Tests:** 26 new layout tests, a PDF check included. The workers saw each fault's tests fail without its fix. The test that drags an inline picture guards behaviour that was already right.
+- **Local documents, 137, before and after:** 136 have identical page breaks. One goes from 10 pages to 7; Word recorded 6 in the file. It has the page break and picture pattern above. The page still left over was not looked into.
+- **Checks:** `pnpm verify --all` on the merged item branch: 13 passed, 0 failed, no `NOT RUN` line.
+- **Screens:** the playground's sample at 1280 px, and a synthetic document with two sections at 360, 768 and 1280 px, before parts 2 and 3; console clean, screenshots read. At 360 px the top bar is still wider than the screen (see `GH-35`). Parts 2 and 3 were confirmed by measured positions only.
+- **Review:** the lead reviewed all three parts, and returned part 1 once: a selected picture without wrapping could not be dragged. A subagent with fresh context that wrote none of the code then found a blocker (pictures up to 10pt off, low on a page) and a should-fix (pictures in table cells were moved), corrected in part 2. Its second pass confirmed both and found the top border fault, corrected in part 3. The lead alone reviewed part 3. Part 1 was built by a Claude Sonnet worker, parts 2 and 3 by a Claude Opus one.
+- **Not confirmed:** Word was not run, and only Chromium was used.
+- **What is left:**
+  - The three items under Notes.
+  - When a single line is taller than the page's body, a picture after it in the same paragraph can be placed on the wrong page.
+  - Pictures in table cells of headers and footers are still moved vertically, as on `main`; those of the body are not.
+  - Each edit walks the body's blocks once more to find floating pictures. No slowdown was seen with 87 pages and 400 pictures.
