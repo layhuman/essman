@@ -38,6 +38,11 @@ const UNSHOWN = new Set([
   "w:moveToRangeEnd",
 ]);
 
+/** Whether an inline node draws nothing. */
+export function isUnshown(n: PMNode): boolean {
+  return n.type.name === "opaque_inline" && UNSHOWN.has((n.attrs.x as XElement).n);
+}
+
 /**
  * Whether a paragraph only marks the end of a section: it carries the section
  * break (its own w:sectPr) and has nothing to show. Word gives such a
@@ -46,8 +51,7 @@ const UNSHOWN = new Set([
 export function endsSectionOnly(p: PMNode): boolean {
   if (!getProp(p.attrs.pPr as PropList | null, "w:sectPr")) return false;
   for (let i = 0; i < p.childCount; i++) {
-    const c = p.child(i);
-    if (c.type.name !== "opaque_inline" || !UNSHOWN.has((c.attrs.x as XElement).n)) return false;
+    if (!isUnshown(p.child(i))) return false;
   }
   return true;
 }

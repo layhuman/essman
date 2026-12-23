@@ -27,7 +27,7 @@ import { noteReference, pPrCss } from "@essman/model";
 import { effectivePPr } from "./format.js";
 import { fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
-import { bodyBlocks, endsSectionOnly } from "./sections.js";
+import { bodyBlocks, endsSectionOnly, isUnshown } from "./sections.js";
 import type { PageGeometry } from "./stylesheet.js";
 
 export interface PageMetrics {
@@ -793,6 +793,10 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     }
     if (start === end) return bottom > bodyEnd(k) + EPS && !atPageTop && top > pageStart(k) + EPS ? "move" : "ok";
 
+    // Where the visible content ends: a page break there ends the paragraph.
+    let shownEnd = end;
+    for (let i = u.node.childCount - 1; i >= 0 && isUnshown(u.node.child(i)); i--) shownEnd -= u.node.child(i).nodeSize;
+
     let from = start;
     for (let guard = 0; guard < 500; guard++) {
       const forcedAt = breaks.find((b) => b > from);
@@ -802,7 +806,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         commit(u, from, segEnd, k);
         if (forcedAt === undefined) return "ok";
         // Forced page break: what follows starts the next page.
-        if (forcedAt >= end) {
+        if (forcedAt >= shownEnd) {
           forceNext = "page";
           return "ok";
         }

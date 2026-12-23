@@ -129,6 +129,8 @@ binary search over `coordsAtPos` to find line boundaries). Vertically merged
 rows are moved as a group. An empty section-break paragraph that follows a
 page break takes no page of its own: it stays on the break's page, clipped to
 the room left in that page's body, so it never crosses the paper edge in print.
+A page break followed in its paragraph only by markers that draw nothing
+(bookmarks, comment and other ranges) counts as the paragraph's end.
 
 Tables continue across pages the way Word's do:
 
