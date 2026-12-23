@@ -110,6 +110,22 @@ Of the 137 local documents, 18 have sections that differ and 8 have floating pic
 Run each new test once without its fix and say which fail. Change nothing else.
 Checks: `pnpm verify --base main` passes with no `NOT RUN` line.
 
+### Part 3: A paragraph's top border does not move its pictures
+
+**Goal:** a picture placed vertically on the page is right when its paragraph has a top border. **Why:** `placePageAnchors` measures from the outside of the paragraph's border, but CSS `top` counts from the inside. With a 6pt top border, a picture meant to be 20pt from the page's top is at 26pt, in the body and in headers. The dashed line of `p.essman-pbb` (page break before) adds 0.75pt in the same way. Found by the independent review.
+
+**Files you may change:** `packages/editor/src/nodeviews.ts` and `test/browser/pagination.test.ts`. Leave everything else alone.
+
+**What to build:** subtract the paragraph's computed `border-top-width` in `placePageAnchors`.
+
+**Traps:**
+- The computed width is in unscaled CSS px: subtract it after dividing by the scale. Do not use `clientTop`, which is a whole number.
+- Horizontal positions have the same fault with a left border, on `main` too. It is not part of this item: leave it.
+
+**Tests,** within 0.3pt, because the page-break line is only 0.75pt: a picture 20pt from the page's top, in a paragraph with a 6pt top border and in one with `w:pageBreakBefore`, in the body and in a header; and the 6pt body case under `scale(.6)`. Run them once without the fix and say which fail.
+
+**Checks:** `pnpm verify --base main` passes with no `NOT RUN` line.
+
 ## Notes
 
 Found while planning, from reading the code and not yet reproduced. Neither is part of this item:
