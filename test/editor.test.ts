@@ -449,10 +449,10 @@ describe("content controls", () => {
   it("drops contextual spacing across a control's edges, as Word does", () => {
     const spaced = () => schema.nodes.paragraph.create({ pPr: [el("w:contextualSpacing")] });
     const editor = controlEditor(spaced(), sdt(sdtPrs.open, spaced(), spaced()), spaced());
-    const pads = () =>
-      [...editor.view.dom.querySelectorAll("p")].map((p) => `${p.style.getPropertyValue("padding-top")}/${p.style.getPropertyValue("padding-bottom")}`);
+    const dropped = () =>
+      [...editor.view.dom.querySelectorAll("p")].map((p) => `${p.classList.contains("essman-no-before") ? "0" : ""}/${p.classList.contains("essman-no-after") ? "0" : ""}`);
     // Every paragraph has the same (default) style: the pairs across the control's edges pair up too.
-    expect(pads()).toEqual(["/0px", "0px/0px", "0px/0px", "0px/"]);
+    expect(dropped()).toEqual(["/0", "0/0", "0/0", "0/"]);
     editor.destroy();
   });
 });

@@ -1254,6 +1254,104 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(pads[3]).toEqual(["0px", "16px"]);
   });
 
+  describe("keeps a paragraph's own formatting through edits, as when reopened", () => {
+    /** What the fault changes, for every paragraph of the editor on the page. */
+    const paragraphs = () =>
+      page.evaluate(async () => {
+        const ed = (window as any).ed;
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        return [...ed.view.dom.querySelectorAll(":scope > p")].map((x: any) => {
+          const s = getComputedStyle(x);
+          return { top: s.paddingTop, bottom: s.paddingBottom, size: s.fontSize, height: Math.round(x.getBoundingClientRect().height * 10) / 10 };
+        });
+      });
+    /** The same, in a freshly opened copy of the exported document. */
+    const reopened = async () => {
+      await page.evaluate(() => {
+        const E = (window as any).essman;
+        const bytes = (window as any).ed.exportDocx();
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        (window as any).ed = new E.EssmanEditor(m, { document: E.importDocx(bytes) });
+      });
+      return paragraphs();
+    };
+
+    const spaced = (t: string) => p(t, `<w:pStyle w:val="ListParagraph"/><w:spacing w:before="480" w:after="480"/><w:contextualSpacing/>`);
+    /** Give the first and the last paragraph a style, leaving the middle one as it is. */
+    const styleNeighbours = (style: string) =>
+      page.evaluate((style) => {
+        const { view } = (window as any).ed;
+        const { doc } = view.state;
+        const tr = view.state.tr;
+        for (const pos of [0, doc.child(0).nodeSize + doc.child(1).nodeSize]) {
+          const node = doc.nodeAt(pos);
+          const pPr = node.attrs.pPr.map((x: any) => (x.n === "w:pStyle" ? { n: x.n, a: { "w:val": style } } : x));
+          tr.setNodeMarkup(pos, null, { ...node.attrs, pPr });
+        }
+        view.dispatch(tr);
+      }, style);
+
+    it("gives a paragraph its direct spacing back when its neighbours get another style, and takes it again", async () => {
+      await render(page, spaced("one") + spaced("two") + spaced("three"));
+      await styleNeighbours("Heading1");
+      const apart = await paragraphs();
+      const apartCopy = await reopened();
+      expect([apartCopy[1].top, apartCopy[1].bottom]).toEqual(["32px", "32px"]);
+      expect(apart).toEqual(apartCopy);
+
+      await styleNeighbours("ListParagraph");
+      const together = await paragraphs();
+      const togetherCopy = await reopened();
+      expect([togetherCopy[1].top, togetherCopy[1].bottom]).toEqual(["0px", "0px"]);
+      expect(together).toEqual(togetherCopy);
+    });
+
+    /** An empty paragraph whose mark is 36pt. */
+    const emptySized = `<w:p><w:pPr><w:rPr><w:sz w:val="72"/></w:rPr></w:pPr></w:p>`;
+    /** Type a word into the empty paragraph, its run sized in half-points or not at all. */
+    const type = (halfPoints?: string) =>
+      page.evaluate((halfPoints) => {
+        const { view } = (window as any).ed;
+        const { schema } = view.state;
+        const marks = halfPoints ? [schema.marks.run.create({ rPr: [{ n: "w:sz", a: { "w:val": halfPoints } }] })] : [];
+        view.dispatch(view.state.tr.insert(1, schema.text("word", marks)));
+      }, halfPoints);
+    const erase = () =>
+      page.evaluate(() => {
+        const { view } = (window as any).ed;
+        view.dispatch(view.state.tr.delete(1, view.state.doc.child(0).content.size + 1));
+      });
+
+    for (const [name, halfPoints, typedSize] of [
+      ["text with a direct size", "24", "16px"],
+      ["text without a size", undefined, undefined],
+    ] as const) {
+      it(`keeps an empty paragraph at its mark's size after ${name} is typed and deleted`, async () => {
+        await render(page, emptySized + p("After"));
+        const before = await paragraphs();
+        expect(before[0].size).toBe("48px");
+
+        await type(halfPoints);
+        const typed = await paragraphs();
+        const typedCopy = await reopened();
+        if (typedSize) expect(typedCopy[0].size).toBe(typedSize);
+        else expect(typedCopy[0].size).toBe(typedCopy[1].size); // the style's size
+        expect(typed).toEqual(typedCopy);
+
+        // The copy opened with text, so start again from the empty paragraph.
+        await render(page, emptySized + p("After"));
+        await type(halfPoints);
+        await paragraphs();
+        await erase();
+        const erased = await paragraphs();
+        expect(erased).toEqual(before);
+        expect(erased).toEqual(await reopened());
+      });
+    }
+  });
+
   it("re-paginates while typing and stays stable", async () => {
     await render(page, Array.from({ length: 25 }, (_, i) => p(text(i, 90))).join(""));
     const r = await page.evaluate(async () => {

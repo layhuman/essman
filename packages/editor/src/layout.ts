@@ -61,8 +61,12 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
         const at = pos + 1 + offset;
         decos.push(Decoration.node(at, at + child.nodeSize, { "data-note": label }));
       });
-      const strut = strutSizePt(node);
-      if (strut !== undefined) decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `font-size:${strut}pt` }));
+      // An empty paragraph's size is its mark's, as in the schema's toDOM, which does not run again when
+      // only the content changes. State it here: removing a decoration removes the property by name,
+      // the one toDOM set too.
+      const strut = node.childCount ? strutSizePt(node) : undefined;
+      const size = node.childCount ? strut && `${strut}pt` : rPrCss(elements(getProp(paragraphPPr(node), "w:rPr")))["font-size"];
+      if (size) decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `font-size:${size}` }));
       ancestors.push({ node, index });
       return false;
     }
@@ -119,10 +123,11 @@ function contextualSpacing(p: PMNode, pos: number, parent: PMNode | null, index:
   };
   const prev = neighbour(-1);
   const next = neighbour(1);
-  const css: string[] = [];
-  if (prev?.type.name === "paragraph" && styleOf(prev) === mine) css.push("padding-top:0");
-  if (next?.type.name === "paragraph" && styleOf(next) === mine) css.push("padding-bottom:0");
-  if (css.length) decos.push(Decoration.node(pos, pos + p.nodeSize, { style: css.join(";") }));
+  // Classes, not inline style: ProseMirror would remove the paragraph's own padding with the decoration.
+  const classes: string[] = [];
+  if (prev?.type.name === "paragraph" && styleOf(prev) === mine) classes.push("essman-no-before");
+  if (next?.type.name === "paragraph" && styleOf(next) === mine) classes.push("essman-no-after");
+  if (classes.length) decos.push(Decoration.node(pos, pos + p.nodeSize, { class: classes.join(" ") }));
 }
 
 /** Wrap each "\t" so fitTabs can size it, and record the paragraph's tab stops. */
