@@ -476,12 +476,14 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   let section = 0;
   /** What makes the next unit start a page: a page break ending a paragraph, or a section break. */
   let forceNext = null as "page" | "section" | null;
+  /** Nothing of the current section is placed yet: a page started now is its first. */
   let newSection = false;
 
-  const newPage = () => {
+  /** `inside`: the page starts within a unit, so it is never its section's first. */
+  const newPage = (inside = false) => {
     k++;
     const prev = pages[k - 1];
-    pages[k] = { section, sectionStart: newSection, top: prev.top + prev.geometry.heightPt * PX + m.gap, geometry: geoOf(section) };
+    pages[k] = { section, sectionStart: newSection && !inside, top: prev.top + prev.geometry.heightPt * PX + m.gap, geometry: geoOf(section) };
     newSection = false;
   };
   /** Header rows to repeat above unit u when it starts page k, and their height. */
@@ -496,7 +498,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   };
   const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, u?: Unit) => {
     const edge = paperEnd(k);
-    newPage(); // first: the new page's header decides where its body starts
+    newPage(kind === "inline"); // first: the new page's header decides where its body starts
     const h = pageStart(k) - actualTop;
     const rep = kind === "row" ? headerFor(u) : null;
     if (h <= 0 && !rep) return;
@@ -583,6 +585,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (!splitRefs.has(u)) commit(u, u.pos, u.end, k);
     }
 
+    newSection = false;
     if (u.sectPr) {
       section++;
       newSection = true;
@@ -597,8 +600,6 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const b = geoOf(section);
       const resized = Math.abs(a.widthPt - b.widthPt) > 0.5 || Math.abs(a.heightPt - b.heightPt) > 0.5;
       if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = "section";
-      // With a page break carried over, the page it starts is the new section's first.
-      else if (!carried) newSection = false;
     }
   }
 
@@ -701,7 +702,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const edge = paperEnd(k);
       const prevStart = pageStart(k);
       const wasNewSection = newSection;
-      newPage();
+      newPage(true);
       const next = pageStart(k);
       let any = false;
       for (const c of cells) any = cut(c, limit, next, edge, prevStart) || any;
@@ -742,8 +743,11 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   /** Move unit i (and a keep-with-next chain before it) to the next page. */
   function moveWhole(i: number, top: number) {
     let j = i;
-    while (j > 0 && units[j - 1].page === k && units[j - 1].kind === "p" && onOff(units[j - 1].pPr, "w:keepNext") === true) j--;
+    // Word keeps nothing with the next across a section break, not even a continuous one.
+    while (j > 0 && !units[j - 1].sectPr && units[j - 1].page === k && units[j - 1].kind === "p" && onOff(units[j - 1].pPr, "w:keepNext") === true) j--;
     if (j < i && (units[j].top ?? 0) > pageStart(k) + EPS) {
+      // A chain from the section's first unit takes the section's start with it.
+      if (j === 0 || units[j - 1].sectPr) newSection = true;
       addSpacer(units[j].pos, "block", units[j].top!);
       // Re-run the chain on the new page.
       for (let x = j; x < i; x++) {
