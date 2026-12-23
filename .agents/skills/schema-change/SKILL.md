@@ -31,5 +31,5 @@ Rules: [platform-principles.md](../../rules/platform-principles.md) (the gates) 
 ## Safety rules
 
 - **Additive first.** A Yjs document stores node names and attributes, so renaming or removing one breaks documents already shared. Add the new form, read both, and remove the old one in a later release.
-- A construct that used to be opaque changes the shape of shared documents too. Say so in the worklog.
+- A construct that used to be opaque changes the shape of shared documents too. Say so in the item's Outcome.
 - Never relax `test/canonical.ts` (what the round trip ignores) to make a change pass. Widening it needs the user's approval and a row in `docs/decisions.md`.

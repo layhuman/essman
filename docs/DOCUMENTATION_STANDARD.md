@@ -22,16 +22,17 @@ Where every piece of project knowledge lives, so a contributor or an AI agent ca
 ### `docs/` folders
 | Folder | Purpose | Rules |
 | :--- | :--- | :--- |
-| [`docs/ideas/`](ideas/README.md) | Thinking sandbox (`idea` skill). | Written once a discussion converges. Never read by `roadmap-item`. |
-| [`docs/roadmap/`](roadmap/roadmap.md) | Queue (`roadmap.md`), newest-first log (`worklog.md`), `archive/`. | One small item = one commit. Finished sections rotate into `archive/` (`roadmap-release`). |
-| `docs/plans/` | Blueprints for larger work (`roadmap-plan`). | Never archived; set `Status: Executed` when done. |
+| [`docs/ideas/`](ideas/README.md) | Thinking sandbox (`idea` skill). | Written once a discussion converges. Nothing is built from here; an idea becomes an item first. |
+| `docs/items/` | One file per item, named after its issue: scope, checks, plan, outcome. | Written by the item's lead on its branch. An Outcome on `main` means finished. Never archived. |
+| [`docs/roadmap/`](roadmap/roadmap.md) | The queue and log until 2026-12-23. | History; do not edit. The queue is now the tracker's board. |
+| `docs/plans/` | Blueprints that cover several items. A single item's plan is in its item file. | Never archived; set `Status: Executed` when done. |
 | [`docs/adr/`](adr/) | Architecture Decision Records: context, decision, consequences. | Before or with a major architectural change. Never deleted; supersede in a new one. |
 
 ## 2. Lifecycle
 
 ```text
-docs/ideas/  -->  docs/roadmap/ (+ docs/plans/)  -->  README, architecture.md, docs/adr/
-(explore)         (queued, built commit by commit)    (living truth)
+docs/ideas/  -->  tracker  -->  docs/items/  -->  README, architecture.md, docs/adr/
+(explore)         (queue)       (plan, outcome)   (living truth)
         user decisions along the way --> docs/decisions.md
 ```
 

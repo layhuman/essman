@@ -27,8 +27,8 @@ The only accepted evidence is screenshots that were captured and read (their pat
 
 ## Fallback (no browser tool)
 
-Report "not visually verified — no browser tool", list the route at each standard width for the user to check, and put the same sentence in the log line.
+Report "not visually verified — no browser tool", list the route at each standard width for the user to check, and put the same sentence in the line for the record.
 
 ## Log line
 
-`**Screens:** <route(s)> at <widths>, console clean, screenshots read` or `**Screens:** not visually verified — <reason>`. Screenshot paths stay in chat: they are temporary files outside the repository, so they never go into the log.
+`**Screens:** <route(s)> at <widths>, console clean, screenshots read` or `**Screens:** not visually verified — <reason>`. Screenshot paths stay in chat: they are temporary files outside the repository, so they never go into the record.

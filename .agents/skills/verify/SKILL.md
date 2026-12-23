@@ -5,7 +5,7 @@ description: Run the repository's single verification gate (pnpm verify, which m
 
 # Verify Changes and Doc Sync
 
-Rules: [.agents/rules/platform-principles.md](../../rules/platform-principles.md) (what the gate runs in this repository) and [.agents/rules/roadmap-workflow.md](../../rules/roadmap-workflow.md) (commit policy).
+Rules: [.agents/rules/platform-principles.md](../../rules/platform-principles.md) (what the gate runs in this repository) and [.agents/rules/workflow.md](../../rules/workflow.md) (commit policy).
 
 ## 1. Run the gate
 
@@ -30,4 +30,4 @@ Run `git status` and confirm only the files of this change are pending (the `hyg
 
 ## 4. Stop and present results
 
-Summarize the gate's result table, any doc updates, and a proposed conventional commit message. **Committing follows the policy in [roadmap-workflow.md](../../rules/roadmap-workflow.md):** roadmap items are committed locally by the agent after the gate passes and the required review has run (one item, one commit, never pushed); everything else waits for the user's explicit approval.
+Summarize the gate's result table, any doc updates, and a proposed conventional commit message. **Committing follows the policy in [workflow.md](../../rules/workflow.md):** an item's lead and workers commit on its own branches without asking; everything else waits for the user's explicit approval.

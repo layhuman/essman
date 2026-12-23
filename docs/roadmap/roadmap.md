@@ -1,4 +1,6 @@
-# Roadmap
+# Roadmap (history)
+
+> **No longer used since 2026-12-23.** Status and priority are on the GitHub board, and each item's record is in [docs/items/](../items/) ([PD-17](../decisions.md)). This file shows the state on that day. Do not take work from it or update it.
 
 Last updated: 2026-12-23. Owner: `@tnuocca-wen`.
 
@@ -13,7 +15,7 @@ Track progress by changing the **Status** column. Each item is one reviewable ch
 
 ## Order of work
 
-Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands ([Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)).
+Batch 1 approved 2026-12-19. Implementer sessions build; the coordinator plans, reviews and lands.
 
 1. Side by side: **S1** unsafe link targets, **R1** package builds, **U1** context menu ([plan](../plans/links-builds-context-menu.md)).
 2. Batch 1 is done. `R4` is done and CI now gets as far as the tests; `R5` and `R6` are in; push and read CI; then the bugs `B1`–`B3` and `L10`; `B3` reuses the context menu's link field.

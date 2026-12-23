@@ -4,7 +4,7 @@
 - **Roadmap:** S1, R1, U1
 - **Status:** Executed (S1 `47ed658`, R1 `2a8303b`, U1: the commit "right-click menu")
 - **Review:** required — the coordinator reviews each item before it lands
-- **Base:** `phase-2.5`. How to work and hand back: [Roles](../../.agents/rules/roadmap-workflow.md#roles-coordinator-and-implementers)
+- **Base:** `phase-2.5`. How to work and hand back: the "Roles" section of the workflow rules at that time
 
 ## Goal and scope
 

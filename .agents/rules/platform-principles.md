@@ -20,4 +20,6 @@ The invariants are in `AGENTS.md` §2 and explained in [docs/DEVELOPMENT_PRINCIP
 5. **Migrations.** There is no database. Where the core rules say "migration", read: a change that makes existing Yjs documents unreadable.
 6. **Tests.** Vitest, in `test/`; which file covers what, and the commands, are in [docs/testing-and-debugging.md](../../docs/testing-and-debugging.md). Layout is asserted on measured positions in Chromium, not on jsdom.
 7. **UI rule:** [ui-ux.md](ui-ux.md). **MCP servers:** [mcp-servers.md](mcp-servers.md).
-8. **Release stages.** `Done (not deployed)`: committed on a branch. `Staged`: merged to `main`. `Live`: in a published package version.
+8. **Release stages.** The board's columns keep their older names (`tracker.columns` in `.rickshaw/project.json`): `Done (not deployed)` is Rickshaw's *In Review*, on the item's branch with its pull request open; `Staged` is *Merged*, on `main`; `Live` is in a published package version. There is no staging environment, so a release goes straight to `Live`.
+9. **Team.** `@tnuocca-wen` alone ([PD-8](../../docs/decisions.md)). Add nobody else as an owner until the user says so, even if GitHub lists them.
+10. **Older queue and log.** `docs/roadmap/` was used until 2026-12-23 and is history. An ID from that time, such as `B4`, stands at the start of its issue's title. Items finished back then have no file in `docs/items/`: never resume them, even if `rickshaw items` lists them.

@@ -20,4 +20,4 @@ Ask instead of guessing when the brief is unclear or wrong, when you need a file
 
 If the part comes back with findings, deal with every point in new commits and run `rickshaw done` again.
 
-<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. b13c420e4b39 -->
+<!-- Installed by rickshaw 0.3.0. Do not edit: changes are lost on upgrade. b13c420e4b39 -->
