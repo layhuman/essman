@@ -93,11 +93,26 @@ export function opaqueInlineView(media: MediaSource) {
     }
     let frame = media.anchorFrame(decorations);
     applyAnchor(box, x, frame);
+    // With a box inside, the outline belongs on the box. These replace
+    // ProseMirror's own, so they also make the node's element draggable as it
+    // does. The box lies away from that element, so ProseMirror does not see a
+    // press on it as one on the selected node, and would prevent the drag: the
+    // press is left to the browser.
+    const boxSelection: Pick<NodeView, "selectNode" | "deselectNode" | "stopEvent"> = box === span ? {} : {
+      selectNode: () => {
+        box.classList.add("ProseMirror-selectednode");
+        span.draggable = true;
+      },
+      deselectNode: () => {
+        box.classList.remove("ProseMirror-selectednode");
+        span.removeAttribute("draggable");
+      },
+      stopEvent: (e) => e.type === "mousedown" && span.draggable && (e as MouseEvent).button === 0,
+    };
     return {
       dom: span,
       ignoreMutation: () => true,
-      selectNode: () => box.classList.add("ProseMirror-selectednode"),
-      deselectNode: () => box.classList.remove("ProseMirror-selectednode"),
+      ...boxSelection,
       update(next: PMNode, decos: readonly Decoration[]) {
         if (!next.sameMarkup(node)) return false;
         const now = media.anchorFrame(decos);

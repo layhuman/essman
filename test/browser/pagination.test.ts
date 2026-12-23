@@ -1647,6 +1647,52 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
     });
   }
 
+  it("takes no blank page for a picture without wrapping between a page break and its text", async () => {
+    // 100pt down, the picture is well away from the text it follows the break with.
+    const broken = (k: number) => para(PAGE_BREAK + front({ h: emu(200), v: emu(100) }) + r(`MARK ${k}`));
+    await open(buildDocx(para(r("Start")) + [1, 2, 3, 4].map(broken).join("")));
+    expect(await page.evaluate(() => (window as any).ed.pageCount)).toBe(5);
+    expect(await pagesOf("MARK")).toEqual([1, 2, 3, 4]);
+  });
+
+  for (const [what, picture] of [["an inline picture", inlineRun(50)], ["a picture without wrapping", front({ h: emu(200) })]] as const) {
+    it(`drags ${what} to another paragraph once it is selected`, async () => {
+      const gaps = para(r("gap")).repeat(5);
+      await open(buildDocx(para(picture + r("Source")) + gaps + para(r("Target paragraph"))));
+      /** The index of the paragraph holding the picture. */
+      const holder = () =>
+        page.evaluate(() => {
+          let at = -1;
+          (window as any).ed.view.state.doc.forEach((n: any, _pos: number, i: number) => n.descendants((c: any) => { if (c.type.name === "opaque_inline") at = i; }));
+          return at;
+        });
+      const selected = () =>
+        page.evaluate(() => ({
+          outlined: document.querySelectorAll(".essman-page > .ProseMirror .ProseMirror-selectednode").length,
+          draggable: document.querySelector<HTMLElement>(".essman-page > .ProseMirror .essman-picture")!.draggable,
+        }));
+      expect(await holder()).toBe(0);
+      const from = (await page.locator(".essman-page > .ProseMirror .essman-picture img").boundingBox())!;
+      const to = (await page.locator(".essman-page > .ProseMirror p", { hasText: "Target" }).boundingBox())!;
+      const [x, y] = [from.x + from.width / 2, from.y + from.height / 2];
+      await page.mouse.click(x, y);
+      expect((await selected()).outlined).toBe(1);
+      // Not a double click.
+      await page.waitForTimeout(600);
+      // A second click leaves it selected.
+      await page.mouse.click(x, y);
+      expect((await selected()).outlined).toBe(1);
+      await page.waitForTimeout(600);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 30, to.y + to.height / 2, { steps: 10 });
+      await page.mouse.up();
+      expect(await holder()).toBe(6);
+      // Deselected, the picture is neither outlined nor draggable.
+      await page.mouse.click(to.x + to.width - 5, to.y + to.height / 2);
+      expect(await selected()).toEqual({ outlined: 0, draggable: false });
+    });
+  }
+
   it("places a picture after a page break on an exactly full page", async () => {
     // 648pt of body (Letter, 1in margins) holds exactly 27 lines of 24pt.
     const line = `<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>`;
