@@ -183,7 +183,7 @@ Known gaps in the page layout today:
 - Floating tables (`w:tblpPr`) are laid out in the text flow, so a page that has one can break differently from Word.
 - Text-wrapped floating pictures positioned vertically relative to the page are placed relative to their paragraph (pictures in front of or behind text are placed on the page correctly); text wraps around the picture's box rather than its outline.
 
-The detailed queue is in [docs/roadmap/roadmap.md](docs/roadmap/roadmap.md).
+Planned work and known bugs are in the [issues](https://github.com/layhuman/essman/issues).
 See [docs/architecture.md](docs/architecture.md) for how it fits together.
 
 ## Contributing

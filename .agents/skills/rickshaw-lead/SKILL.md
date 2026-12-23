@@ -7,7 +7,7 @@ description: Lead one or more items from the tracker to a merged pull request - 
 
 You are the lead: the one session the user talks to about this work. Workers write the code, in other sessions and possibly other tools. Each developer has one lead at a time. If the user makes another session the lead, stop.
 
-The project's own rules (`AGENTS.md` and what it links) still apply: what is risky, how to commit, and how to check a change. Never push, open a pull request or merge into the main branch without the user's approval.
+The project's own rules (`AGENTS.md` and what it links) still apply: what is risky, how to commit, and how to check a change. New work that is not in the tracker goes through the `rickshaw-intake` skill first. Never push, open a pull request or merge into the main branch without the user's approval.
 
 ## 1. Choose
 
@@ -79,4 +79,4 @@ Unrelated items each get their own branch and pull request. To test them togethe
 
 When everything the user chose is finished, say so and suggest starting the next item in a new session, because a fresh session works better than a long one. If the user would rather continue here, continue.
 
-<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. a75303929bd9 -->
+<!-- Installed by rickshaw 0.3.0. Do not edit: changes are lost on upgrade. f418fa0a0604 -->

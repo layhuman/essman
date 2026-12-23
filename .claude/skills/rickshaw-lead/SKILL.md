@@ -5,4 +5,4 @@ description: Lead one or more items from the tracker to a merged pull request - 
 
 Read `.agents/skills/rickshaw-lead/SKILL.md` and follow it exactly.
 
-<!-- Installed by rickshaw 0.2.0. Do not edit: changes are lost on upgrade. fb3d2085a163 -->
+<!-- Installed by rickshaw 0.3.0. Do not edit: changes are lost on upgrade. fb3d2085a163 -->

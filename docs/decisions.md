@@ -2,7 +2,7 @@
 
 Product, UX, and workflow decisions the user has made, so no agent asks twice. This is the product counterpart of an ADR: an ADR records an architectural rule with its context and consequences ([docs/adr/](adr/)); a row here records one settled choice in one line.
 
-- **When a row is added:** an Open question in [docs/roadmap/roadmap.md](roadmap/roadmap.md) is answered (the row is written before the question leaves that table), or the user settles a product, UX, or workflow choice while planning, building, or discussing an idea (an idea's verdict included).
+- **When a row is added:** an item with the status `Decide` is answered (the row is written before the item becomes `Todo`), or the user settles a product, UX, or workflow choice while planning, building, or discussing an idea (an idea's verdict included).
 - **Who reads it:** any agent, before asking the user anything; a recorded decision is not re-asked or re-opened without naming its ID.
 - **Reversals:** never edit or delete a row; a new row names the one it replaces in `Replaces`.
 - **IDs:** `PD-1`, `PD-2`, … in order; `Source` links where the decision was made.
@@ -25,3 +25,4 @@ Product, UX, and workflow decisions the user has made, so no agent asks twice. T
 | PD-14 | 2026-12-22 | Some items are built with Rickshaw, a new workflow, as a trial, starting with `B3`. Rules and how to end it: [rickshaw-trial.md](../.agents/rules/rickshaw-trial.md). | The method is meant for all of the user's projects and is tried here first. | PD-9, for Rickshaw items only | User, 2026-12-22 |
 | PD-15 | 2026-12-22 | A Rickshaw lead may start GLM-5.3-flash workers through Kilo's command line, at most two at a time. | Nothing has to be pasted. The owner accepts that Z.ai's list of supported tools names only Kilo's VS Code extension; two at a time keeps usage of the plan modest. | — | User, 2026-12-22 |
 | PD-16 | 2026-12-22 | A Rickshaw lead may be Claude Code or Antigravity, and either may start the other as a worker (`claude`, `gemini` in `.rickshaw/project.json`), one of each at a time. | The user leads from Claude Code in some projects and from Antigravity in others. | — | User, 2026-12-22 |
+| PD-17 | 2026-12-23 | Rickshaw is the only workflow for items: adding them, building them and recording releases. The GitHub board alone holds status and priority; `docs/roadmap/` is history. Small direct edits need no item. | Three items (`B3`, `L5`, `L10`) went through the trial. One queue, instead of a file and a board that must agree. | PD-14, whose rules file is gone; the roles and models in PD-9 and PD-12; the roadmap part of PD-6 | User, 2026-12-23 |

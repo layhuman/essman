@@ -774,7 +774,7 @@ export async function main(argv) {
     `${results.length - failed.length} passed, ${failed.length} failed in ${((Date.now() - started) / 1000).toFixed(1)}s`,
   );
   console.log(
-    "Reminders: docs cannot be checked automatically — confirm doc sync per docs/DOCUMENTATION_STANDARD.md; the commit policy lives in .agents/rules/roadmap-workflow.md.",
+    "Reminders: docs cannot be checked automatically — confirm doc sync per docs/DOCUMENTATION_STANDARD.md; the commit policy lives in .agents/rules/workflow.md.",
   );
   return failed.length === 0 ? 0 : 1;
 }

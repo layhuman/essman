@@ -1,6 +1,8 @@
-# Roadmap Work Log
+# Roadmap Work Log (history)
 
-Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. Format and rules: [.agents/rules/roadmap-workflow.md](../../.agents/rules/roadmap-workflow.md); procedure: the `roadmap-item` skill.
+> **No longer used since 2026-12-23** ([PD-17](../decisions.md)). What happened after that is in [docs/items/](../items/) and `git log`.
+
+Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. Its rules were removed with the old workflow.
 
 ## Context for a new agent (read once)
 

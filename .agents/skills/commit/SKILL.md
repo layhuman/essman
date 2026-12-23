@@ -1,15 +1,15 @@
 ---
 name: commit
-description: Commit already-verified changes with pre-commit safety checks and a conventional commit message. Two paths only — a roadmap item (the agent commits locally once pnpm verify passes and the required review has run) or an edit-session checkpoint (staged and proposed, committed when the user approves).
+description: Commit already-verified changes with pre-commit safety checks and a conventional commit message. Two paths only — an item (the lead or a worker commits on the item's own branch without asking) or an edit-session checkpoint (staged and proposed, committed when the user approves).
 ---
 
 # Commit Verified Changes
 
-Rules: [roadmap-workflow.md](../../rules/roadmap-workflow.md), section "Commits" — the only place the commit policy is stated.
+Rules: [workflow.md](../../rules/workflow.md), section "Commits" — the only place the commit policy is stated.
 
 ## Which path
 
-- **Roadmap item** (delegated): once `pnpm verify` passes and the required review has run, commit locally without waiting — one item, one commit, with the item's roadmap row (`docs/roadmap/roadmap.md`) and worklog entry (`docs/roadmap/worklog.md`) in the same commit. Never push.
+- **Item** (delegated): on the item's own branch or a part's branch, commit as soon as a step is complete and its checks pass, without waiting. Never on `main`, and never push.
 - **`edit` checkpoint** (human-gated): the user said "commit" or "done". Group the session's ledger into logical units and propose one commit per unit; run `pnpm verify` over all of it; commit only when the user approves (`/commit`). If anything pending differs from the ledger, stop and ask.
 
 ## Pre-Commit Safety Checks (both paths)
@@ -24,7 +24,7 @@ Rules: [roadmap-workflow.md](../../rules/roadmap-workflow.md), section "Commits"
     ```bash
     git add <intended-files>
     ```
-2. Commit with a conventional message — `type(scope): <ID> summary` for a roadmap item, `type(scope): <summary>` for a checkpoint; body: what and why, wrapped at 72 columns, no AI-attribution lines:
+2. Commit with a conventional message — `type(scope): <ID> summary` for an item, `type(scope): <summary>` for a checkpoint; body: what and why, wrapped at 72 columns, no AI-attribution lines:
     ```bash
     git commit -m "<type>(<scope>): <concise summary>"
     ```

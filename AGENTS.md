@@ -13,7 +13,7 @@ Layers, bottom up; a package imports only from the ones above it in this list ([
 - `packages/pdf` (`@essman/pdf`): server-side PDF export in headless Chromium, using the editor's own layout.
 - `apps/playground`: Vite demo app (`http://localhost:5173`). Never published.
 - `test/`: round-trip, editor (jsdom), layout (headless Chromium) and PDF tests; `fixtures/samples.ts` is the synthetic sample; `fixtures/private/` holds local real documents and is never committed.
-- `docs/`: `architecture.md`, `testing-and-debugging.md`, `DEVELOPMENT_PRINCIPLES.md`, `DOCUMENTATION_STANDARD.md`, `decisions.md`, plus `adr/`, `ideas/`, `plans/` and `roadmap/` (the execution queue).
+- `docs/`: `architecture.md`, `testing-and-debugging.md`, `DEVELOPMENT_PRINCIPLES.md`, `DOCUMENTATION_STANDARD.md`, `decisions.md`, plus `adr/`, `items/` (one file per item), `ideas/`, `plans/`, and `roadmap/` (history until 2026-12-23).
 
 ## 2. Non-Negotiable Principles
 Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and [docs/DOCUMENTATION_STANDARD.md](docs/DOCUMENTATION_STANDARD.md).
@@ -23,7 +23,7 @@ Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and
 4. **One layout ([ADR-0002](docs/adr/0002-dom-measured-pagination.md))**: screen, print and PDF use the same pagination. Never add a second layout path for export.
 5. **Independent of any host**: no package knows about a product that embeds it. Host needs become options, commands or events of the public API.
 6. **Private documents stay private**: never commit, quote or copy content from `fixtures/private/`, including into tests, docs, logs and commit messages. Reproduce the problem with a synthetic document (`test/build-docx.ts`).
-7. **Git workflow**: run `pnpm verify` after edits. Roadmap items are committed locally by the agent once the gate and any required review have passed — one item, one commit, never pushed. Everything else is committed only when the user approves. The full policy is in `.agents/rules/roadmap-workflow.md`.
+7. **Git workflow**: run `pnpm verify` after edits. An item's lead and workers commit on its own branches without asking; everything else is committed only when the user approves. Nothing is pushed, opened as a pull request or merged into `main` without the user's approval. The full policy is in `.agents/rules/workflow.md`.
 
 ## 3. Essential Commands & Docs
 - `pnpm install`, then `pnpm dev` (playground).
@@ -33,7 +33,8 @@ Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and
 
 ## 4. AI Agent Configuration Layout
 - `AGENTS.md`, `.agents/rules/` and `.agents/skills/` are the canonical, tool-agnostic rules and workflows. Edit these first.
-- `.agents/rules/roadmap-workflow.md` is the workflow of record, used by the portable core skills: `edit`, `review`, `ui-check`, `verify`, `commit`, `sync-agent-docs`, `idea` and `roadmap-{setup,tracker,intake,plan,item,release}`.
+- `.agents/rules/workflow.md` is the workflow of record, with its skills `edit`, `review`, `ui-check`, `verify`, `commit`, `sync-agent-docs` and `idea`.
+- The `rickshaw-*` skills come from Rickshaw, which builds the items. Never edit them here: `rickshaw install` replaces them. Settings: `.rickshaw/project.json`.
 - `.agents/rules/platform-principles.md` is this repository's profile. It links `ui-ux.md`, `mcp-servers.md` and the how-to skills `schema-change` and `fidelity-check`.
 - `CLAUDE.md` imports these files for Claude Code; `.claude/skills/*/SKILL.md` are thin wrappers (add one for every new skill); `.claude/settings.json` is the shared permission policy.
 
@@ -41,15 +42,13 @@ Full rules: [docs/DEVELOPMENT_PRINCIPLES.md](docs/DEVELOPMENT_PRINCIPLES.md) and
 
 | When the user… | Skill | Commits |
 | :--- | :--- | :--- |
+| says "lead" or "next item", asks for a plan, or names an item (`GH-34`, or an older ID such as `B4`) | `rickshaw-lead` | on the item's own branch; the user approves each push and merge |
 | gives one concrete, scoped edit instruction | `edit` | the user approves at checkpoints |
-| says "next item" or names a roadmap ID | `roadmap-item` | delegated: 1 item = 1 commit, local, never pushed |
-| says "lead", or gives an ID such as `GH-24` (trial) | `rickshaw-lead` | on the item's own branch; the user approves each push and merge |
-| brings new work, a bug, feedback, a tracker ticket | `roadmap-intake` | the user approves (`docs(roadmap)`) |
-| asks for a plan, or a Tier 1 item comes up | `roadmap-plan` | the user approves the plan commit |
+| brings new work, a bug, feedback, an issue | `rickshaw-intake` | none; the user approves the list of items |
 | is exploring a thought | `idea` | none (read-only) |
 | asks for a review of pending work | `review` | none (read-only) |
-| says a release happened, or roadmap or log pass ~500 lines | `roadmap-release` | delegated, local |
+| says a release happened | `rickshaw-release` | none; the user approves the status changes |
 
-Anything that changes code goes through `edit`, `roadmap-item` or `rickshaw-lead`; unsure which lane, ask before editing. **Roles:** Claude Code coordinates and writes no code; Kilo Code sessions implement (`.agents/rules/roadmap-workflow.md`, "Roles"; read it before taking an item). The rules of each mode are in `.agents/rules/roadmap-workflow.md`.
+An outside contributor needs none of this: open an issue or a pull request, and run `pnpm verify` first.
 
-**Rickshaw trial:** items started with `rickshaw start` follow the `rickshaw-lead` and `rickshaw-worker` skills, and the roles and branches those describe, wherever another file here says otherwise. Read [.agents/rules/rickshaw-trial.md](.agents/rules/rickshaw-trial.md) before taking any item.
+Anything that changes code goes through `rickshaw-lead` or `edit`; unsure which, ask before editing. Work comes only from the tracker (`rickshaw items`), never from `docs/roadmap/`. The rules are in `.agents/rules/workflow.md`.

@@ -31,4 +31,4 @@ The lasting engineering rules of essman, with their reasons. `AGENTS.md` §2 has
 ## 7. Verification and history
 - Every behaviour change has a test that asserts it. `pnpm verify` passes before a commit.
 - A test is never weakened, skipped or deleted to get a pass.
-- Commits follow `.agents/rules/roadmap-workflow.md`, section "Commits".
+- Commits follow `.agents/rules/workflow.md`, section "Commits".
