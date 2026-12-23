@@ -14,6 +14,7 @@ import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.j
 import { clipboardSerializer } from "./clipboard.js";
 import { fillFields } from "./pages.js";
 import { fitTabs } from "./tabs.js";
+import { anchorFrameOf } from "./sections.js";
 
 export type StoryKind = "header" | "footer";
 
@@ -67,10 +68,8 @@ export class StoryEditor {
     const self = this;
     const media = {
       mediaUrl: (rId: string) => this.mediaUrl(rId),
-      anchorFrame: () => {
-        const g = host.geometry();
-        return { contentWidthPt: g.widthPt - g.marginLeftPt - g.marginRightPt, marginLeftPt: g.marginLeftPt, pageWidthPt: g.widthPt };
-      },
+      // The edited page's, whatever the story document's own (single) section says.
+      anchorFrame: () => anchorFrameOf(host.geometry()),
     };
     this.view = new EditorView(this.box, {
       state: EditorState.create({ schema, doc: schema.nodes.doc.create(null, blocks), plugins: host.plugins() }),
@@ -113,7 +112,11 @@ export class StoryEditor {
     fitTabs(this.view.dom as HTMLElement, this.host.tabSheet());
     const g = this.host.geometry();
     const layer = this.box.parentElement;
-    if (layer) placePageAnchors(this.box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => layer.getBoundingClientRect().top + this.host.pageTopPx());
+    if (!layer) return;
+    // The layer covers every page, so its rounded height is at most half a pixel off at any depth.
+    const rect = layer.getBoundingClientRect();
+    const scale = layer.offsetHeight ? rect.height / layer.offsetHeight || 1 : 1;
+    placePageAnchors(this.box, () => ({ page: g, paperTop: rect.top + this.host.pageTopPx() * scale, scale }));
   }
 
   private mediaUrl(rId: string): string | undefined {

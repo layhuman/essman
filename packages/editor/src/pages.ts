@@ -15,6 +15,7 @@ import { paragraphTabStops, effectivePPr } from "./format.js";
 import { TAB_DATA_ATTR, fitTabs, type TabData } from "./tabs.js";
 import { BROWSER_IMAGE, applyAnchor, placePageAnchors } from "./nodeviews.js";
 import type { PageInfo } from "./pagination.js";
+import { anchorFrameOf } from "./sections.js";
 
 export interface FramesHost {
   document(): EssmanDocument;
@@ -158,16 +159,18 @@ export class PageFrames {
           box.classList.add("essman-hf-held");
           continue;
         }
-        box.appendChild(this.renderPart(part, fields, ctx));
-        placePageAnchors(box, { heightPt: g.heightPt, marginTopPt: g.marginTopPt, marginBottomPt: g.marginBottomPt }, () => f.getBoundingClientRect().top);
+        box.appendChild(this.renderPart(part, fields, ctx, g));
+        // The frame's height is set above, so the scale needs no rounded measurement.
+        const paper = f.getBoundingClientRect();
+        placePageAnchors(box, () => ({ page: g, paperTop: paper.top, scale: paper.height / (g.heightPt * PX) || 1 }));
       }
       const notes = layout.footnotes[i] ?? [];
       if (notes.length) {
         // Footnotes sit at the bottom of the body, above the bottom margin (and a tall footer).
         const box = this.noteBox(g);
         box.style.bottom = `calc(${g.marginBottomPt}pt + ${this.extents(layout.pages, i, layout.sections).bottom}px)`;
-        box.appendChild(this.renderNote({ type: "separator" }, ctx));
-        for (const id of notes) box.appendChild(this.renderNote({ id }, ctx));
+        box.appendChild(this.renderNote({ type: "separator" }, ctx, g));
+        for (const id of notes) box.appendChild(this.renderNote({ id }, ctx, g));
         f.appendChild(box);
       }
     });
@@ -202,13 +205,13 @@ export class PageFrames {
     return blocks;
   }
 
-  private renderNote(which: { id: string } | { type: string }, ctx: DocumentContext): HTMLElement {
+  private renderNote(which: { id: string } | { type: string }, ctx: DocumentContext, g = this.host.geometry()): HTMLElement {
     const wrap = this.surface.ownerDocument.createElement("div");
     wrap.className = "id" in which ? "essman-note" : "essman-note-separator";
     if ("id" in which) wrap.dataset.note = which.id;
     const part = ctx.footnotesPart ?? "";
     const label = "id" in which ? this.host.footnoteLabel(which.id) : "";
-    wrap.appendChild(this.renderBlocks(this.noteBlocks(which), part, { page: "", numPages: "" }, ctx, label));
+    wrap.appendChild(this.renderBlocks(this.noteBlocks(which), part, { page: "", numPages: "" }, ctx, g, label));
     return wrap;
   }
 
@@ -261,15 +264,17 @@ export class PageFrames {
   }
 
   private partHeight(part: string, kind: "header" | "footer", ctx: DocumentContext, g: PageGeometry): number {
-    // Text wraps differently in sections of other widths.
-    const key = `${part}@${(g.widthPt - g.marginLeftPt - g.marginRightPt).toFixed(1)}`;
+    // Text wraps differently in sections of other widths, and floating pictures
+    // move with the page's width and margins.
+    const frame = anchorFrameOf(g);
+    const key = `${part}@${frame.contentWidthPt.toFixed(1)}:${frame.marginLeftPt.toFixed(1)}:${frame.pageWidthPt.toFixed(1)}`;
     const cached = this.partHeights.get(key);
     if (cached !== undefined) return cached;
     const box = this.surface.ownerDocument.createElement("div");
     box.className = `essman-hf essman-${kind}`;
     Object.assign(box.style, { left: `${g.marginLeftPt}pt`, right: `${g.marginRightPt}pt`, top: "0", visibility: "hidden" });
     // Field results change little in width; any page number will do.
-    box.appendChild(this.renderPart(part, { page: "1", numPages: "1" }, ctx));
+    box.appendChild(this.renderPart(part, { page: "1", numPages: "1" }, ctx, g));
     this.el.appendChild(box);
     // The bottom of the last block in flow (floats and absolute pictures excluded).
     let h = 0;
@@ -283,23 +288,23 @@ export class PageFrames {
     return h;
   }
 
-  private renderPart(part: string, fields: { page: string; numPages: string }, ctx: DocumentContext): Node {
+  private renderPart(part: string, fields: { page: string; numPages: string }, ctx: DocumentContext, g: PageGeometry): Node {
     let blocks = this.partCache.get(part);
     if (!blocks) {
       blocks = [];
       readStory(this.host.document().pkg, part).forEach((b) => blocks!.push(b));
       this.partCache.set(part, blocks);
     }
-    return this.renderBlocks(blocks, part, fields, ctx);
+    return this.renderBlocks(blocks, part, fields, ctx, g);
   }
 
-  /** Render blocks of a story part (header, footer, note). `noteLabel` fills w:footnoteRef. */
-  private renderBlocks(blocks: PMNode[], part: string, fields: { page: string; numPages: string }, ctx: DocumentContext, noteLabel = ""): Node {
+  /** Render blocks of a story part (header, footer, note) drawn on a page of geometry `g`. `noteLabel` fills w:footnoteRef. */
+  private renderBlocks(blocks: PMNode[], part: string, fields: { page: string; numPages: string }, ctx: DocumentContext, g: PageGeometry, noteLabel = ""): Node {
     const filled = blocks.map((b) => fillFields(b, fields));
     const serializer = new DOMSerializer(
       {
         ...DOMSerializer.nodesFromSchema(schema),
-        opaque_inline: (node: PMNode) => this.renderInline(node, part, noteLabel),
+        opaque_inline: (node: PMNode) => this.renderInline(node, part, g, noteLabel),
       },
       DOMSerializer.marksFromSchema(schema),
     );
@@ -329,7 +334,7 @@ export class PageFrames {
     return frag;
   }
 
-  private renderInline(node: PMNode, part: string, noteLabel = ""): HTMLElement {
+  private renderInline(node: PMNode, part: string, g: PageGeometry, noteLabel = ""): HTMLElement {
     const x = node.attrs.x as XElement;
     const doc = this.surface.ownerDocument;
     if (x.n === "w:footnoteRef" || x.n === "w:endnoteRef") {
@@ -361,8 +366,7 @@ export class PageFrames {
       const span = doc.createElement("span");
       span.className = "essman-opaque essman-picture";
       span.appendChild(img);
-      const g = this.host.geometry();
-      applyAnchor(span, x, { contentWidthPt: g.widthPt - g.marginLeftPt - g.marginRightPt, marginLeftPt: g.marginLeftPt, pageWidthPt: g.widthPt });
+      applyAnchor(span, x, anchorFrameOf(g));
       return span;
     }
     const { dom } = DOMSerializer.renderSpec(doc, node.type.spec.toDOM!(node));
