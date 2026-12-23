@@ -91,6 +91,25 @@ Of the 137 local documents, 18 have sections that differ and 8 have floating pic
 
 **Checks:** `pnpm verify --base main` passes with no `NOT RUN` line.
 
+### Part 2: Place pictures exactly, and leave table cells alone
+
+**Goal:** correct two faults that the independent review found in part 1, which is merged. **Why:** check 4 fails for a short paragraph low on the page, and pictures in table cells are not in scope.
+
+**Files you may change:** those under `touches`, except `layout.ts` and `sections.ts`. Leave everything else alone. Read part 1's brief and its traps first; they still hold.
+
+1. **Blocker.** Pictures positioned vertically on the page land several points off when their paragraph is short and low on the page.
+   `placePageAnchors` in `packages/editor/src/nodeviews.ts` derives the zoom from the paragraph: `para.getBoundingClientRect().height / para.offsetHeight`. `offsetHeight` is a whole number and the rect is fractional, so a 17.36px line gives 1.021 instead of 1, and that error is multiplied by the paragraph's distance from the paper's top.
+   Measured at zoom 1, one section, picture meant to be 20pt from the page's top, its one-line paragraph after 22 others: 17.7 at 9pt, 10.2 at 10pt, 27.4 at 10.5pt, 24.2 at 11pt, 16.9 at 12pt, 23.1 at 14pt. A footer picture aligned to the page's bottom is 21.1pt off; that fault is on `main` too, from the same line.
+   - Put the scale in `PictureSheet`, supplied by each caller, and remove the paragraph-based one. `placeBodyPictures` (`editor.ts`) already computes a precise one from the tall page element. Headers and footers (`pages.ts`) and `StoryEditor` (`story.ts`) need the same: measure something tall such as the page's frame or the page element, never a line. Check that the measured element's own rounding cannot matter.
+   - It must stay right when the editor is inside an element with a CSS transform `scale(...)`.
+   - Tests, within 1pt: one-line paragraphs of at least the sizes 9, 10, 10.5, 11, 12 and 14pt low on the page, with a picture 20pt from the page's top and one aligned to the page's bottom; a footer picture aligned to the page's bottom, both drawn and while the footer is being edited; and one body case under `scale(.6)`.
+
+2. **Should fix.** Pictures anchored in table cells are now moved vertically, which the item excludes.
+   Their horizontal position still counts from the cell, and in a row split over pages the table's mask hides the moved picture completely. In `placeBodyPictures`, leave any picture inside a table cell alone, so that it stays at its paragraph's top as on `main`; this must also cover the copies in repeated header rows. Add a test for a picture in a cell of an ordinary row and of a row split over pages: it is at its paragraph and not at the page's position. Say in `docs/architecture.md`, in the sentence about vertical placement, that pictures in table cells stay at their paragraph.
+
+Run each new test once without its fix and say which fail. Change nothing else.
+Checks: `pnpm verify --base main` passes with no `NOT RUN` line.
+
 ## Notes
 
 Found while planning, from reading the code and not yet reproduced. Neither is part of this item:
