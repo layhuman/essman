@@ -9,6 +9,7 @@
  */
 import type { Node as PMNode } from "prosemirror-model";
 import { getProp, type PropList, type XElement } from "@essman/ooxml";
+import type { AnchorFrame } from "@essman/model";
 import { sectionGeometry, type PageGeometry } from "./stylesheet.js";
 
 /** Section properties in document order (paragraph-level ones, then the final one). */
@@ -91,6 +92,11 @@ export function bodyBlocks(doc: PMNode): BodyBlock[] {
   };
   walk(doc, 0, null);
   return out;
+}
+
+/** The text column and page that floating pictures are placed against. */
+export function anchorFrameOf(g: PageGeometry): AnchorFrame {
+  return { contentWidthPt: g.widthPt - g.marginLeftPt - g.marginRightPt, marginLeftPt: g.marginLeftPt, pageWidthPt: g.widthPt };
 }
 
 export interface ColumnFrame {

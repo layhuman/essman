@@ -1,14 +1,14 @@
 /** Node views for content that needs the package to render (pictures). */
 import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
-import type { NodeView } from "prosemirror-view";
+import type { Decoration, NodeView } from "prosemirror-view";
 import { findImageRef, anchorPlacement, anchorCss, anchorPageTopPt, type AnchorFrame, type AnchorPage } from "@essman/model";
 import type { XElement } from "@essman/ooxml";
 
 export interface MediaSource {
   /** An object URL for an image relationship of the main part, if displayable. */
   mediaUrl(rId: string): string | undefined;
-  /** The text column and page, for positioning floating pictures. */
-  anchorFrame(): AnchorFrame;
+  /** The text column and page, for positioning the floating picture with these decorations. */
+  anchorFrame(decorations: readonly Decoration[]): AnchorFrame;
 }
 
 /** Positions a picture box per its wp:anchor, if it has one (see @essman/model anchor). */
@@ -23,17 +23,25 @@ export function applyAnchor(box: HTMLElement, x: XElement, frame: AnchorFrame): 
   }
 }
 
+/** The page a picture is drawn on: its size and margins, and the top of its paper (client px). */
+export interface PictureSheet {
+  page: AnchorPage;
+  paperTop: number;
+}
+
 /**
  * Move absolutely positioned pictures whose vertical position is relative to
  * the page or its margins, now that their paragraphs are laid out.
- * `paperTop` gives the top of the paper (client px) for an element.
+ * `sheetOf` gives each picture's page.
  */
-export function placePageAnchors(root: ParentNode, page: AnchorPage, paperTop: (el: HTMLElement) => number | undefined): void {
+export function placePageAnchors(root: ParentNode, sheetOf: (el: HTMLElement) => PictureSheet | undefined): void {
   for (const el of root.querySelectorAll<HTMLElement>("[data-anchor-page]")) {
     const placement = JSON.parse(el.dataset.anchorPage!);
-    const want = anchorPageTopPt(placement, page);
-    const paper = paperTop(el);
-    if (want === null || paper === undefined) continue;
+    const sheet = sheetOf(el);
+    if (!sheet) continue;
+    const want = anchorPageTopPt(placement, sheet.page);
+    if (want === null) continue;
+    const paper = sheet.paperTop;
     // The picture's containing block is its paragraph.
     const para = el.offsetParent as HTMLElement | null;
     if (!para) continue;
@@ -47,7 +55,7 @@ const BROWSER_IMAGE = /^image\/(png|jpeg|gif|bmp|svg\+xml|webp)$/;
 export { BROWSER_IMAGE };
 
 export function opaqueInlineView(media: MediaSource) {
-  return (node: PMNode): NodeView => {
+  return (node: PMNode, _view: unknown, _getPos: unknown, decorations: readonly Decoration[]): NodeView => {
     const x = node.attrs.x as XElement;
     const ref = findImageRef(x);
     if (!ref) {
@@ -74,7 +82,33 @@ export function opaqueInlineView(media: MediaSource) {
       box.title = "Picture (format not displayable in the browser; preserved on export)";
       span.appendChild(box);
     }
-    applyAnchor(span, x, media.anchorFrame());
-    return { dom: span, ignoreMutation: () => true };
+    // A picture without wrapping is moved anywhere on its page, but pagination
+    // measures the node's own element to find the text around it. So that stays
+    // empty, in its line, and a box inside it is positioned.
+    let box = span;
+    if (anchorPlacement(x)?.wrap === "none") {
+      box = document.createElement("span");
+      box.append(...span.childNodes);
+      span.appendChild(box);
+    }
+    let frame = media.anchorFrame(decorations);
+    applyAnchor(box, x, frame);
+    return {
+      dom: span,
+      ignoreMutation: () => true,
+      selectNode: () => box.classList.add("ProseMirror-selectednode"),
+      deselectNode: () => box.classList.remove("ProseMirror-selectednode"),
+      update(next: PMNode, decos: readonly Decoration[]) {
+        if (!next.sameMarkup(node)) return false;
+        const now = media.anchorFrame(decos);
+        if (now.contentWidthPt !== frame.contentWidthPt || now.marginLeftPt !== frame.marginLeftPt || now.pageWidthPt !== frame.pageWidthPt) {
+          frame = now;
+          // Drop every old style (a float can change sides); the next layout pass places `top` again.
+          box.removeAttribute("style");
+          applyAnchor(box, x, frame);
+        }
+        return true;
+      },
+    };
   };
 }

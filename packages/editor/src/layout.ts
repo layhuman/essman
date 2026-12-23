@@ -8,13 +8,14 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { NumberingTracker, getProp, getPropVal, attr, twipsToPt, elements, onOff, type PropList } from "@essman/ooxml";
-import { rPrCss, cssText, indCss, strutSizePt, noteReference } from "@essman/model";
+import { rPrCss, cssText, indCss, strutSizePt, noteReference, anchorPlacement } from "@essman/model";
 import type { XElement } from "@essman/ooxml";
 import { noteLabels } from "./notes.js";
 import type { DocumentContext } from "@essman/docx";
 import { paragraphNumPr, numIdOfStyle, paragraphPPr, effectivePPr, paragraphTabStops } from "./format.js";
 import { TAB_DATA_ATTR, type TabData } from "./tabs.js";
-import { documentSections, columnFrame, bodyBlocks, endsSectionOnly } from "./sections.js";
+import { documentSections, columnFrame, bodyBlocks, endsSectionOnly, anchorFrameOf } from "./sections.js";
+import { sectionGeometry } from "./stylesheet.js";
 
 export const layoutKey = new PluginKey<DecorationSet>("essman-layout");
 
@@ -79,12 +80,19 @@ export function computeDecorations(doc: PMNode, ctx: DocumentContext): Decoratio
   // Sections of different widths or margins: inset each block to its section's text column.
   // The blocks inside a content control carry the insets; the control itself never
   // (custom properties are inherited, so the same values may be set again deeper).
-  const frame = columnFrame(documentSections(doc, ctx.sectPr));
-  if (frame.varies) {
-    for (const b of bodyBlocks(doc)) {
-      const ins = frame.insets[b.section];
-      if (ins && (ins.left > 0.01 || ins.right > 0.01)) decos.push(Decoration.node(b.pos, b.pos + b.node.nodeSize, { style: `--es-l:${ins.left.toFixed(2)}pt;--es-r:${ins.right.toFixed(2)}pt` }));
-    }
+  const sections = documentSections(doc, ctx.sectPr);
+  const frame = columnFrame(sections);
+  // Floating pictures are placed against their own section's column and page.
+  const anchorFrames = sections.map((s) => anchorFrameOf(sectionGeometry(s)));
+  for (const b of bodyBlocks(doc)) {
+    const ins = frame.insets[b.section];
+    if (frame.varies && ins && (ins.left > 0.01 || ins.right > 0.01)) decos.push(Decoration.node(b.pos, b.pos + b.node.nodeSize, { style: `--es-l:${ins.left.toFixed(2)}pt;--es-r:${ins.right.toFixed(2)}pt` }));
+    b.node.descendants((n, rel) => {
+      if (n.type.name !== "opaque_inline" || !anchorPlacement(n.attrs.x as XElement)) return;
+      const at = b.pos + 1 + rel;
+      // The frame's flat numbers are the spec, so an unchanged one redraws nothing.
+      decos.push(Decoration.node(at, at + n.nodeSize, {}, { ...anchorFrames[b.section] }));
+    });
   }
   return DecorationSet.create(doc, decos);
 }
