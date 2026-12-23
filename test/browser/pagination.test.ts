@@ -163,6 +163,103 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect([pageOf(c, 0), pageOf(c, 1)]).toEqual([0, 0]);
   });
 
+  // The expected headers and numbers are what Word 16.0 shows (docs/items/GH-39.md).
+  describe("first page and page numbers of continuous sections", () => {
+    // 36pt lines: 18 of them fill a page.
+    const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+    const line = (t: string, extra = "") => p(t, exact + extra);
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => line(`Line ${i}`)).join("");
+    const pageBreak = `<w:r><w:br w:type="page"/></w:r>`;
+    const continuous = `<w:type w:val="continuous"/>`;
+    const startAt = (n: number) => `<w:pgNumType w:start="${n}"/>`;
+    const sect = (extra = "") => `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${extra}</w:sectPr>`;
+    const final = continuous + startAt(5) + "<w:titlePg/>";
+    const header = (name: string) => `<w:p><w:r><w:t xml:space="preserve">${name} </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p>`;
+
+    /**
+     * Open `body`, whose first section shows "PREV n" and whose last one "FIRST n"
+     * on its first page and "HDR n" after it, and read each page's header.
+     */
+    const open = async (body: string, sectExtra = final): Promise<Inspect & { headers: string[] }> => {
+      const pkg = OpcPackage.fromZip(buildDocx(body, { header: header("HDR"), firstHeader: header("FIRST"), sectExtra }));
+      // The builder's headers are the last section's: give the first one its own.
+      const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+      pkg.setText("word/header-prev.xml", `<w:hdr ${ns}>${header("PREV")}</w:hdr>`);
+      pkg.ensureContentType("word/header-prev.xml", CT.header);
+      const id = pkg.addRelationship("word/document.xml", REL_TYPES.header, "header-prev.xml");
+      pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace("<w:sectPr>", `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/>`));
+      return page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+        (window as any).ed = ed;
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        const headers = [...document.querySelectorAll(".essman-frame")].map((f) => f.querySelector(".essman-header")?.textContent ?? "");
+        return { ...E.inspect(ed), headers };
+      }, Buffer.from(pkg.toZip()).toString("base64"));
+    };
+    const pagesOf = (r: Inspect, block: number) => [...new Set(r.lines.filter((l) => l.block === block).map((l) => l.page))];
+
+    for (const [way, body] of [
+      ["after a page break ending the previous section", lines(3) + `<w:p><w:pPr>${exact}${sect()}</w:pPr><w:r><w:t>Last</w:t></w:r>${pageBreak}</w:p>` + lines(20)],
+      ["with a page break before its first paragraph", line("Previous", sect()) + line("First", "<w:pageBreakBefore/>") + lines(19)],
+      ["after an exactly full page", lines(17) + line("Last", sect()) + lines(20)],
+    ]) {
+      it(`shows a section's first page and start value at the top of a page ${way}`, async () => {
+        const r = await open(body);
+        expect(r.violations).toEqual([]);
+        expect(r.headers).toEqual(["PREV 1", "FIRST 5", "HDR 6"]);
+      });
+    }
+
+    it("counts from a mid-page section's start value on the page it shares", async () => {
+      const r = await open(lines(4) + line("Last", sect()) + lines(40));
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["PREV 1", "HDR 6", "HDR 7"]);
+    });
+
+    const cell = `<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${lines(6)}</w:tc>`;
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr>${cell}</w:tr></w:tbl>`;
+    for (const [what, body] of [
+      ["first paragraph is split by the page edge", lines(15) + line("Last", sect()) + line(text(1, 90))],
+      ["first table row is split by the page edge", lines(15) + line("Last", sect()) + table],
+      ["first paragraph holds a page break", lines(4) + line("Last", sect()) + `<w:p><w:pPr>${exact}</w:pPr><w:r><w:t>A</w:t></w:r>${pageBreak}<w:r><w:t>B</w:t></w:r></w:p>`],
+    ]) {
+      it(`shows no first page for a mid-page section whose ${what}`, async () => {
+        const r = await open(body);
+        expect(r.headers).toEqual(["PREV 1", "HDR 6"]);
+      });
+    }
+
+    for (const [what, sectExtra, number] of [
+      ["the last one's", final, 6],
+      ["an earlier one's when the last has none", continuous + "<w:titlePg/>", 11],
+    ] as const) {
+      it(`takes ${what} start value when several sections start on one page`, async () => {
+        const r = await open(lines(2) + line("Last", sect()) + line("Middle", sect(continuous + startAt(10))) + lines(20), sectExtra);
+        expect(r.violations).toEqual([]);
+        expect(r.headers).toEqual(["PREV 1", `HDR ${number}`]);
+      });
+    }
+
+    it("keeps nothing with the next paragraph across a section break", async () => {
+      const r = await open(lines(17) + line("Last", "<w:keepNext/>" + sect()) + lines(3));
+      expect(r.violations).toEqual([]);
+      expect(pagesOf(r, 17)).toEqual([0]);
+      expect(pagesOf(r, 18)).toEqual([1]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5"]);
+    });
+
+    it("shows a section's first page when its first paragraph is kept with the next and moves", async () => {
+      const r = await open(lines(16) + line("Last", sect()) + line("Heading", "<w:keepNext/>") + line(text(1, 90), "<w:keepLines/>"));
+      expect(r.violations).toEqual([]);
+      expect(pagesOf(r, 17)).toEqual([1]);
+      expect(r.headers).toEqual(["PREV 1", "FIRST 5"]);
+    });
+  });
+
   describe("empty section-break paragraphs", () => {
     /** A section with a taller bottom margin than the last one, to tell their pages apart. */
     const sect = (type?: string) => `<w:sectPr>${type ? `<w:type w:val="${type}"/>` : ""}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;

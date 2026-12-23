@@ -433,7 +433,13 @@ function pickPart(infos: SectionInfo[], section: number, kind: "header" | "foote
 function pageNumbers(layout: LayoutResult, infos: SectionInfo[]): string[] {
   const out: string[] = [];
   let n = 0;
-  layout.pages.forEach((p) => {
+  layout.pages.forEach((p, i) => {
+    // Sections that started in the middle of the page before count from their
+    // start value there (as in Word), so this page gets the number after it.
+    for (let s = (layout.pages[i - 1]?.section ?? p.section) + 1; s <= p.section; s++) {
+      if (s === p.section && p.sectionStart) break;
+      n = infos[s]?.pageNumberStart ?? n;
+    }
     const info = infos[p.section];
     if (p.sectionStart && info?.pageNumberStart !== undefined) n = info.pageNumberStart;
     else n++;
