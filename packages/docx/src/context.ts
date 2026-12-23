@@ -99,16 +99,16 @@ export function getMedia(d: EssmanDocument, rId: string, sourcePart: string = d.
   return { part, bytes, contentType: MIME[ext] ?? "application/octet-stream" };
 }
 
-/** Add an image part to the package and return its relationship id. */
-export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string): string {
+/** Add an image part to the package and return its relationship id (of the main part, or of `sourcePart`). */
+export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string, sourcePart: string = d.mainPart): string {
   const e = ext.toLowerCase().replace(/^\./, "");
   let i = 1;
   while (d.pkg.has(`word/media/image${i}.${e}`)) i++;
   const part = `word/media/image${i}.${e}`;
   d.pkg.setBytes(part, bytes);
   d.pkg.ensureDefaultContentType(e, MIME[e] ?? "application/octet-stream");
-  const dir = d.mainPart.slice(0, d.mainPart.lastIndexOf("/") + 1);
-  return d.pkg.addRelationship(d.mainPart, REL_TYPES.image, part.startsWith(dir) ? part.slice(dir.length) : "/" + part);
+  const dir = sourcePart.slice(0, sourcePart.lastIndexOf("/") + 1);
+  return d.pkg.addRelationship(sourcePart, REL_TYPES.image, part.startsWith(dir) ? part.slice(dir.length) : "/" + part);
 }
 
 /** A new, empty document backed by a complete blank .docx package. */

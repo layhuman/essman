@@ -838,6 +838,125 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(saved.styles).toContain('w:styleId="Footer"');
     });
 
+    /** A 2x2 PNG made in the page, unlike any picture already in the package. Returns its bytes. */
+    const insertPicture = () =>
+      page.evaluate(async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 2;
+        canvas.getContext("2d")!.fillRect(0, 0, 1, 1);
+        const bytes = Uint8Array.from(atob(canvas.toDataURL("image/png").split(",")[1]), (c) => c.charCodeAt(0));
+        const ed = (window as any).ed;
+        ed.commands.image(bytes, "png", 40, 40);
+        await ed.layoutSettled();
+        return Array.from(bytes);
+      });
+
+    /** For each element matching `selector`: whether each of its pictures has loaded. */
+    const loadedPictures = (selector: string) =>
+      page.evaluate(async (selector) => {
+        const out: boolean[][] = [];
+        for (const el of document.querySelectorAll(selector)) {
+          const loaded: boolean[] = [];
+          for (const picture of el.querySelectorAll(".essman-picture")) {
+            const img = picture.querySelector("img");
+            await img?.decode().catch(() => {});
+            loaded.push(!!img && img.naturalWidth > 0);
+          }
+          out.push(loaded);
+        }
+        return out;
+      }, selector);
+
+    /** The exported file's image relationships of `part` and of the main part, and what `part` refers to. */
+    const savedPictures = (part: string) =>
+      page.evaluate((part) => {
+        const E = (window as any).essman;
+        const d = E.importDocx((window as any).ed.exportDocx());
+        const embeds = [...d.pkg.getText(part).matchAll(/r:embed="([^"]+)"/g)].map((m: RegExpMatchArray) => m[1]);
+        const images = (source: string) =>
+          d.pkg.getRelationships(source)
+            .filter((r: any) => r.type.endsWith("/image"))
+            .map((r: any) => ({ id: r.id, bytes: Array.from(d.pkg.getBytes(d.pkg.resolveTarget(source, r.target)) ?? []) }));
+        return { embeds, part: images(part), main: images(d.mainPart), rels: d.pkg.getRelationships(part) };
+      }, part);
+
+    for (const kind of ["header", "footer"] as const) {
+      for (const collide of [false, true]) {
+        const rels = collide ? "whose relationships already use the main part's next id" : "without relationships";
+        it(`shows and saves a picture inserted in a ${kind} ${rels}`, async () => {
+          // Links give the part relationships of its own: rId1 to rId8 cover the main part's next id.
+          const links = Array.from({ length: 8 }, (_, i) => `https://example.com/${i}`);
+          const content = collide ? `<w:p>${links.map((_, i) => `<w:hyperlink r:id="{LINK${i}}"><w:r><w:t>L${i}</w:t></w:r></w:hyperlink>`).join("")}</w:p>` : p("PART");
+          await page.evaluate(
+            async ({ body, opts }) => {
+              const E = (window as any).essman;
+              const m = document.getElementById("m")!;
+              m.replaceChildren();
+              const ed = new E.EssmanEditor(m, { document: E.importDocx(E.buildDocx(body, opts)) });
+              (window as any).ed = ed;
+              await ed.layoutSettled();
+              await ed.layoutSettled();
+            },
+            { body: fill(3), opts: { [kind]: content, links } },
+          );
+          const part = `word/${kind}1.xml`;
+          const before = await page.evaluate((part) => {
+            const d = (window as any).ed.getDocument();
+            return { rels: d.pkg.getRelationships(part), mainNext: `rId${d.pkg.getRelationships(d.mainPart).length + 1}` };
+          }, part);
+          if (collide) expect(before.rels.map((r: { id: string }) => r.id)).toContain(before.mainNext);
+          else expect(before.rels).toEqual([]);
+
+          await page.evaluate(async (kind) => {
+            const ed = (window as any).ed;
+            ed.editHeaderFooter(kind, 1);
+            await ed.layoutSettled();
+          }, kind);
+          const bytes = await insertPicture();
+          const pages = await page.evaluate(() => (window as any).ed.pageCount);
+          expect(pages).toBeGreaterThan(2);
+          const frames = `.essman-frame .essman-${kind}`;
+          expect(await loadedPictures(".essman-hf-editing")).toEqual([[true]]);
+          // The other pages show it too; the edited page's frame is left to the editor.
+          expect(await loadedPictures(frames)).toEqual(Array.from({ length: pages }, (_, i) => (i === 1 ? [] : [true])));
+          await page.evaluate(async () => {
+            const ed = (window as any).ed;
+            ed.closeHeaderFooter();
+            await ed.layoutSettled();
+          });
+          expect(await loadedPictures(frames)).toEqual(Array(pages).fill([true]));
+
+          const saved = await savedPictures(part);
+          expect(saved.part).toEqual([{ id: saved.embeds[0], bytes }]);
+          expect(saved.embeds).toHaveLength(1);
+          expect(saved.main).toEqual([]);
+          expect(saved.rels.filter((r: { type: string }) => !r.type.endsWith("/image"))).toEqual(before.rels);
+
+          // Opened again, the file shows the picture on every page.
+          await page.evaluate(async () => {
+            const E = (window as any).essman;
+            const file = (window as any).ed.exportDocx();
+            const m = document.getElementById("m")!;
+            m.replaceChildren();
+            const ed = new E.EssmanEditor(m, { document: E.importDocx(file) });
+            (window as any).ed = ed;
+            await ed.layoutSettled();
+            await ed.layoutSettled();
+          });
+          expect(await loadedPictures(frames)).toEqual(Array(pages).fill([true]));
+        });
+      }
+    }
+
+    it("still relates a picture inserted in the body to the main part", async () => {
+      await render(page, p("Body"), { header: p("H") });
+      const bytes = await insertPicture();
+      expect(await loadedPictures(".ProseMirror")).toEqual([[true]]);
+      const saved = await savedPictures("word/document.xml");
+      expect(saved.main).toEqual([{ id: saved.embeds[0], bytes }]);
+      expect(saved.embeds).toHaveLength(1);
+    });
+
     it("locks a content control in the header, edits an open one, and outlines controls without taking space", async () => {
       const sdt = (id: string, lock: string, text: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock ? `<w:lock w:val="${lock}"/>` : ""}</w:sdtPr><w:sdtContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
       const body = fill(2);
