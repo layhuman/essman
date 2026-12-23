@@ -424,6 +424,74 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       });
     }
 
+    /** Inline content that draws nothing, to follow a page break in its paragraph. */
+    const invisible: [string, string][] = [
+      ["a bookmark's end", `<w:bookmarkEnd w:id="5"/>`],
+      ["a whole bookmark", `<w:bookmarkStart w:id="5" w:name="here"/><w:bookmarkEnd w:id="5"/>`],
+      ["a comment range's end and its reference", `<w:commentRangeEnd w:id="6"/><w:r><w:commentReference w:id="6"/></w:r>`],
+    ];
+    const broken = (after: string, text = "Before", pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r>${pageBreak}${after}</w:p>`;
+    /** The block's first line is at the top of the page (0-based) of a document with one page geometry. */
+    const expectAtTop = (r: Inspect, block: number, pageIndex: number) => {
+      expect(r.violations).toEqual([]);
+      expect(r.pageCount).toBe(pageIndex + 1);
+      const line = r.lines.find((l) => l.block === block)!;
+      expect(line.page).toBe(pageIndex);
+      expect(Math.abs(line.top - pageIndex * r.P)).toBeLessThan(2);
+    };
+
+    for (const [what, xml] of invisible) {
+      it(`takes no page after a page break followed by ${what}`, async () => {
+        await expectOnPage2(await render(page, broken(xml) + marker() + p("After"), { sectExtra: `<w:type w:val="nextPage"/>` }), 2);
+      });
+
+      it(`leaves no blank page when the page is full and ${what} follows the break`, async () => {
+        const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+        const lines = Array.from({ length: 16 }, (_, i) => p(`Line ${i}`, exact)).join("");
+        const end = `<w:p><w:pPr>${exact}${sect("nextPage")}</w:pPr></w:p>`;
+        await expectOnPage2(await render(page, lines + broken(xml, "Last", exact) + end + p("After")), 18);
+      });
+
+      it(`starts a paragraph or a table at the top of the page after a break and ${what}`, async () => {
+        expectAtTop(await render(page, broken(xml) + p("After")), 1, 1);
+        const table = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${p("Cell")}</w:tc></w:tr></w:tbl>`;
+        expectAtTop(await render(page, broken(xml) + table + p("After")), 1, 1);
+      });
+    }
+
+    it("still moves text after a page break to the next page, past markers", async () => {
+      const after = `<w:r><w:t>Rest</w:t></w:r>`;
+      for (const between of ["", ...invisible.map(([, xml]) => xml)]) {
+        const r = await render(page, broken(between + after) + p("After"));
+        expect(r.violations).toEqual([]);
+        expect(r.pageCount).toBe(2);
+        const own = r.lines.filter((l) => l.block === 0);
+        expect(own.map((l) => l.page)).toEqual([0, 1]);
+        expect(Math.abs(own[1].top - r.P)).toBeLessThan(2);
+      }
+    });
+
+    it("counts both of two page breaks with a marker between them", async () => {
+      for (const [, xml] of invisible) expectAtTop(await render(page, broken(xml + pageBreak) + p("After")), 1, 2);
+    });
+
+    it.skipIf(!hasPdftotext())("prints the pages of a full page whose break is followed by a marker", async () => {
+      const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+      const body =
+        Array.from({ length: 16 }, (_, i) => p(`Line ${i}`, exact)).join("") +
+        broken(invisible[0][1], "Last", exact) +
+        `<w:p><w:pPr>${exact}${sect("nextPage")}</w:pPr></w:p>` +
+        p("After", exact);
+      const { html, pages } = await printableHtml(page, buildDocx(body));
+      const ws = words(await printToPdf(browser, html));
+      const at = (t: string) => ws.find((w) => w.text === t)!;
+      expect(pages).toBe(2);
+      expect(new Set(ws.map((w) => w.page)).size).toBe(pages);
+      expect(at("Last").page).toBe(0);
+      expect(at("After").page).toBe(1);
+      expect(Math.abs(at("After").yMin - at("Line").yMin)).toBeLessThan(2);
+    }, 60_000);
+
     it("keeps a tall section-break paragraph above the paper edge", async () => {
       const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
       const body =
