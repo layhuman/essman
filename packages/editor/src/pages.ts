@@ -160,7 +160,9 @@ export class PageFrames {
           continue;
         }
         box.appendChild(this.renderPart(part, fields, ctx, g));
-        placePageAnchors(box, () => ({ page: g, paperTop: f.getBoundingClientRect().top }));
+        // The frame's height is set above, so the scale needs no rounded measurement.
+        const paper = f.getBoundingClientRect();
+        placePageAnchors(box, () => ({ page: g, paperTop: paper.top, scale: paper.height / (g.heightPt * PX) || 1 }));
       }
       const notes = layout.footnotes[i] ?? [];
       if (notes.length) {

@@ -23,10 +23,19 @@ export function applyAnchor(box: HTMLElement, x: XElement, frame: AnchorFrame): 
   }
 }
 
-/** The page a picture is drawn on: its size and margins, and the top of its paper (client px). */
+/** The page a picture is drawn on. */
 export interface PictureSheet {
+  /** Its size and margins. */
   page: AnchorPage;
+  /** The top of its paper, in client px. */
   paperTop: number;
+  /**
+   * Client px per CSS px (the editor may be inside a scaled element). Take it
+   * from something at least as tall as the page: `offsetHeight` is a whole
+   * number, and its error grows with the picture's distance from the paper's
+   * top divided by the measured height.
+   */
+  scale: number;
 }
 
 /**
@@ -41,12 +50,10 @@ export function placePageAnchors(root: ParentNode, sheetOf: (el: HTMLElement) =>
     if (!sheet) continue;
     const want = anchorPageTopPt(placement, sheet.page);
     if (want === null) continue;
-    const paper = sheet.paperTop;
     // The picture's containing block is its paragraph.
     const para = el.offsetParent as HTMLElement | null;
     if (!para) continue;
-    const scale = para.offsetHeight ? para.getBoundingClientRect().height / para.offsetHeight || 1 : 1;
-    const paraTopPt = ((para.getBoundingClientRect().top - paper) / scale) * 0.75;
+    const paraTopPt = ((para.getBoundingClientRect().top - sheet.paperTop) / sheet.scale) * 0.75;
     el.style.top = `${+(want - paraTopPt).toFixed(2)}pt`;
   }
 }

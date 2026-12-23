@@ -371,14 +371,17 @@ export class EssmanEditor implements C.CommandHost {
   /**
    * Move the body's pictures positioned on the page or its margins to their
    * page: the one their paragraph starts on, plus the page breaks inside the
-   * paragraph before them.
+   * paragraph before them. Pictures in table cells, and in the copies of
+   * repeated header rows, stay at their paragraph's top.
    */
   private placeBodyPictures(layout: LayoutResult) {
     const sheet = this.page.getBoundingClientRect();
     const scale = this.page.offsetHeight ? sheet.height / this.page.offsetHeight || 1 : 1;
     placePageAnchors(this.view.dom, (el) => {
       const para = el.closest("p");
-      if (!para) return undefined;
+      const cell = para?.closest("td, th");
+      // A cell outside the view belongs to the host's page.
+      if (!para || (cell && this.view.dom.contains(cell))) return undefined;
       const top = (para.getBoundingClientRect().top - sheet.top) / scale;
       let k = layout.pages.length - 1;
       while (k > 0 && layout.pages[k].top > top + 1) k--;
@@ -386,7 +389,7 @@ export class EssmanEditor implements C.CommandHost {
         if (spacer.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) k++;
       }
       const page = layout.pages[Math.min(k, layout.pages.length - 1)];
-      return { page: page.geometry, paperTop: sheet.top + page.top * scale };
+      return { page: page.geometry, paperTop: sheet.top + page.top * scale, scale };
     });
   }
 

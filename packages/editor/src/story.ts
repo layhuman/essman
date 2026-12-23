@@ -112,7 +112,11 @@ export class StoryEditor {
     fitTabs(this.view.dom as HTMLElement, this.host.tabSheet());
     const g = this.host.geometry();
     const layer = this.box.parentElement;
-    if (layer) placePageAnchors(this.box, () => ({ page: g, paperTop: layer.getBoundingClientRect().top + this.host.pageTopPx() }));
+    if (!layer) return;
+    // The layer covers every page, so its rounded height is at most half a pixel off at any depth.
+    const rect = layer.getBoundingClientRect();
+    const scale = layer.offsetHeight ? rect.height / layer.offsetHeight || 1 : 1;
+    placePageAnchors(this.box, () => ({ page: g, paperTop: rect.top + this.host.pageTopPx() * scale, scale }));
   }
 
   private mediaUrl(rId: string): string | undefined {

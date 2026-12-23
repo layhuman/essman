@@ -1502,18 +1502,19 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
     );
   }
 
-  /** The body's floating pictures in document order: their page, and distances (pt) from the paper's edges. */
-  const pictures = (): Promise<Pic[]> =>
-    page.evaluate(() => {
+  /** The body's floating pictures in document order: their page, and distances (pt) from the paper's edges, in an editor scaled by `scale`. */
+  const pictures = (scale = 1): Promise<Pic[]> =>
+    page.evaluate((scale) => {
+      const pt = 0.75 / scale;
       const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
       return [...document.querySelectorAll(".essman-page > .ProseMirror .essman-anchor")].map((el) => {
         const b = el.getBoundingClientRect();
         const mid = b.top + b.height / 2;
         const k = frames.findIndex((f) => mid >= f.top && mid <= f.bottom);
         const f = frames[k];
-        return { page: k, left: (b.left - f.left) * 0.75, right: (f.right - b.right) * 0.75, top: (b.top - f.top) * 0.75, bottom: (f.bottom - b.bottom) * 0.75 };
+        return { page: k, left: (b.left - f.left) * pt, right: (f.right - b.right) * pt, top: (b.top - f.top) * pt, bottom: (f.bottom - b.bottom) * pt };
       });
-    });
+    }, scale);
 
   /** The page each paragraph text starting with `mark` is drawn on. */
   const pagesOf = (mark: string): Promise<number[]> =>
@@ -1701,6 +1702,122 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
     const pics = await pictures();
     expectDown(pics, (await pagesOf("MARK"))[0], 72, "full page");
     expect((await pagesOf("MARK"))[0]).toBe(1);
+  });
+
+  /** Font sizes (pt); a line of most of them is not a whole number of pixels high. */
+  const SIZES = [9, 10, 10.5, 11, 12, 14];
+  const sized = (size: number, t: string) => `<w:r><w:rPr><w:sz w:val="${size * 2}"/></w:rPr><w:t>${t}</w:t></w:r>`;
+  const pageBottom = () => front({ hFrom: "page", h: emu(100), vFrom: "page", v: align("bottom") });
+  /** A page for each size: a one-line paragraph low on it, with a picture 20pt from the page's top and one at its bottom. */
+  const lowLines = () =>
+    SIZES.map((s, i) =>
+      para(r("Top"), `${i ? "<w:pageBreakBefore/>" : ""}<w:spacing w:before="0" w:after="9200"/>`) +
+      para(front({ hFrom: "page", h: emu(20), vFrom: "page", v: emu(20) }) + pageBottom() + sized(s, `MARK ${s}`))).join("");
+  const expectLowLines = async (scale = 1) => {
+    const pics = await pictures(scale);
+    expect(pics.map((p) => p.page)).toEqual(SIZES.flatMap((_, i) => [i, i]));
+    expect(await pagesOf("MARK")).toEqual(SIZES.map((_, i) => i));
+    SIZES.forEach((s, i) => {
+      near(pics[2 * i].top, 20, `${s}pt line, 20pt from the page's top`);
+      near(pics[2 * i + 1].bottom, 0, `${s}pt line, bottom of the page`);
+    });
+  };
+  /** Run `body` with the editor inside an element scaled by `scale`. */
+  const scaled = async (scale: number, body: () => Promise<void>) => {
+    const set = (css: string) => page.evaluate((css) => { document.getElementById("m")!.style.cssText = css; }, css);
+    const before = await page.evaluate(() => document.getElementById("m")!.style.cssText);
+    await set(`${before};transform:scale(${scale});transform-origin:0 0`);
+    try {
+      await body();
+    } finally {
+      await set(before);
+    }
+  };
+
+  it("places pictures exactly from a one-line paragraph low on the page, at any font size", async () => {
+    await open(buildDocx(lowLines()));
+    await expectLowLines();
+  });
+
+  it("places pictures exactly inside a scaled element", async () => {
+    await scaled(0.6, async () => {
+      await open(buildDocx(lowLines()));
+      await expectLowLines(0.6);
+    });
+  });
+
+  /** Distance (pt) from the bottom of page k's paper to the bottom of its footer's picture, drawn or while edited. */
+  const footerPicture = (k: number, editing: boolean, scale = 1) =>
+    page.evaluate(async ({ k, editing, scale }) => {
+      const ed = (window as any).ed;
+      if (editing) {
+        ed.editHeaderFooter("footer", k);
+        await ed.layoutSettled();
+      }
+      const frame = document.querySelectorAll(".essman-frame")[k];
+      const el = (editing ? document.querySelector(".essman-hf-editing") : frame)!.querySelector(".essman-anchor")!;
+      return ((frame.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom) * 0.75) / scale;
+    }, { k, editing, scale });
+  const twoPages = para(r("One")) + para(r("Two"), "<w:pageBreakBefore/>");
+
+  for (const editing of [false, true]) {
+    it(`places a footer picture at the page's bottom ${editing ? "while the footer is edited" : "where it is drawn"}`, async () => {
+      for (const s of SIZES) {
+        await open(buildDocx(twoPages, { footer: para(pageBottom() + sized(s, "Footer")) }));
+        for (const k of [0, 1]) near(await footerPicture(k, editing), 0, `${s}pt footer, page ${k + 1}`);
+      }
+    });
+  }
+
+  it("places a later page's footer picture inside a scaled element", async () => {
+    await scaled(0.6, async () => {
+      await open(buildDocx(twoPages, { footer: para(pageBottom() + sized(11, "Footer")) }));
+      near(await footerPicture(1, false, 0.6), 0, "drawn");
+      near(await footerPicture(1, true, 0.6), 0, "edited");
+    });
+  });
+
+  describe("leaves pictures in table cells at their paragraph", () => {
+    const cell = (xml: string) => `<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${xml}</w:tc>`;
+    const row = (xml: string, trPr = "") => `<w:tr>${trPr && `<w:trPr>${trPr}</w:trPr>`}${cell(xml)}</w:tr>`;
+    const table = (rows: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>${rows}</w:tbl>`;
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => para(r(text(i, 40)))).join("");
+    /** The page and the distance (pt) below its paragraph's top of each picture in a cell, and whether it is in a repeated header row. */
+    const inCells = () =>
+      page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        return [...document.querySelectorAll(".essman-page > .ProseMirror td .essman-anchor")].map((el) => {
+          const top = el.getBoundingClientRect().top;
+          return {
+            page: frames.findIndex((f) => top >= f.top && top <= f.bottom),
+            below: (top - el.closest("p")!.getBoundingClientRect().top) * 0.75,
+            copy: !!el.closest(".essman-repeat-header"),
+          };
+        });
+      });
+
+    it("in an ordinary row", async () => {
+      await open(buildDocx(lines(3) + table(row(para(down() + r("Ordinary")))) + para(r("End"))));
+      const ordinary = await inCells();
+      expect(ordinary.length).toBe(3);
+      ordinary.forEach((p, i) => near(p.below, 0, `ordinary row, picture ${i + 1}`));
+    });
+
+    it("in a row split over pages", async () => {
+      // One row over several pages, with pictures at its start and after its first page.
+      await open(buildDocx(lines(3) + table(row(para(down() + r("Split")) + lines(40) + para(down() + r("Later")))) + para(r("End"))));
+      const split = await inCells();
+      expect(split.length).toBe(6);
+      expect(split[3].page, "the row is split between its pictures").toBeGreaterThan(split[0].page);
+      split.forEach((p, i) => near(p.below, 0, `split row, picture ${i + 1}`));
+    });
+
+    it("in a header row and its repeated copies", async () => {
+      await open(buildDocx(lines(3) + table(row(para(down() + r("Head")), "<w:tblHeader/>") + Array.from({ length: 40 }, (_, i) => row(para(r(text(i, 40))))).join("")) + para(r("End"))));
+      const heads = await inCells();
+      expect(heads.some((p) => p.copy), "the header row is repeated").toBe(true);
+      heads.forEach((p, i) => near(p.below, 0, `header row, picture ${i + 1}`));
+    });
   });
 
   it.skipIf(!hasPdftotext())("prints vertically placed pictures where the screen shows them", async () => {

@@ -96,7 +96,8 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   header or footer uses the page it is drawn on. Once laid out, pictures
   positioned vertically on the page or its margins are moved there: a body
   picture's page is the one its paragraph starts on, plus the page breaks
-  inside the paragraph before it. A body picture without wrapping keeps an
+  inside the paragraph before it, and body pictures in table cells stay at
+  their paragraph. A body picture without wrapping keeps an
   empty element in its line and positions a box inside it, because pagination
   measures the node's element to find the text around it. New tables and
   pictures take the width of the section at the cursor, or of the page whose
