@@ -563,7 +563,7 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   addImage(bytes: Uint8Array, ext: string): string {
-    return addMedia(this.documentState, bytes, ext);
+    return addMedia(this.documentState, bytes, ext, this.story?.target.part);
   }
 
   private labelsFor?: { doc: PMNode; ctx: DocumentContext; labels: NoteLabels };
