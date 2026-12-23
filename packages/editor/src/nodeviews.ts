@@ -53,7 +53,9 @@ export function placePageAnchors(root: ParentNode, sheetOf: (el: HTMLElement) =>
     // The picture's containing block is its paragraph.
     const para = el.offsetParent as HTMLElement | null;
     if (!para) continue;
-    const paraTopPt = ((para.getBoundingClientRect().top - sheet.paperTop) / sheet.scale) * 0.75;
+    // `top` counts from inside its border (computed in unscaled px; clientTop is a whole number).
+    const border = parseFloat(getComputedStyle(para).borderTopWidth) || 0;
+    const paraTopPt = ((para.getBoundingClientRect().top - sheet.paperTop) / sheet.scale + border) * 0.75;
     el.style.top = `${+(want - paraTopPt).toFixed(2)}pt`;
   }
 }

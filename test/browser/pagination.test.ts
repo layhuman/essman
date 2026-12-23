@@ -1777,6 +1777,43 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
     });
   });
 
+  describe("does not count a paragraph's top border in its pictures' place on the page", () => {
+    /** Distance (pt) from the top of its paper to the picture in `where`, and its paragraph's top border (px). */
+    const fromTop = (where: string, scale = 1) =>
+      page.evaluate(({ where, scale }) => {
+        const el = document.querySelector(`${where} .essman-anchor`)!;
+        const frame = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect()).filter((f) => f.top <= el.getBoundingClientRect().top).at(-1)!;
+        return { top: ((el.getBoundingClientRect().top - frame.top) * 0.75) / scale, border: parseFloat(getComputedStyle(el.closest("p")!).borderTopWidth) };
+      }, { where, scale });
+    const BODY = ".essman-page > .ProseMirror";
+    const BORDER = `<w:pBdr><w:top w:val="single" w:sz="48" w:space="0" w:color="000000"/></w:pBdr>`;
+    const bordered = (pPr: string) => para(front({ hFrom: "page", h: emu(20), vFrom: "page", v: emu(20) }) + r("Bordered"), pPr);
+    /** Closer than near(): the line of a page break before is only 0.75pt. */
+    const expectTop = async (where: string, border: number, scale = 1) => {
+      const at = await fromTop(where, scale);
+      expect(at.border, "the paragraph's top border").toBe(border);
+      expect(Math.abs(at.top - 20), `${at.top.toFixed(2)}pt from the page's top, expected 20`).toBeLessThanOrEqual(0.3);
+    };
+
+    for (const [what, pPr, border] of [["a 6pt border", BORDER, 8], ["the line of a page break before", "<w:pageBreakBefore/>", 1]] as const) {
+      it(`${what}, in the body`, async () => {
+        await open(buildDocx(para(r("Start")) + bordered(pPr)));
+        await expectTop(BODY, border);
+      });
+      it(`${what}, in a header`, async () => {
+        await open(buildDocx(para(r("Start")), { header: bordered(pPr) }));
+        await expectTop(".essman-frame .essman-header", border);
+      });
+    }
+
+    it("a 6pt border, in the body inside a scaled element", async () => {
+      await scaled(0.6, async () => {
+        await open(buildDocx(para(r("Start")) + bordered(BORDER)));
+        await expectTop(BODY, 8, 0.6);
+      });
+    });
+  });
+
   describe("leaves pictures in table cells at their paragraph", () => {
     const cell = (xml: string) => `<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${xml}</w:tc>`;
     const row = (xml: string, trPr = "") => `<w:tr>${trPr && `<w:trPr>${trPr}</w:trPr>`}${cell(xml)}</w:tr>`;
