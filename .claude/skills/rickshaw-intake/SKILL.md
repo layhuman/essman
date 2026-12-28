@@ -5,4 +5,4 @@ description: Turn new ideas, bug reports, feedback or issues filed by others int
 
 Read `.agents/skills/rickshaw-intake/SKILL.md` and follow it exactly.
 
-<!-- Installed by rickshaw 0.5.0. Do not edit: changes are lost on upgrade. b34fdca7d1d4 -->
+<!-- Installed by rickshaw 0.22.0. Do not edit: changes are lost on upgrade. b34fdca7d1d4 -->

@@ -5,4 +5,4 @@ description: Explore and challenge an idea or proposal, try it out in an experim
 
 Read `.agents/skills/rickshaw-idea/SKILL.md` and follow it exactly.
 
-<!-- Installed by rickshaw 0.5.0. Do not edit: changes are lost on upgrade. ab225c2c44a8 -->
+<!-- Installed by rickshaw 0.22.0. Do not edit: changes are lost on upgrade. ab225c2c44a8 -->
