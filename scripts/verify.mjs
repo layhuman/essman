@@ -758,7 +758,7 @@ export async function main(argv) {
   for (const result of results) {
     if (result.skipped > 0) {
       console.log(
-        `NOT RUN: ${result.skipped} ${result.area} test(s) skipped; layout and PDF tests need Chromium, some need pdftotext (docs/testing-and-debugging.md)`,
+        `NOT RUN: ${result.skipped} ${result.area} test(s) skipped; layout and PDF tests need Chromium, some need pdftotext (docs/development.md)`,
       );
     }
   }
@@ -774,7 +774,7 @@ export async function main(argv) {
     `${results.length - failed.length} passed, ${failed.length} failed in ${((Date.now() - started) / 1000).toFixed(1)}s`,
   );
   console.log(
-    "Reminders: docs cannot be checked automatically — confirm doc sync per docs/DOCUMENTATION_STANDARD.md; the commit policy lives in .agents/rules/workflow.md.",
+    "Reminders: docs cannot be checked automatically — update those the change makes untrue (.rickshaw/documentation.md); the rules for commits are in AGENTS.md.",
   );
   return failed.length === 0 ? 0 : 1;
 }

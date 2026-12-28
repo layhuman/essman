@@ -1,4 +1,10 @@
-# Testing & Debugging Guide
+# Development
+
+## Local setup
+
+Node 22 and pnpm. `pnpm install`, then `pnpm dev` starts the playground at `http://localhost:5173`.
+
+The `rickshaw` command reaches the board through the `gh` CLI, under your own login with the scopes `repo` and `project`. `rickshaw doctor` checks this.
 
 ## 1. The gate
 
@@ -55,7 +61,7 @@ Two checks do not depend on an area. `hygiene` rejects private documents, docume
 
 ## 3. Real documents
 
-Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The round-trip test picks them up. The `fidelity-check` skill describes layout comparison. Do not commit them or quote them.
+Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The round-trip test picks them up. The `fidelity-check` skill describes layout comparison. Do not commit them or quote them. `test/canonical.ts` lists exactly what a round trip may change.
 
 ## 4. Known failure modes
 

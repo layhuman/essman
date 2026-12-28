@@ -1,7 +1,3 @@
----
-description: "UI rules for this repository: engine versus optional UI, toolbar conventions, states, minimum sizes, and the standard widths and URL for browser checks."
----
-
 # UI & UX Rules
 
 Two things render here, with different rules: the **document** (pages, text, headers) and the **chrome** around it (toolbar, menus, the playground).
@@ -20,7 +16,7 @@ Two things render here, with different rules: the **document** (pages, text, hea
 6. No `window.alert`, `confirm` or `prompt` in a package. The playground's one `alert` is known; replace it when touched.
 7. The toolbar wraps on narrow screens. Only the document area may scroll sideways, because a page has a fixed width.
 
-## Browser checks (`ui-check`)
+## Browser checks (`rickshaw-ui-check`)
 - **URL:** `http://localhost:5173` (`pnpm dev`). It opens the sample agreement.
 - **Standard widths:** 360, 768 and 1280 px.
 - **States worth capturing:** the sample, a new document, a header being edited, the collaboration demo.

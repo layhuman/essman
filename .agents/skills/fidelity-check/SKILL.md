@@ -3,9 +3,9 @@ name: fidelity-check
 description: Check import, export, layout or PDF output against real Word documents, without leaking any of them — corpus round trip, page-count and layout comparison, and turning a failure into a synthetic test. Use after a change to the model, import, export, pagination or print, and when a user reports that a document looks wrong.
 ---
 
-# Fidelity check (repository profile)
+# Fidelity check
 
-Rules: [platform-principles.md](../../rules/platform-principles.md); environment and commands: [docs/testing-and-debugging.md](../../../docs/testing-and-debugging.md).
+Rules: [AGENTS.md](../../../AGENTS.md); environment and commands: [docs/development.md](../../../docs/development.md).
 
 ## Privacy
 

@@ -1,6 +1,6 @@
 # Roadmap (history)
 
-> **No longer used since 2026-12-23.** Status and priority are on the GitHub board, and each item's record is in [docs/items/](../items/) ([PD-17](../decisions.md)). This file shows the state on that day. Do not take work from it or update it.
+> **No longer used since 2026-12-23.** Status and priority are on the GitHub board, and each item's record is in [docs/items/](../items/) ([PD-17](../decisions.md)). This file shows the state on that day. Do not take work from it or update it. Some links in this file no longer work, because the files they name were removed on 2026-12-28.
 
 Last updated: 2026-12-23. Owner: `@tnuocca-wen`.
 

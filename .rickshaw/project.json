@@ -2,6 +2,7 @@
   "verify": "pnpm verify --base {base}",
   "install": "pnpm install --frozen-lockfile",
   "mainBranch": "main",
+  "skills": ["ui-check"],
   "workers": {
     "glm-flash": {
       "tool": "kilo",

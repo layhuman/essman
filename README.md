@@ -190,9 +190,8 @@ See [docs/architecture.md](docs/architecture.md) for how it fits together.
 
 Run `pnpm verify` before you open a pull request. [AGENTS.md](AGENTS.md) has
 the rules for people and coding agents alike;
-[docs/testing-and-debugging.md](docs/testing-and-debugging.md) covers the
-tests and [docs/DOCUMENTATION_STANDARD.md](docs/DOCUMENTATION_STANDARD.md)
-says where each document lives.
+[docs/development.md](docs/development.md) covers setup, tests and debugging,
+and [docs/decisions.md](docs/decisions.md) holds the choices made so far.
 
 ## License
 
