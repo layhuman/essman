@@ -3,9 +3,9 @@ name: schema-change
 description: Change the document model safely — add or alter a ProseMirror node, mark or attribute, or the mapping of an OOXML element — keeping the DOCX round trip lossless and existing collaborative documents readable. Use before touching the schema, import, export, or the shape of an attribute.
 ---
 
-# Schema change (repository profile)
+# Schema change
 
-Rules: [platform-principles.md](../../rules/platform-principles.md) (the gates) and [ADR-0001](../../../docs/adr/0001-ooxml-shaped-model.md). In this repository "schema" means the document model; there is no database. It is Tier 1: plan first, and an independent reviewer.
+Rules: [AGENTS.md](../../../AGENTS.md) and [ADR-0001](../../../docs/adr/0001-ooxml-shaped-model.md). In this repository "schema" means the document model; there is no database. It is a risky area: an approved plan first, and a fresh reviewer.
 
 ## Where the model lives
 

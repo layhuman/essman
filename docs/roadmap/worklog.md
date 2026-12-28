@@ -1,6 +1,6 @@
 # Roadmap Work Log (history)
 
-> **No longer used since 2026-12-23** ([PD-17](../decisions.md)). What happened after that is in [docs/items/](../items/) and `git log`.
+> **No longer used since 2026-12-23** ([PD-17](../decisions.md)). What happened after that is in [docs/items/](../items/) and `git log`. Some links in this file no longer work, because the files they name were removed on 2026-12-28.
 
 Step-by-step record of work on [roadmap.md](roadmap.md). Newest entry first. Its rules were removed with the old workflow.
 

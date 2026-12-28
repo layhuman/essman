@@ -342,8 +342,8 @@ test("agent config problems cover links, imports, names and wrappers", () => {
     write(".agents/skills/misnamed/SKILL.md", "---\nname: misnamed\n---\n[rule](../../rules/rule.md)\n");
     write(".claude/skills/misnamed/SKILL.md", "wrapper\n");
     rmSync(path.join(root, ".claude/skills/orphan"), { recursive: true });
-    write("AGENTS.md", "# Agents\n[ok](docs/DOCUMENTATION_STANDARD.md) [anchor](#x)\n");
-    write("docs/DOCUMENTATION_STANDARD.md", "# Standard\n");
+    write("AGENTS.md", "# Agents\n[ok](docs/development.md) [anchor](#x)\n");
+    write("docs/development.md", "# Development\n");
     write("CLAUDE.md", "@AGENTS.md\n@.agents/rules/rule.md\n");
     assert.deepEqual(agentConfigProblems(root), []);
   } finally {

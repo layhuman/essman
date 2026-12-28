@@ -4,7 +4,7 @@
 - **Date:** 2026-12-18 (written down 2026-12-19)
 
 ## Context
-Most web editors convert `.docx` to HTML and back, which loses style inheritance, numbering, sections, fields, tracked changes and anything the converter does not know. Lossless DOCX import and export is the core promise of essman. Real-time collaboration through Yjs was needed from the start, which limits what attributes can hold.
+Most web editors convert `.docx` to HTML and back, which loses style inheritance, numbering, sections, fields, tracked changes and anything the converter does not know. Lossless DOCX import and export is the core promise of essman: people trust an editor with contracts. Going from CSS back to OOXML loses information, because many different property lists give the same CSS. Real-time collaboration through Yjs was needed from the start, which limits what attributes can hold.
 
 ## Decision
 1. The ProseMirror schema mirrors WordprocessingML. Formatting is stored as the original property lists; CSS is derived from them.

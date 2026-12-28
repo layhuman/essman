@@ -1,6 +1,6 @@
 ---
 name: schema-change
-description: Change the document model safely — ProseMirror nodes, marks, attributes or an OOXML mapping — keeping the DOCX round trip lossless and shared Yjs documents readable.
+description: Change the document model safely — add or alter a ProseMirror node, mark or attribute, or the mapping of an OOXML element — keeping the DOCX round trip lossless and existing collaborative documents readable. Use before touching the schema, import, export, or the shape of an attribute.
 ---
 
-Read and follow the canonical skill at `.agents/skills/schema-change/SKILL.md` exactly (it is the shared source of truth for all AI agents in this repo).
+Read `.agents/skills/schema-change/SKILL.md` and follow it exactly.
