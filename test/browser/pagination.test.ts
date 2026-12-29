@@ -1168,6 +1168,30 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(r.pageCount).toBe(2);
     });
 
+    it.skipIf(!hasPdftotext())("keeps a row whose cell spacing alone crosses the page end without a blank page or unsplit print spacer", async () => {
+      // A cell <p> whose text fits on page 1 (line 27) while its space-after crosses bodyEnd.
+      const padded = `<w:p><w:pPr><w:spacing w:before="0" w:after="240" w:line="480" w:lineRule="exact"/></w:pPr><w:r><w:t>Padded</w:t></w:r></w:p>`;
+      const only = before(25) + table(header("HEAD") + `<w:tr>${cell(padded)}${cell(line("Side"))}</w:tr>`);
+      const r1 = await render(page, only);
+      expect(r1.pageCount).toBe(1);
+      // Followed by another row: the padded row stays on page 1, and the next row
+      // starts at the top of page 2 with a split spacer (not pushed down in print).
+      const two = before(25) + table(header("HEAD") + `<w:tr>${cell(padded)}${cell(line("Side"))}</w:tr>` + `<w:tr>${cell(line("NEXTROW"))}${cell(line("Other"))}</w:tr>`);
+      const r2 = await render(page, two);
+      expect(r2.pageCount).toBe(2);
+      expect(r2.violations).toEqual([]);
+      const { html, pages } = await printableHtml(page, buildDocx(two));
+      expect(pages).toBe(2);
+      const ws = words(await printToPdf(browser, html));
+      expect(ws.find((w) => w.text === "Padded")?.page).toBe(0);
+      const p2 = ws.filter((w) => w.page === 1 && /^(HEAD|NEXTROW)$/.test(w.text)).sort((a, b) => a.yMin - b.yMin);
+      const head = p2.find((w) => w.text === "HEAD")!;
+      const next = p2.find((w) => w.text === "NEXTROW")!;
+      expect(head.yMin).toBeLessThan(72 + 16);
+      expect(next.yMin).toBeGreaterThan(head.yMax - 1);
+      expect(next.yMin).toBeLessThan(72 + 48);
+    });
+
     it("settles with a picture in the header", async () => {
       const r = await render(page, before(21) + table(header("HEAD", `<w:p>${inlineRun(20)}</w:p>`) + tall(10)) + p("After"));
       expect(r.violations).toEqual([]);
