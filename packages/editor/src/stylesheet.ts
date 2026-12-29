@@ -138,6 +138,8 @@ tr.essman-repeat-header{pointer-events:none;user-select:none}
 .essman-root.essman-story-mode .essman-page>.ProseMirror{opacity:.5}
 .essman-table-covers{display:none;position:relative;height:0;pointer-events:none}
 .essman-table-covers>div{position:absolute;left:-48px;right:-48px;background:#fff}
+.essman-split-headers{position:relative;height:0;z-index:1;pointer-events:none;user-select:none}
+.essman-root .essman-split-headers>table.essman-split-header-table{position:absolute;margin:0!important}
 @media print{.essman-root table{-webkit-mask-image:none!important;mask-image:none!important}.essman-table-covers{display:block}}
 tr.essman-spacer-row>td{border:none!important;padding:0!important;background:transparent!important}
 .essman-root.essman-paged .essman-page-break{display:inline;border:0;margin:0;height:auto}
@@ -178,6 +180,7 @@ table.essman-table>tbody>tr:last-child>td{border-bottom:var(--tb-bottom)}
 table.essman-table>tbody>tr>td:first-child{border-left:var(--tb-left)}
 table.essman-table>tbody>tr>td:last-child{border-right:var(--tb-right)}
 table.essman-table td.essman-vmerge-cont{display:none}
+table.essman-table.essman-split-header-table>tbody>tr:last-child>td{border-bottom:var(--tb-insideH)}
 .essman-root .ProseMirror-gapcursor{display:none;pointer-events:none;position:absolute}
 .essman-root .ProseMirror-gapcursor:after{content:"";display:block;position:absolute;top:-2px;width:20px;border-top:1px solid black;animation:ProseMirror-cursor-blink 1.1s steps(2,start) infinite}
 @keyframes ProseMirror-cursor-blink{to{visibility:hidden}}

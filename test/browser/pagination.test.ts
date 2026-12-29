@@ -905,7 +905,8 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
   it("repeats table header rows at the top of each page the table continues to", async () => {
     const cell = (t: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${p(t)}</w:tc>`;
     const hdr = (t: string) => `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(`${t} A`, 3000)}${cell(`${t} B`, 6000)}</w:tr>`;
-    const row = (i: number) => `<w:tr>${cell(`Row ${i}`, 3000)}${cell(text(i, 10 + (i % 4) * 20), 6000)}</w:tr>`;
+    // Rows that may not split, so each page's copies come from a row spacer.
+    const row = (i: number) => `<w:tr><w:trPr><w:cantSplit/></w:trPr>${cell(`Row ${i}`, 3000)}${cell(text(i, 10 + (i % 4) * 20), 6000)}</w:tr>`;
     const table = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>${hdr("HEADONE")}${hdr("HEADTWO")}${Array.from({ length: 70 }, (_, i) => row(i)).join("")}</w:tbl>`;
     const r = await render(page, p(text(1, 200)) + table + p("After"));
     expect(r.pageCount).toBeGreaterThan(2);
@@ -950,6 +951,166 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     });
     expect(copies.length).toBe(r.pageCount - 1);
     for (const t of copies) expect(t).toBe("EDITED HEADONE A");
+  });
+
+  describe("repeats header rows above the continuation of a split row", () => {
+    const EXACT = `<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>`;
+    const line = (t: string) => p(t, EXACT);
+    const before = (n: number) => Array.from({ length: n }, (_, i) => line(`Before ${i}`)).join("");
+    const cell = (content: string) => `<w:tc>${content}</w:tc>`;
+    const row = (cells: string[], trPr = "") => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ""}${cells.map(cell).join("")}</w:tr>`;
+    const header = (t: string, content = line(t)) => row([content, line(`${t} B`)], "<w:tblHeader/>");
+    /** `wide` adds an unbreakable word, which widens its column beyond the grid's. */
+    const tall = (n: number, trPr = "", wide = "") => row([line("Side"), Array.from({ length: n }, (_, i) => line(`Body ${i}${i ? "" : wide}`)).join("")], trPr);
+    const table = (rows: string, tblPr = "") => `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/>${tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>${rows}</w:tbl>`;
+
+    /** Where things are on each page, in points from the paper's top. */
+    const measure = () =>
+      page.evaluate(() => {
+        const frames = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const at = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          let k = frames.length - 1;
+          while (k > 0 && frames[k].top > r.top + 1) k--;
+          return { page: k, top: (r.top - frames[k].top) * 0.75, bottom: (r.bottom - frames[k].top) * 0.75, left: r.left, right: r.right };
+        };
+        const real = document.querySelector(".ProseMirror table:not(.essman-split-header-table)")!;
+        const rows = [...real.querySelectorAll(":scope > tbody > tr:not(.essman-spacer):not(.essman-repeat-header)")];
+        const split = rows.at(-1)!;
+        return {
+          pages: frames.length,
+          copies: [...document.querySelectorAll(".essman-split-header-table")].map((t) => ({
+            rows: [...t.querySelectorAll("tr")].map((tr) => ({ ...at(tr), text: tr.textContent!, cells: [...tr.children].map(at) })),
+          })),
+          rowCopies: real.querySelectorAll("tr.essman-repeat-header").length,
+          cells: [...split.children].map(at),
+          // The text, not the paragraph's box, which holds the spacer that moved it.
+          lines: [...split.querySelectorAll("p")].map((x) => {
+            const walk = document.createTreeWalker(x, NodeFilter.SHOW_TEXT);
+            const range = document.createRange();
+            range.selectNodeContents(walk.nextNode()!);
+            return { ...at(range as unknown as Element), text: x.textContent! };
+          }),
+        };
+      });
+    /** The first line of the split row on page k. */
+    const firstLine = (m: Awaited<ReturnType<typeof measure>>, k: number) => m.lines.filter((l) => l.page === k && l.text.startsWith("Body")).sort((a, b) => a.top - b.top)[0];
+    const expectAligned = (m: Awaited<ReturnType<typeof measure>>) => {
+      for (const copy of m.copies) {
+        for (const r of copy.rows) {
+          expect(r.cells.length).toBe(m.cells.length);
+          r.cells.forEach((c, i) => {
+            expect(Math.abs(c.left - m.cells[i].left), `left of column ${i}`).toBeLessThan(1);
+            expect(Math.abs(c.right - m.cells[i].right), `right of column ${i}`).toBeLessThan(1);
+          });
+        }
+      }
+    };
+    /** Page k starts with the header copy, directly followed by the row's next line. */
+    const expectHeaderOn = (m: Awaited<ReturnType<typeof measure>>, copy: number, k: number, rows: number) => {
+      const c = m.copies[copy];
+      expect(c.rows.length).toBe(rows);
+      expect(c.rows[0].page).toBe(k);
+      expect(Math.abs(c.rows[0].top - 72)).toBeLessThan(1.5);
+      const gap = firstLine(m, k).top - c.rows.at(-1)!.bottom;
+      // The text's own box is inset in its 24pt line.
+      expect(gap).toBeGreaterThan(-1);
+      expect(gap).toBeLessThan(8);
+    };
+
+    for (const headers of [1, 2]) {
+      it(`splits a row under ${headers} header row(s) and follows edits of them`, async () => {
+        const heads = Array.from({ length: headers }, (_, i) => header(`HEAD${i}`)).join("");
+        const r = await render(page, before(22 - headers) + table(heads + tall(10, "", ` ${"m".repeat(32)}`)) + p("After"));
+        expect(r.violations).toEqual([]);
+        const m = await measure();
+        expect(m.pages).toBe(2);
+        expect(firstLine(m, 0).text).toContain("Body 0"); // split, not moved whole
+        expect(m.copies.length).toBe(1);
+        expect(m.rowCopies).toBe(0);
+        expectHeaderOn(m, 0, 1, headers);
+        expectAligned(m);
+        // The auto-width table's columns are not the grid's halves.
+        expect(m.cells[1].right - m.cells[1].left).toBeGreaterThan(1.2 * (m.cells[0].right - m.cells[0].left));
+        await page.evaluate(async () => {
+          const ed = (window as any).ed;
+          let at = -1;
+          ed.view.state.doc.descendants((x: any, pos: number) => { if (at < 0 && x.isText && x.text.startsWith("HEAD0")) at = pos; });
+          ed.view.dispatch(ed.view.state.tr.insertText("EDITED ", at));
+          await ed.layoutSettled();
+          await ed.layoutSettled();
+        });
+        const edited = await measure();
+        expect(edited.copies.length).toBe(1);
+        expect(edited.copies[0].rows[0].text).toContain("EDITED HEAD0");
+        expectAligned(edited);
+      });
+    }
+
+    it("repeats the header on every page of a row taller than a page", async () => {
+      const r = await render(page, before(20) + table(header("HEAD") + tall(40)) + p("After"));
+      expect(r.violations).toEqual([]);
+      const m = await measure();
+      expect(m.pages).toBe(3);
+      expect(m.copies.length).toBe(2);
+      expectHeaderOn(m, 0, 1, 1);
+      expectHeaderOn(m, 1, 2, 1);
+    });
+
+    for (const [name, lines, trPr] of [["a w:cantSplit row", 10, "<w:cantSplit/>"], ["a row of which nothing fits", 10, ""]] as const) {
+      it(`moves ${name} whole, with the header once`, async () => {
+        // Without w:cantSplit, fill the page so that not even a line is left.
+        await render(page, before(trPr ? 21 : 26) + table(header("HEAD") + tall(lines, trPr)) + p("After"));
+        const m = await measure();
+        expect(m.lines.filter((l) => l.text.startsWith("Body")).every((l) => l.page === 1)).toBe(true);
+        expect(m.copies.length).toBe(0);
+        expect(m.rowCopies).toBe(1);
+      });
+    }
+
+    for (const [name, tblPr, wrap] of [
+      ["a centred table", `<w:jc w:val="center"/>`, false],
+      ["a right-aligned table", `<w:jc w:val="right"/>`, false],
+      ["an indented table", `<w:tblInd w:w="720" w:type="dxa"/>`, false],
+      ["a table in a content control", "", true],
+    ] as const) {
+      it(`aligns the copy with ${name}`, async () => {
+        const t = table(header("HEAD") + row([line("Side"), Array.from({ length: 10 }, (_, i) => line(`Body ${i}`)).join("")]), tblPr);
+        const r = await render(page, before(21) + (wrap ? `<w:sdt><w:sdtPr><w:id w:val="3"/></w:sdtPr><w:sdtContent>${t}</w:sdtContent></w:sdt>` : t) + p("After"));
+        expect(r.violations).toEqual([]);
+        const m = await measure();
+        expect(m.copies.length).toBe(1);
+        expectHeaderOn(m, 0, 1, 1);
+        expectAligned(m);
+      });
+    }
+
+    it("aligns the copy in a narrower section of a document with several page sizes", async () => {
+      const sect = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+      const wide = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+      const r = await render(page, before(21) + table(header("HEAD") + tall(10)) + p("End", sect) + p("Wide") + p("End wide", wide) + p("Last"));
+      expect(r.violations).toEqual([]);
+      const m = await measure();
+      expect(m.copies.length).toBe(1);
+      expectAligned(m);
+    });
+
+    it("settles with a picture in the header", async () => {
+      const r = await render(page, before(21) + table(header("HEAD", `<w:p>${inlineRun(20)}</w:p>`) + tall(10)) + p("After"));
+      expect(r.violations).toEqual([]);
+      const dispatched = await page.evaluate(async () => {
+        const ed = (window as any).ed;
+        const quiet = () => new Promise((resolve) => setTimeout(resolve, 500));
+        await quiet();
+        let n = 0;
+        const dispatch = ed.view.props.dispatchTransaction;
+        ed.view.setProps({ dispatchTransaction(this: any, tr: any) { n++; dispatch.call(this, tr); } });
+        const img = ed.view.dom.querySelector(".essman-split-header-table img");
+        await quiet();
+        return { n, same: img !== null && img === ed.view.dom.querySelector(".essman-split-header-table img") };
+      });
+      expect(dispatched).toEqual({ n: 0, same: true });
+    });
   });
 
   it("lays out sections with different page sizes and orientations", async () => {
