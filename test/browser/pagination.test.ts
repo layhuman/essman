@@ -2119,8 +2119,8 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     const paras = (n: number) => Array.from({ length: n }, (_, i) => `<w:p><w:r><w:t>W${i} applies.</w:t></w:r></w:p>`).join("");
 
     /** What each page shows: its body lines, its notes and their separator. */
-    async function pages(docx: Uint8Array) {
-      return page.evaluate(async (b64) => {
+    async function pages(docx: Uint8Array, again = false) {
+      return page.evaluate(async ({ b64, again }) => {
         const E = (window as any).essman;
         const m = document.getElementById("m")!;
         m.replaceChildren();
@@ -2128,6 +2128,11 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
         (window as any).ed = ed;
         await ed.layoutSettled();
         await ed.layoutSettled();
+        // Measure afresh with the pages drawn, as after a resize or to print.
+        if (again) {
+          ed.relayout();
+          await ed.layoutSettled();
+        }
         // Text only: a paragraph's space after may reach under the notes.
         const range = document.createRange();
         const walker = document.createTreeWalker(ed.view.dom, NodeFilter.SHOW_TEXT);
@@ -2156,7 +2161,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
           };
         });
         return { pages: shown, violations: E.inspect(ed).violations as string[] };
-      }, Buffer.from(docx).toString("base64"));
+      }, { b64: Buffer.from(docx).toString("base64"), again });
     }
     type Shown = Awaited<ReturnType<typeof pages>>;
     function expectClear(r: Shown) {
@@ -2337,7 +2342,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
 
     it("measures tabs in a long note as they are drawn", async () => {
       const tabbed = Array.from({ length: 500 }, (_, i) => `W${i}</w:t><w:tab/><w:t xml:space="preserve">applies. `).join("");
-      const r = await pages(buildDocx(noted("Referencing line") + lines(60), { footnotes: { "1": footnoteXml(tabbed) } }));
+      const r = await pages(buildDocx(noted("Referencing line") + lines(60), { footnotes: { "1": footnoteXml(tabbed) } }), true);
       expectClear(r);
       expect(words(r)).toEqual(marks(500));
     });
