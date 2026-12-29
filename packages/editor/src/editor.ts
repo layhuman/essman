@@ -22,7 +22,7 @@ import {
 } from "@essman/ooxml";
 import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
 import {
-  type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, getMedia, addMedia, createDocument, fromPackage,
+  type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
@@ -34,7 +34,7 @@ import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } fro
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
-import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
+import { opaqueInlineView, placePageAnchors, MediaUrlCache } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import * as C from "./commands.js";
@@ -115,7 +115,7 @@ export class EssmanEditor implements C.CommandHost {
   private geometry: PageGeometry;
   private readonly styleEl: HTMLStyleElement;
   private readonly scopeClass: string;
-  private mediaUrls = new Map<string, string>();
+  private readonly media = new MediaUrlCache(() => this.documentState, () => this.documentState.mainPart);
   private readonly opts: EditorOptions;
   private yparts?: Y.Map<Uint8Array>;
   private applyingRemoteParts = false;
@@ -518,8 +518,7 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Re-read styles, numbering, theme and page setup (after they change). */
   refreshContext() {
-    for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
-    this.mediaUrls.clear();
+    this.media.refresh();
     this.ctx = loadContext(this.documentState);
     this.geometry = pageGeometry(this.ctx);
     this.renderDocumentChrome();
@@ -583,13 +582,12 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   mediaUrl(rId: string): string | undefined {
-    const cached = this.mediaUrls.get(rId);
-    if (cached) return cached;
-    const media = getMedia(this.documentState, rId);
-    if (!media || !BROWSER_IMAGE.test(media.contentType)) return undefined;
-    const url = URL.createObjectURL(new Blob([media.bytes as BlobPart], { type: media.contentType }));
-    this.mediaUrls.set(rId, url);
-    return url;
+    return this.media.mediaUrl(rId);
+  }
+
+  /** @internal Used by the picture node view. */
+  watchMedia(rId: string, onChange: () => void): () => void {
+    return this.media.watch(rId, onChange);
   }
 
   // -------------------------------------------------------------------------
@@ -1033,9 +1031,10 @@ export class EssmanEditor implements C.CommandHost {
     this.story = undefined;
     this.page.removeEventListener("dblclick", this.onDoubleClick, true);
     this.page.removeEventListener("mousedown", this.onMouseDown, true);
-    for (const url of this.mediaUrls.values()) URL.revokeObjectURL(url);
     this.frames?.destroy();
     this.view.destroy();
+    // After the view, whose pictures stop watching; this revokes the rest.
+    this.media.destroy();
     this.root.remove();
   }
 }
