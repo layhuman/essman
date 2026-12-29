@@ -24,15 +24,15 @@ Roadmap item `L6`.
 
 ## Acceptance checks
 
-- [ ] In a table with leading `w:tblHeader` rows, a body row without `w:cantSplit` that would fit on a fresh page splits across the page edge (whenever at least one cell keeps a line on the starting page) instead of moving whole to the next page.
-- [ ] Above each continuation page of a split row, the table's header rows are drawn at the top of the page body (`pageStart(k)`), and the split row's continued cell lines start directly below the repeated header with no overlap and no extra gap.
-- [ ] Column borders and horizontal alignment of the repeated split-row header match the split row beneath it within 1px (including `w:tblW="auto"`, `w:tblInd`, centered/right-aligned tables, content controls `w:sdt`, and multi-section documents).
-- [ ] Editing text inside a header row refreshes its repeated split-row copies without leaving stale content, and a row taller than a page repeats its header rows on every continuation page.
-- [ ] Rows with `w:cantSplit`, vertically merged row groups, or rows where nothing fits on the starting page still move whole and repeat header rows once via the normal row spacer (never duplicated).
-- [ ] Printing / PDF export (`@essman/pdf` and `printableHtml()`) renders the repeated header rows at the top of each continuation page above the split row, with clean page margins (no table borders leaking into margins) and no lost or duplicated body text.
-- [ ] Private corpus (`fixtures/private/`) before/after layout comparison confirms every page-count change is explained and there are 0 new violations or page errors.
-- [ ] `docs/architecture.md` and `README.md` ("Known gaps") are updated to reflect that header rows now repeat above split-row continuations.
-- [ ] `pnpm verify --all` passes with no `NOT RUN` lines.
+- [x] In a table with leading `w:tblHeader` rows, a body row without `w:cantSplit` that would fit on a fresh page splits across the page edge (whenever at least one cell keeps a line on the starting page) instead of moving whole to the next page.
+- [x] Above each continuation page of a split row, the table's header rows are drawn at the top of the page body (`pageStart(k)`), and the split row's continued cell lines start directly below the repeated header with no overlap and no extra gap.
+- [x] Column borders and horizontal alignment of the repeated split-row header match the split row beneath it within 1px (including `w:tblW="auto"`, `w:tblInd`, centered/right-aligned tables, content controls `w:sdt`, and multi-section documents).
+- [x] Editing text inside a header row refreshes its repeated split-row copies without leaving stale content, and a row taller than a page repeats its header rows on every continuation page.
+- [x] Rows with `w:cantSplit`, vertically merged row groups, or rows where nothing fits on the starting page still move whole and repeat header rows once via the normal row spacer (never duplicated).
+- [x] Printing / PDF export (`@essman/pdf` and `printableHtml()`) renders the repeated header rows at the top of each continuation page above the split row, with clean page margins (no table borders leaking into margins) and no lost or duplicated body text.
+- [x] Private corpus (`fixtures/private/`) before/after layout comparison confirms every page-count change is explained and there are 0 new violations or page errors.
+- [x] `docs/architecture.md` and `README.md` ("Known gaps") are updated to reflect that header rows now repeat above split-row continuations.
+- [x] `pnpm verify --all` passes with no `NOT RUN` lines.
 
 ## Plan
 
@@ -119,4 +119,18 @@ Run `pnpm exec vitest run test/browser/pagination.test.ts test/pdf.test.ts` and 
 
 ## Outcome
 
-<!-- Written when the work is finished: what changed, which checks ran, who reviewed it, what is left. -->
+- **What changed:**
+  - `packages/editor/src/pagination.ts`:
+    - Removed the move-instead-of-split workaround for tables with `w:tblHeader` rows so fitting rows split across pages whenever content stays on the starting page.
+    - Extended `splitRow()` to reserve header height at the top of each continuation page (unless the header would fill the page), record `SplitHeader` entries on `kind: "clip"` spacers, roll back the speculative page when `cut()` moves nothing (returning `true` on `guard === 0` so rows whose cell `<p>` box alone crosses `bodyEnd` stay on their page without an empty trailing page or unsplit print spacer), and track `curStart` across continuation pages.
+    - Added out-of-flow `.essman-split-headers` overlay tables (`fillSplitHeaders` / `splitHeaderTable`), positioned after `.essman-table-covers` (`side: -0.5` vs `-0.6`) so print white covers paint underneath and repeated header tables paint on top; measured rendered column edges so auto-width and merged-column headers align with the split row beneath; guarded mapped row positions against structural edits, bounded sibling traversal to widget siblings, propagated `--es-l`/`--es-r` for `stampRuns`, and excluded `.essman-split-headers` from `natural()` subtraction.
+  - `packages/editor/src/stylesheet.ts`: Added `.essman-split-headers` and `.essman-split-header-table` styles (using `--tb-insideH` for the repeated header's bottom border).
+  - `test/browser/entry.ts`, `test/browser/pagination.test.ts`, `test/pdf.test.ts`: Added `inspect()` coverage for `.essman-split-headers`, 17 Chromium layout tests (1/2-row headers, live edits, 3-page split rows, `w:cantSplit`, whole-row move, centred/right/indented/SDT/multi-section alignment, merged header columns, vertically merged body rows, removed header row guard, nested table overflow rollback, padded trailing/followed row in print, `printableHtml()`, and header pictures), and a `@essman/pdf` test verifying repeated headers and clean margins.
+  - `docs/architecture.md` and `README.md`: Updated pagination documentation and removed the outdated split-row known gap.
+- **Checks run:**
+  - `pnpm verify --all` on `6c7becb`: 13 passed, 0 failed, 0 `NOT RUN` (including all 137 private `.docx` round-trip tests, Chromium layout, React, PDF, typecheck, and builds).
+  - Private corpus before/after layout comparison across all 137 documents in `fixtures/private/`: 136/137 identical (all 3 `w:tblHeader` documents unchanged with 0 new violations), 1 document improved from 3 pages to 2 pages (phantom empty trailing page removed by the `splitRow()` rollback), 23 pre-existing violations unchanged, 0 page errors.
+  - Visual browser check (`rickshaw-ui-check`) on the playground at 360, 768, and 1280 px (sample agreement) plus a synthetic bordered 2-row `w:tblHeader` split-row document at 1280 px: 0 page errors, 0 console errors, 0 failed requests; repeated headers sit cleanly at page 2's top margin with column borders aligned to the split row below (the 341px top-bar overflow at 360 px is pre-existing in `apps/playground`).
+- **Reviews:**
+  - Five rounds of fresh independent subagent review (`rickshaw-review`): Round 1 (`1e6d86b`, 3 `should-fix`, 2 nits → fixed in `cc0444f`), Round 2 (`cc0444f`, 1 `should-fix`, 2 nits → fixed in `0d1aeb0` & `c132e37`), Round 3 (`c132e37`, 0 findings), Round 4 (`59b8977`, 1 blocker & 1 `should-fix` → fixed in `6c7becb`), Round 5 (`6c7becb`, 0 findings).
+- **What is left:** Nothing within scope.
