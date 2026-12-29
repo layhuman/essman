@@ -37,7 +37,7 @@ export class PageFrames {
   private mediaUrls = new Map<string, string>();
   /** Measured height (px) of each header/footer part, excluding floating pictures. */
   private partHeights = new Map<string, number>();
-  /** Measured height (px) of each footnote ("" for the separator). */
+  /** Measured height (px) of each footnote ("" for the separator), by id and page geometry. */
   private noteHeights = new Map<string, number>();
   private noteCache = new Map<string, PMNode[]>();
   private infoCache = new WeakMap<object, SectionInfo[]>();
@@ -177,14 +177,14 @@ export class PageFrames {
     fitTabs(this.el, this.host.tabSheet());
   }
 
-  /** Height (px) of a footnote's content. */
-  noteHeight(id: string): number {
-    return this.measureNote({ id });
+  /** Height (px) of a footnote's content on a page of geometry `g`. */
+  noteHeight(id: string, g = this.host.geometry()): number {
+    return this.measureNote({ id }, g);
   }
 
-  /** Height (px) of the separator above a page's footnotes. */
-  separatorHeight(): number {
-    return this.measureNote({ type: "separator" });
+  /** Height (px) of the separator above the footnotes of a page of geometry `g`. */
+  separatorHeight(g = this.host.geometry()): number {
+    return this.measureNote({ type: "separator" }, g);
   }
 
   private noteBox(g = this.host.geometry()): HTMLElement {
@@ -215,13 +215,18 @@ export class PageFrames {
     return wrap;
   }
 
-  private measureNote(which: { id: string } | { type: string }): number {
-    const key = "id" in which ? which.id : "";
+  private measureNote(which: { id: string } | { type: string }, g: PageGeometry): number {
+    // As in partHeight: text wraps differently in sections of other widths, and
+    // floating pictures move with the page's width and margins.
+    const frame = anchorFrameOf(g);
+    const key = `${"id" in which ? which.id : ""}@${frame.contentWidthPt.toFixed(1)}:${frame.marginLeftPt.toFixed(1)}:${frame.pageWidthPt.toFixed(1)}`;
     const cached = this.noteHeights.get(key);
     if (cached !== undefined) return cached;
-    const box = this.noteBox();
-    Object.assign(box.style, { top: "0", visibility: "hidden" });
-    const note = this.renderNote(which, this.host.context());
+    const box = this.noteBox(g);
+    // The frames element is as wide as the widest page, so set the width the
+    // box has on its own page rather than leaving it to the right margin.
+    Object.assign(box.style, { width: `${frame.contentWidthPt}pt`, right: "auto", top: "0", visibility: "hidden" });
+    const note = this.renderNote(which, this.host.context(), g);
     box.appendChild(note);
     this.el.appendChild(box);
     fitTabs(box, this.host.tabSheet());
