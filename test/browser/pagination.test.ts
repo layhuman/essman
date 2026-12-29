@@ -134,31 +134,34 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
             return ed;
           };
           const ed = await open(E.importDocx(E.buildDocx(docx, {})));
-          const { state } = ed.view;
-          const first = state.doc.child(0);
-          if (edit === "restyle") {
-            // Only a layout input changes: the text reflows, the document does not.
-            // The fresh editor below is opened with the same style.
-            m.style.letterSpacing = `-${cut / 50}px`;
-            ed.refreshContext();
-          } else if (edit === "deleteAbove") ed.view.dispatch(state.tr.delete(0, first.nodeSize));
-          else if (edit === "insertAbove") ed.view.dispatch(state.tr.insert(0, first));
-          else {
-            let at = -1;
-            state.doc.forEach((n: any, pos: number) => { if (n.textContent.startsWith("Straddle")) at = pos; });
-            // Reflows the paragraph, so the old spacer is no longer at the start of a line.
-            // Deleting can leave the old spacer holding back a word that now fits before it.
-            ed.view.dispatch(edit === "editInside" ? state.tr.insertText("extraordinarily ", at + 1) : state.tr.delete(at + 10, at + 10 + cut));
+          try {
+            const { state } = ed.view;
+            const first = state.doc.child(0);
+            if (edit === "restyle") {
+              // Only a layout input changes: the text reflows, the document does not.
+              // The fresh editor below is opened with the same style.
+              m.style.letterSpacing = `-${cut / 50}px`;
+              ed.refreshContext();
+            } else if (edit === "deleteAbove") ed.view.dispatch(state.tr.delete(0, first.nodeSize));
+            else if (edit === "insertAbove") ed.view.dispatch(state.tr.insert(0, first));
+            else {
+              let at = -1;
+              state.doc.forEach((n: any, pos: number) => { if (n.textContent.startsWith("Straddle")) at = pos; });
+              // Reflows the paragraph, so the old spacer is no longer at the start of a line.
+              // Deleting can leave the old spacer holding back a word that now fits before it.
+              ed.view.dispatch(edit === "editInside" ? state.tr.insertText("extraordinarily ", at + 1) : state.tr.delete(at + 10, at + 10 + cut));
+            }
+            await settle(ed);
+            const edited = signature(ed);
+            const bytes = ed.exportDocx();
+            ed.destroy();
+            const again = await open(E.importDocx(bytes));
+            const reopened = signature(again);
+            again.destroy();
+            return { edited, reopened };
+          } finally {
+            m.style.letterSpacing = "";
           }
-          await settle(ed);
-          const edited = signature(ed);
-          const bytes = ed.exportDocx();
-          ed.destroy();
-          const again = await open(E.importDocx(bytes));
-          const reopened = signature(again);
-          again.destroy();
-          m.style.letterSpacing = "";
-          return { edited, reopened };
         },
         { docx, edit, cut },
       );
@@ -295,6 +298,35 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     });
     expect(r.copies).toBeGreaterThan(0);
     expect(r.dispatched).toBe(0);
+  });
+
+  // Several pictures loading on separate frames must each get a verify pass
+  // without tripping the self-run loop guard.
+  it("runs a verify pass after several pictures load on separate frames", async () => {
+    await render(page, Array.from({ length: 60 }, (_, i) => p(text(i, 90))).join(""));
+    const verified = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      const dom = ed.view.dom as HTMLElement;
+      let runs = 0;
+      const onLayout = ed.opts.onLayout;
+      ed.opts.onLayout = (e: unknown) => { runs++; onLayout?.(e); };
+      try {
+        for (let i = 0; i < 4; i++) {
+          runs = 0;
+          const fake = document.createElement("img");
+          Object.defineProperty(fake, "currentSrc", { value: `https://example.invalid/pic-${i}.png` });
+          dom.appendChild(fake);
+          fake.dispatchEvent(new Event("load"));
+          fake.remove();
+          await ed.layoutSettled();
+        }
+        return runs;
+      } finally {
+        ed.opts.onLayout = onLayout;
+      }
+    });
+    // Pass 1 clears and re-applies spacers; Pass 2 verifies and settles.
+    expect(verified).toBeGreaterThanOrEqual(2);
   });
 
   it("avoids widows and orphans", async () => {

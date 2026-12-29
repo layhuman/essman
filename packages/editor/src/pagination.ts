@@ -322,6 +322,7 @@ class PaginationView {
 
   private invalidate() {
     this.dirty = true;
+    this.selfRuns = 0;
     this.schedule();
   }
 
