@@ -110,7 +110,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       Array.from({ length: 5 }, (_, i) => p(`Tail ${i}`, `<w:spacing w:before="0" w:after="${twips % 7}" w:line="227" w:lineRule="exact"/>`)).join("");
 
     /** Open `docx`, apply `edit`, and compare the layout with that of the result exported and reopened. */
-    const compare = (docx: string, edit: "deleteAbove" | "insertAbove" | "editInside" | "deleteInside", cut = 0) =>
+    const compare = (docx: string, edit: "deleteAbove" | "insertAbove" | "editInside" | "deleteInside" | "restyle", cut = 0) =>
       page.evaluate(
         async ({ docx, edit, cut }) => {
           const E = (window as any).essman;
@@ -136,7 +136,12 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
           const ed = await open(E.importDocx(E.buildDocx(docx, {})));
           const { state } = ed.view;
           const first = state.doc.child(0);
-          if (edit === "deleteAbove") ed.view.dispatch(state.tr.delete(0, first.nodeSize));
+          if (edit === "restyle") {
+            // Only a layout input changes: the text reflows, the document does not.
+            // The fresh editor below is opened with the same style.
+            m.style.letterSpacing = `-${cut / 50}px`;
+            ed.refreshContext();
+          } else if (edit === "deleteAbove") ed.view.dispatch(state.tr.delete(0, first.nodeSize));
           else if (edit === "insertAbove") ed.view.dispatch(state.tr.insert(0, first));
           else {
             let at = -1;
@@ -152,12 +157,13 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
           const again = await open(E.importDocx(bytes));
           const reopened = signature(again);
           again.destroy();
+          m.style.letterSpacing = "";
           return { edited, reopened };
         },
         { docx, edit, cut },
       );
 
-    for (const edit of ["deleteAbove", "insertAbove", "editInside", "deleteInside"] as const) {
+    for (const edit of ["deleteAbove", "insertAbove", "editInside", "deleteInside", "restyle"] as const) {
       it(`across a sweep of the page's end (${edit})`, async () => {
         const different: number[] = [];
         const splits = new Set<string>();
@@ -168,7 +174,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
           // the page's 27th line: its box, not a font's glyphs, meets the page's
           // end, so it moves to the next page within the sweep.
           // Editing inside takes a paragraph that wraps, split with a spacer inside it.
-          const inside = edit === "editInside" || edit === "deleteInside";
+          const inside = edit !== "deleteAbove" && edit !== "insertAbove";
           const r = await compare(body(twips, before, inside ? 21 : 24, inside ? p(`Straddle ${text(3, 150)}`, EXACT) : `<w:p><w:pPr>${EXACT}</w:pPr></w:p>`), edit, 1 + twips * 2);
           if (r.edited !== r.reopened) different.push(twips);
           const spacers: [number, string][] = JSON.parse(r.reopened).spacers;
@@ -202,19 +208,46 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       const ed = (window as any).ed;
       const m = document.getElementById("m")!;
       const css = m.style.cssText;
-      m.style.height = "600px";
-      const root = ed.root as HTMLElement;
-      root.scrollTop = root.scrollHeight;
-      const before = root.scrollTop;
-      ed.view.dispatch(ed.view.state.tr.insertText("x", ed.view.state.doc.content.size - 2));
-      await ed.layoutSettled();
-      await ed.layoutSettled();
-      const after = root.scrollTop;
-      m.style.cssText = css;
-      return { before, after };
+      try {
+        m.style.height = "600px";
+        const root = ed.root as HTMLElement;
+        root.scrollTop = root.scrollHeight;
+        const before = root.scrollTop;
+        ed.view.dispatch(ed.view.state.tr.insertText("x", ed.view.state.doc.content.size - 2));
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        return { before, after: root.scrollTop };
+      } finally {
+        m.style.cssText = css;
+      }
     });
     expect(r.before).toBeGreaterThan(1000);
     expect(Math.abs(r.after - r.before)).toBeLessThan(2);
+  });
+
+  // Removing the only page break closes that page's header, which asks for another pass.
+  it("settles only after the pass that closing a removed page's header asks for", async () => {
+    await render(page, p("First") + p("Second", `<w:pageBreakBefore/>`), { header: p("H") });
+    const r = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      ed.editHeaderFooter("header", 1);
+      await ed.layoutSettled();
+      const raf = window.requestAnimationFrame;
+      let pending = 0;
+      window.requestAnimationFrame = (cb) => {
+        pending++;
+        return raf.call(window, (t) => { pending--; cb(t); });
+      };
+      try {
+        const { doc } = ed.view.state;
+        ed.view.dispatch(ed.view.state.tr.delete(doc.child(0).nodeSize, doc.content.size));
+        await ed.layoutSettled();
+        return { pages: ed.pageCount, header: ed.headerFooter, pending };
+      } finally {
+        window.requestAnimationFrame = raf;
+      }
+    });
+    expect(r).toEqual({ pages: 1, header: null, pending: 0 });
   });
 
   // Removing the spacers redraws around the caret, which would break an input method's composition.

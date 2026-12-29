@@ -316,7 +316,7 @@ class PaginationView {
     const fonts = (view.dom.ownerDocument as Document & { fonts?: FontFaceSet }).fonts;
     fonts?.ready.then(() => this.invalidate());
     // Images change heights when they load.
-    view.dom.addEventListener("load", (e) => this.onLoad(e), true);
+    view.dom.addEventListener("load", this.onLoad, true);
     view.dom.addEventListener("compositionend", this.onCompositionEnd);
   }
 
@@ -325,7 +325,7 @@ class PaginationView {
     this.schedule();
   }
 
-  private onLoad(e: Event) {
+  private onLoad = (e: Event) => {
     // Removing and adding spacers can create an image's element anew (a copy of
     // a header row, a mark split by a spacer), which loads again. Only a picture
     // not seen before counts as a change, or the passes would never end.
@@ -334,7 +334,7 @@ class PaginationView {
     if (!src || this.loadedImages.has(src)) return this.schedule();
     this.loadedImages.add(src);
     this.invalidate();
-  }
+  };
 
   update(view: EditorView, prev: EditorState) {
     this.view = view;
@@ -415,8 +415,9 @@ class PaginationView {
       restoreScroll?.();
     }
     this.host.onLayout(result);
-    // A change has already scheduled the pass that verifies it (see update).
-    if (!changed) this.settle();
+    // A change has already scheduled the pass that verifies it (see update), and
+    // onLayout may have asked for another one (it closes a removed page's header).
+    if (!changed && !this.dirty && !this.frame) this.settle();
   }
 
   private setSpacers(spacers: Spacer[]) {
@@ -425,6 +426,7 @@ class PaginationView {
 
   destroy() {
     this.destroyed = true;
+    this.view.dom.removeEventListener("load", this.onLoad, true);
     this.view.dom.removeEventListener("compositionend", this.onCompositionEnd);
     this.settle();
   }
