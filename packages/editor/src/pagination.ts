@@ -106,10 +106,10 @@ export interface PaginationHost {
 }
 
 export interface NoteMetrics {
-  /** Height of a footnote's content. */
-  height(id: string): number;
-  /** Height of the separator above a page's footnotes. */
-  separator(): number;
+  /** Height of a footnote's content on a page of geometry `g`. */
+  height(id: string, g: PageGeometry): number;
+  /** Height of the separator above the footnotes of a page of geometry `g`. */
+  separator(g: PageGeometry): number;
 }
 
 export type PageExtents = (pages: PageInfo[], k: number, sections: (XElement | undefined)[]) => { top: number; bottom: number };
@@ -462,12 +462,16 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const commit = (u: Unit, a: number, b: number, page: number) => {
     for (const r of refsIn(u, a, b)) refs[r].page = page;
   };
-  const noteArea = (ids: string[]) => (ids.length ? (notes!.separator() + ids.reduce((h, id) => h + notes!.height(id), 0)) * scale : 0);
+  const noteArea = (k: number, ids: string[]) => {
+    if (!ids.length) return 0;
+    const g = pages[k].geometry;
+    return (notes!.separator(g) + ids.reduce((h, id) => h + notes!.height(id, g), 0)) * scale;
+  };
   /** Bottom of page k's body when it also holds the notes of `extra` refs. */
   const limitWith = (k: number, extra: number[] = []) => {
     if (!notes) return bodyEnd(k);
     const ids = [...new Set([...refs.filter((r) => r.page === k).map((r) => r.id), ...extra.map((r) => refs[r].id)])];
-    return bodyEnd(k) - noteArea(ids);
+    return bodyEnd(k) - noteArea(k, ids);
   };
   let k = 0;
   let offset = 0;

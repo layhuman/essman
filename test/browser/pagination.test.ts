@@ -1617,6 +1617,70 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     }
   });
 
+  describe("keeps the space a footnote is drawn in, when sections differ in width", () => {
+    const sect = (w: number, h: number, margin: number) =>
+      `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"${w > h ? ` w:orient="landscape"` : ""}/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>`;
+    const LANDSCAPE = sect(15840, 12240, 720);
+    const PORTRAIT = sect(12240, 15840, 1440);
+    const NOTE = Array.from({ length: 80 }, (_, i) => `Note ${i} applies.`).join(" ");
+    /** One-line paragraphs, so that the body fills the page right down to the notes. */
+    const lines = Array.from({ length: 90 }, (_, i) => p(`Body line ${i}`, `<w:spacing w:before="0" w:after="0" w:line="276" w:lineRule="auto"/>`)).join("");
+    const noted = `<w:p><w:r><w:t>Body with a note</w:t></w:r>${footnoteRefRun("1")}</w:p>`;
+
+    /** A first section of `first` holding the note, then a last section of `last`. */
+    async function measure(first: string, last: string) {
+      const pkg = OpcPackage.fromZip(buildDocx(noted + lines + p("End of section", first) + p("Last section"), { footnotes: { "1": footnoteXml(NOTE) } }));
+      pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace(/<w:sectPr>(?:(?!<\/w:sectPr>).)*<\/w:sectPr><\/w:body>/s, `${last}</w:body>`));
+      return page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+        (window as any).ed = ed;
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        const frame = document.querySelector(".essman-frame")!.getBoundingClientRect();
+        const box = document.querySelector(".essman-frame .essman-notes")!.getBoundingClientRect();
+        const g = ed.pageGeometries()[0];
+        const range = document.createRange();
+        range.selectNodeContents(ed.view.dom);
+        const rects = [...range.getClientRects()].filter((r) => r.height > 0 && r.height < 40 && r.top >= frame.top && r.top < frame.bottom);
+        const bodyBottom = Math.max(...rects.map((r) => r.bottom));
+        return {
+          violations: E.inspect(ed).violations as string[],
+          width: box.width * 0.75,
+          column: g.widthPt - g.marginLeftPt - g.marginRightPt,
+          drawn: box.height,
+          kept: ed.frames.noteHeight("1", g) + ed.frames.separatorHeight(g),
+          gap: box.top - bodyBottom,
+        };
+      }, Buffer.from(pkg.toZip()).toString("base64"));
+    }
+
+    for (const [name, first, last] of [
+      ["wider", LANDSCAPE, PORTRAIT],
+      ["narrower", PORTRAIT, LANDSCAPE],
+    ]) {
+      it(`in a ${name} section than the last one`, async () => {
+        const r = await measure(first, last);
+        expect(r.violations).toEqual([]);
+        expect(r.width).toBeCloseTo(r.column, 0);
+        expect(Math.abs(r.kept - r.drawn), `kept ${r.kept}px, drawn ${r.drawn}px`).toBeLessThanOrEqual(1);
+        expect(r.gap, "body text clears the note").toBeGreaterThanOrEqual(-1);
+        // Less than two body lines are left unused above the note.
+        expect(r.gap, "no spare room above the note").toBeLessThan(40);
+      });
+    }
+
+    it("and when every section is the same size", async () => {
+      const r = await measure(PORTRAIT, PORTRAIT);
+      expect(r.violations).toEqual([]);
+      expect(Math.abs(r.kept - r.drawn)).toBeLessThanOrEqual(1);
+      expect(r.gap).toBeGreaterThanOrEqual(-1);
+      expect(r.gap).toBeLessThan(40);
+    });
+  });
+
   it("suppresses spacing between paragraphs of the same style with contextual spacing", async () => {
     const item = (t: string) => `<w:p><w:pPr><w:pStyle w:val="ListParagraph"/><w:spacing w:before="240" w:after="240"/><w:contextualSpacing/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
     await render(page, p("Intro") + item("one") + item("two") + item("three") + p("After"));
