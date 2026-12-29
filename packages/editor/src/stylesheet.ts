@@ -154,7 +154,8 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .ProseMirror p.essman-no-before{padding-top:0!important}
 .essman-root .ProseMirror p.essman-no-after{padding-bottom:0!important}
 .essman-root .essman-opaque[data-kind="footnoteReference"]::after,.essman-root .essman-opaque[data-kind="endnoteReference"]::after,.essman-root .essman-note-ref::after{content:attr(data-note)}
-.essman-root .essman-opaque[data-kind="commentReference"]::after{content:"";display:inline-block;width:.55em;height:.55em;background:#f2b600;border-radius:2px;margin:0 1px;vertical-align:super}
+.essman-root .essman-opaque[data-kind="commentReference"]{position:relative}
+.essman-root .essman-opaque[data-kind="commentReference"]::after{content:"";position:absolute;top:0;left:1px;width:.55em;height:.55em;background:#f2b600;border-radius:2px}
 .essman-root .essman-opaque[data-kind="sdt"]{background:rgba(66,133,244,.10);border-bottom:1px solid rgba(66,133,244,.5)}
 .essman-root .essman-opaque[data-kind="customXml"],.essman-root .essman-opaque[data-kind="smartTag"]{border-bottom:1px dotted #9aa3ad}
 .essman-root .essman-opaque img{vertical-align:baseline;max-width:100%}
