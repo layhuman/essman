@@ -8,6 +8,7 @@
 import { type Node as PMNode, type Mark } from "prosemirror-model";
 import { type XElement, type XNode, type ParsedXml, OpcPackage, REL_TYPES, child, elements, el, attr } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
+import { ensureNamespaces } from "./namespaces.js";
 
 const SDT_ID = /^-?\d+$/;
 
@@ -33,7 +34,12 @@ export function exportPackage(d: EssmanDocument): OpcPackage {
 export function writeStory(doc: PMNode, pkg: OpcPackage, part: string): ParsedXml {
   const shell = pkg.getXml(part);
   if (!shell) throw new Error(`Missing story part ${part}`);
-  const root: XElement = { ...shell.root, c: writeBlocks(doc, new ExportContext(doc, pkg, part)) };
+  const root: XElement = {
+    ...shell.root,
+    ...(shell.root.a ? { a: { ...shell.root.a } } : {}),
+    c: writeBlocks(doc, new ExportContext(doc, pkg, part)),
+  };
+  ensureNamespaces(root);
   return { declaration: shell.declaration, root };
 }
 
@@ -52,6 +58,7 @@ export function writeDocumentXml(doc: PMNode, shell: ParsedXml, pkg: OpcPackage,
   const ctx = new ExportContext(doc, pkg, mainPart);
   const blocks = writeBlocks(doc, ctx);
   body.c = sectPr ? [...blocks, sectPr] : blocks;
+  ensureNamespaces(root);
   return { declaration: shell.declaration, root };
 }
 
