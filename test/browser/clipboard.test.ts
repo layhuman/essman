@@ -304,8 +304,88 @@ describe.skipIf(!chromium)("copying pictures and other atoms (Chromium)", () => 
     expect(await run(`return parts("b");`)).toEqual(["word/media/image1.png"]);
   });
 
+  /**
+   * A document whose picture is in mc:AlternateContent: DrawingML (a:blip) and
+   * the VML fallback (v:imagedata) name the same relationship.
+   */
+  const openAlternate = (name: string) =>
+    run(`
+      const drawing = essman.inlineRun(20).replace(/^<w:r>|<\\/w:r>$/g, "");
+      const vml = '<w:pict><v:shape style="width:20pt;height:20pt"><v:imagedata r:id="{IMG}"/></v:shape></w:pict>';
+      await open("${name}", essman.buildDocx('<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps">' + drawing + '</mc:Choice><mc:Fallback>' + vml + '</mc:Fallback></mc:AlternateContent></w:r></w:p>'));`);
+  /** The relationship ids of both references in the last paragraph's picture. */
+  const bothRefs = (name: string) =>
+    run<{ blip: string | null; vml: string | null }>(`
+      const x = JSON.stringify(${name}.view.state.doc.lastChild.firstChild.attrs.x);
+      return {
+        blip: /"r:embed":"([^"]*)"/.exec(x)?.[1] ?? null,
+        vml: /"n":"v:imagedata","a":\\{"r:id":"([^"]*)"/.exec(x)?.[1] ?? null,
+      };`);
+
+  it("remaps both references of a picture with a VML fallback, adding one copy", async () => {
+    await openAlternate("a");
+    await run(`await open("b", pictures("blue"));`);
+    const html = await run<string>(`return copyAtom("a", "body");`);
+    expect(await run(`return pasteAtEnd("b", "body", ${JSON.stringify(html)});`)).toBe(true);
+    const refs = await bothRefs("b");
+    expect(refs.blip).not.toBeNull();
+    expect(refs.vml).toBe(refs.blip);
+    expect(await run(`return related("b", "word/document.xml", "${refs.blip}");`)).toBe(RED);
+    expect(await run(`return parts("b");`)).toHaveLength(2);
+  });
+
+  it("removes both references of a picture with a VML fallback that cannot be resolved", async () => {
+    await openAlternate("a");
+    await run(`await open("b", pictures("blue"));`);
+    const html = await run<string>(`
+      const box = document.createElement("div");
+      box.innerHTML = copyAtom("a", "body");
+      box.querySelector("span.essman-opaque").removeAttribute("data-essman-media");
+      return box.innerHTML;`);
+    expect(await run(`return pasteAtEnd("b", "body", ${JSON.stringify(html)});`)).toBe(true);
+    expect(await bothRefs("b")).toEqual({ blip: null, vml: null });
+    expect(await run(`return parts("b");`)).toEqual(["word/media/image1.png"]);
+  });
+
+  it("writes a relative target for a media part named with a leading slash", async () => {
+    await run(`await open("a", pictures("red", "blue")); await header("a");`);
+    const html = await run<string>(`
+      const box = document.createElement("div");
+      box.innerHTML = copyAtom("a", "story");
+      const span = box.querySelector("span.essman-opaque");
+      const media = JSON.parse(span.getAttribute("data-essman-media"));
+      media.refs.rId99.mediaPart = "/" + media.refs.rId99.mediaPart;
+      span.setAttribute("data-essman-media", JSON.stringify(media));
+      a.closeHeaderFooter();
+      await a.layoutSettled();
+      return box.innerHTML;`);
+    await run(`pasteAtEnd("a", "body", ${JSON.stringify(html)});`);
+    const { rId } = await run<{ rId: string }>(`return last("a", "body");`);
+    expect(await run(`return related("a", "word/document.xml", "${rId}");`)).toBe(BLUE);
+  });
+
   it.each([
-    ["a symbol", `<w:p><w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Symbol" w:char="F0B7"/></w:r></w:p>`],
+    "1",
+    "null",
+    '"text"',
+    "[1]",
+    '{"x":1}',
+    '{"x":null}',
+    '{"x":{}}',
+    '{"x":[]}',
+  ])("pastes HTML whose data-essman is %s as plain content", async (data) => {
+    await run(`await open("a", pictures("red"));`);
+    const attr = data.replaceAll('"', "&quot;");
+    const html = `<div data-essman="${attr}"><p><span class="essman-opaque" data-essman="${attr}">kept words</span></p></div>`;
+    expect(await run(`return pasteAtEnd("a", "body", ${JSON.stringify(html)});`)).toBe(true);
+    const doc = await run<string>(`return JSON.stringify(a.view.state.doc.toJSON());`);
+    expect(doc).toContain("kept words");
+    expect(doc.match(/"opaque_(inline|block)"/g)).toHaveLength(1); // the loaded picture only
+    expect(page.errors).toEqual([]);
+  });
+
+  it.each([
+    ["a symbol",`<w:p><w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Symbol" w:char="F0B7"/></w:r></w:p>`],
     ["a footnote reference", "FOOTNOTE"],
   ])("pastes %s as it was", async (_, body) => {
     await run(`

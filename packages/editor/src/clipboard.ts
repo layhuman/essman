@@ -69,8 +69,9 @@ function base64ToBytes(data: string): Uint8Array {
 }
 
 function pictureSpans(dom: Node): Element[] {
-  const found = [...(dom as ParentNode & Node).querySelectorAll(PICTURES)];
-  if (dom instanceof Element && dom.matches(PICTURES)) found.unshift(dom);
+  // No `instanceof`: the node may come from another window, and may be a fragment.
+  const found = "querySelectorAll" in dom ? [...(dom as ParentNode & Node).querySelectorAll(PICTURES)] : [];
+  if (dom.nodeType === 1 && (dom as Element).matches(PICTURES)) found.unshift(dom as Element);
   return found;
 }
 
@@ -95,6 +96,7 @@ function attachMedia(dom: Node, host: ClipboardHost) {
     if (!found.length) continue;
     const refs: Record<string, MediaEntry> = {};
     for (const { rId } of found) {
+      if (Object.hasOwn(refs, rId)) continue;
       const media = getMedia(d, rId, part);
       if (media) refs[rId] = { mediaPart: media.part, ext: media.part.slice(media.part.lastIndexOf(".") + 1), data: bytesToBase64(media.bytes) };
     }

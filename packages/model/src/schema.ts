@@ -29,12 +29,16 @@ function dataAttrs(attrs: Record<string, unknown>): Record<string, string> {
   return clipboardMode ? { "data-essman": JSON.stringify(attrs) } : {};
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** The `data-essman` object. Pasted HTML is untrusted, so any other JSON is ignored. */
 function readData(dom: HTMLElement | string): Record<string, unknown> | null {
   if (typeof dom === "string") return null;
   const raw = dom.getAttribute("data-essman");
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    const v: unknown = JSON.parse(raw);
+    return isObject(v) ? v : null;
   } catch {
     return null;
   }
@@ -43,7 +47,8 @@ function readData(dom: HTMLElement | string): Record<string, unknown> | null {
 /** `data-essman` of kept-verbatim content: only data that has the element itself. */
 function readOpaque(dom: HTMLElement | string): Record<string, unknown> | false {
   const d = readData(dom);
-  return d && "x" in d ? d : false;
+  const x = d?.x;
+  return d && isObject(x) && typeof x.n === "string" ? d : false;
 }
 
 const style = (d: CssDecls): Record<string, string> => {

@@ -112,8 +112,11 @@ export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string, sour
 
 /** A relationship target for `targetPart`, relative to `sourcePart`'s folder when it is inside it. */
 function relTarget(sourcePart: string, targetPart: string): string {
-  const dir = sourcePart.slice(0, sourcePart.lastIndexOf("/") + 1);
-  return targetPart.startsWith(dir) ? targetPart.slice(dir.length) : "/" + targetPart;
+  // Part names are accepted with or without a leading slash.
+  const source = sourcePart.replace(/^\/+/, "");
+  const target = targetPart.replace(/^\/+/, "");
+  const dir = source.slice(0, source.lastIndexOf("/") + 1);
+  return target.startsWith(dir) ? target.slice(dir.length) : "/" + target;
 }
 
 /**
