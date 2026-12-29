@@ -1652,6 +1652,9 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
           column: g.widthPt - g.marginLeftPt - g.marginRightPt,
           drawn: box.height,
           kept: ed.frames.noteHeight("1", g) + ed.frames.separatorHeight(g),
+          // The same note on the same editor, at the first and the last page's geometry.
+          atFirst: ed.frames.noteHeight("1", g) as number,
+          atLast: ed.frames.noteHeight("1", ed.pageGeometries().at(-1)) as number,
           gap: box.top - bodyBottom,
         };
       }, Buffer.from(pkg.toZip()).toString("base64"));
@@ -1669,6 +1672,9 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
         expect(r.gap, "body text clears the note").toBeGreaterThanOrEqual(-1);
         // Less than two body lines are left unused above the note.
         expect(r.gap, "no spare room above the note").toBeLessThan(40);
+        // Heights are cached per geometry: the narrower portrait page wraps more.
+        const [portrait, landscape] = first === PORTRAIT ? [r.atFirst, r.atLast] : [r.atLast, r.atFirst];
+        expect(portrait, `portrait ${portrait}px, landscape ${landscape}px`).toBeGreaterThan(landscape);
       });
     }
 
