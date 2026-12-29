@@ -1095,6 +1095,66 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expectAligned(m);
     });
 
+    it("aligns a header of several rows with merged columns", async () => {
+      const span = (n: number, t: string) => `<w:tc><w:tcPr><w:tcW w:w="${n * 3000}" w:type="dxa"/>${n > 1 ? `<w:gridSpan w:val="${n}"/>` : ""}</w:tcPr>${line(t)}</w:tc>`;
+      const head = (cells: string) => `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cells}</w:tr>`;
+      const body = `<w:tr>${span(1, "Side")}${span(1, "Middle")}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${Array.from({ length: 10 }, (_, i) => line(`Body ${i}`)).join("")}</w:tc></w:tr>`;
+      const rows = head(span(2, "WIDE") + span(1, "END")) + head(span(1, "ONE") + span(2, "REST")) + body;
+      const t = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="3000"/>'.repeat(3)}</w:tblGrid>${rows}</w:tbl>`;
+      const r = await render(page, before(20) + t + p("After"));
+      expect(r.violations).toEqual([]);
+      const m = await measure();
+      expect(m.copies.length).toBe(1);
+      const [wide, rest] = m.copies[0].rows;
+      // The split row's column edges that each header cell starts and ends on.
+      for (const [name, cell, from, to] of [["WIDE", wide.cells[0], 0, 1], ["END", wide.cells[1], 2, 2], ["ONE", rest.cells[0], 0, 0], ["REST", rest.cells[1], 1, 2]] as const) {
+        expect(Math.abs(cell.left - m.cells[from].left), `left of ${name}`).toBeLessThan(1);
+        expect(Math.abs(cell.right - m.cells[to].right), `right of ${name}`).toBeLessThan(1);
+      }
+    });
+
+    it("moves vertically merged rows whole, with the header once", async () => {
+      const merged = (vMerge: string, content: string) => `<w:tc><w:tcPr><w:vMerge${vMerge}/></w:tcPr>${content}</w:tc>`;
+      const lines = (from: number) => cell(Array.from({ length: 5 }, (_, i) => line(`Body ${from + i}`)).join(""));
+      const group = `<w:tr>${merged(` w:val="restart"`, line("Side"))}${lines(0)}</w:tr><w:tr>${merged("", "<w:p/>")}${lines(5)}</w:tr>`;
+      const r = await render(page, before(21) + table(header("HEAD") + group) + p("After"));
+      expect(r.violations).toEqual([]);
+      // Block 21 is the table. Page 1 keeps only the header's two cells; page 2
+      // has the header once (one row), then "Side" and the ten body lines.
+      expect([0, 1].map((k) => r.lines.filter((l) => l.block === 21 && l.page === k).length)).toEqual([2, 12]);
+      // One copy, added by the row spacer, and none for a split row.
+      const count = (selector: string) => page.evaluate((s) => document.querySelectorAll(s).length, selector);
+      expect(await count("tr.essman-repeat-header")).toBe(1);
+      expect(await count(".essman-split-header-table")).toBe(0);
+    });
+
+    it("shows no copy of a header row an edit removed, before the next pass", async () => {
+      await render(page, before(20) + table(header("HEAD0") + header("HEAD1") + tall(10)) + p("After"));
+      const copies = await page.evaluate(() => {
+        const ed = (window as any).ed;
+        let pos = -1;
+        let node: any;
+        ed.view.state.doc.descendants((x: any, at: number) => { if (pos < 0 && x.type.name === "table") { pos = at; node = x; } });
+        const count = () => document.querySelectorAll(".essman-split-header-table tr").length;
+        const was = count();
+        // Every row is replaced: the second header's position is now after the last row.
+        ed.view.dispatch(ed.view.state.tr.replaceWith(pos + 1, pos + node.nodeSize - 1, node.lastChild));
+        return [was, count()];
+      });
+      expect(copies).toEqual([2, 1]);
+    });
+
+    it.skipIf(!hasPdftotext())("keeps the header copy in printableHtml()", async () => {
+      const { html, pages } = await printableHtml(page, buildDocx(before(21) + table(header("HEADER") + tall(10)) + p("After")));
+      expect(pages).toBe(2);
+      const ws = words(await printToPdf(browser, html));
+      const second = ws.filter((w) => w.page === 1 && /^(HEADER|Body)$/.test(w.text)).sort((a, b) => a.yMin - b.yMin);
+      expect(second[0].text).toBe("HEADER");
+      expect(second[0].yMin).toBeLessThan(72 + 16);
+      expect(second.find((w) => w.text === "Body")!.yMin).toBeGreaterThan(second[0].yMax - 1);
+      expect(ws.filter((w) => w.text === "Body").length).toBe(10); // nothing lost or doubled
+    });
+
     it("settles with a picture in the header", async () => {
       const r = await render(page, before(21) + table(header("HEAD", `<w:p>${inlineRun(20)}</w:p>`) + tall(10)) + p("After"));
       expect(r.violations).toEqual([]);

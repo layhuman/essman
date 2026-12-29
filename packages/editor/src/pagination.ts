@@ -282,8 +282,16 @@ function clipsByTable(spacers: Spacer[]): Map<number, { zones: number[]; headers
   return out;
 }
 
+/**
+ * The positions in `rows` that still hold a table row: until the next pass, an
+ * edit can leave a mapped position on something else.
+ */
+function rowPositions(doc: PMNode, rows: number[]): number[] {
+  return rows.filter((r) => r < doc.content.size && doc.nodeAt(r)?.type.name === "table_row");
+}
+
 function rowsHash(doc: PMNode, rows: number[]): string {
-  return hashString(rows.map((r) => (r < doc.content.size ? JSON.stringify(doc.nodeAt(r)) : "")).join());
+  return hashString(rowPositions(doc, rows).map((r) => JSON.stringify(doc.nodeAt(r))).join());
 }
 
 /**
@@ -300,17 +308,22 @@ function fillSplitHeaders(view: EditorView, spacers: Spacer[]) {
     const table = view.nodeDOM(pos) as HTMLElement | null;
     if (!table || table.nodeName !== "TABLE") continue;
     let box = table.previousElementSibling as HTMLElement | null;
-    while (box && !box.classList.contains("essman-split-headers")) box = box.previousElementSibling as HTMLElement | null;
-    if (!box) continue;
+    // Only among the table's own widgets: further back is an earlier table's box.
+    while (box && box.classList.contains("ProseMirror-widget") && !box.classList.contains("essman-split-headers")) box = box.previousElementSibling as HTMLElement | null;
+    if (!box?.classList.contains("essman-split-headers")) continue;
     // Moves with the table when print shifts blocks into their pages (see stampRuns).
-    for (const name of ["--es-l", "--es-r"]) {
-      const v = table.style.getPropertyValue(name);
-      if (v && !box.hasAttribute("data-essman-run")) box.style.setProperty(name, v);
+    if (!box.hasAttribute("data-essman-run")) {
+      for (const name of ["--es-l", "--es-r"]) {
+        const v = table.style.getPropertyValue(name);
+        if (v) box.style.setProperty(name, v);
+        else box.style.removeProperty(name);
+      }
     }
     const scale = screenScale(view.dom as HTMLElement, view.dom.getBoundingClientRect());
     const tableRect = table.getBoundingClientRect();
     const boxRect = box.getBoundingClientRect();
-    const copies = headers.map((h) => {
+    const shown = headers.map((h) => ({ ...h, rows: rowPositions(doc, h.rows) })).filter((h) => h.rows.length);
+    const copies = shown.map((h) => {
       const cells = h.rows.map((r) => [...((view.nodeDOM(r) as HTMLElement | null)?.children ?? [])].map((td) => td.getBoundingClientRect()));
       // The column edges: every edge of a header cell.
       const edges: number[] = [];
@@ -370,7 +383,7 @@ function spacingAndBordersPt(pPr: PropList): number {
 /** A non-editable copy of the table row at `pos`, as rendered. */
 function repeatedRow(view: EditorView, pos: number): HTMLElement {
   const src = view.nodeDOM(pos) as HTMLElement | null;
-  const tr = (src?.cloneNode(true) as HTMLElement | undefined) ?? document.createElement("tr");
+  const tr = src?.nodeName === "TR" ? (src.cloneNode(true) as HTMLElement) : document.createElement("tr");
   tr.classList.add("essman-repeat-header");
   tr.setAttribute("contenteditable", "false");
   tr.setAttribute("aria-hidden", "true");
