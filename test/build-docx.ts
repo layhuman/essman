@@ -7,7 +7,7 @@ const ROOT_NS = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).joi
 const PNG_1PX = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
 
 /** Build a .docx from body XML (and optional header/footer XML). */
-export function buildDocx(body: string, opts: { header?: string; footer?: string; firstHeader?: string; sectExtra?: string; footnotes?: Record<string, string>; links?: string[] } = {}): Uint8Array {
+export function buildDocx(body: string, opts: { header?: string; footer?: string; firstHeader?: string; sectExtra?: string; footnotes?: Record<string, string>; endnotes?: Record<string, string>; settingsExtra?: string; links?: string[] } = {}): Uint8Array {
   const pkg: OpcPackage = blankDocx({ pageSize: "letter" });
   // "{IMG}" in any part stands for the relationship id (from that part) of a small PNG.
   const withImage = (part: string, xml: string) => {
@@ -32,13 +32,21 @@ export function buildDocx(body: string, opts: { header?: string; footer?: string
     const id = pkg.addRelationship("word/document.xml", type === "header" ? REL_TYPES.header : REL_TYPES.footer, name);
     refs += `<w:${type}Reference w:type="${kind}" r:id="${id}"/>`;
   };
-  if (opts.footnotes) {
-    // Word's standard separators, then each note's block XML (by id).
-    const sep = (type: string, id: string, el: string) => `<w:footnote w:type="${type}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${el}/></w:r></w:p></w:footnote>`;
-    const notes = Object.entries(opts.footnotes).map(([id, xml]) => `<w:footnote w:id="${id}">${xml}</w:footnote>`).join("");
-    pkg.setText("word/footnotes.xml", `${DECL}<w:footnotes ${ROOT_NS}>${sep("separator", "-1", "separator")}${sep("continuationSeparator", "0", "continuationSeparator")}${notes}</w:footnotes>`);
-    pkg.ensureContentType("word/footnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml");
-    pkg.addRelationship("word/document.xml", REL_TYPES.footnotes, "footnotes.xml");
+  // Word's standard separators, then each note's block XML (by id).
+  const addNotes = (tag: "footnote" | "endnote", byId: Record<string, string>) => {
+    const sep = (type: string, id: string) => `<w:${tag} w:type="${type}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${type}/></w:r></w:p></w:${tag}>`;
+    const notes = Object.entries(byId).map(([id, xml]) => `<w:${tag} w:id="${id}">${xml}</w:${tag}>`).join("");
+    const part = `word/${tag}s.xml`;
+    pkg.setText(part, `${DECL}<w:${tag}s ${ROOT_NS}>${sep("separator", "-1")}${sep("continuationSeparator", "0")}${notes}</w:${tag}s>`);
+    pkg.ensureContentType(part, `application/vnd.openxmlformats-officedocument.wordprocessingml.${tag}s+xml`);
+    pkg.addRelationship("word/document.xml", tag === "footnote" ? REL_TYPES.footnotes : REL_TYPES.endnotes, `${tag}s.xml`);
+  };
+  if (opts.footnotes) addNotes("footnote", opts.footnotes);
+  if (opts.endnotes) addNotes("endnote", opts.endnotes);
+  if (opts.settingsExtra) {
+    const settings = pkg.getText("word/settings.xml");
+    if (!settings) throw new Error("blankDocx has no settings part");
+    pkg.setText("word/settings.xml", settings.replace("</w:settings>", `${opts.settingsExtra}</w:settings>`));
   }
   if (opts.header) add("header1.xml", opts.header, "header", "default");
   if (opts.firstHeader) add("header2.xml", opts.firstHeader, "header", "first");
@@ -74,6 +82,16 @@ export function anchorRun(o: { h?: string; v?: string; hFrom?: string; vFrom?: s
 /** A footnote's content as Word writes it: FootnoteText paragraph starting with the footnoteRef mark. */
 export function footnoteXml(text: string): string {
   return `<w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ${text}</w:t></w:r></w:p>`;
+}
+
+/** An endnote's content as Word writes it (see footnoteXml). */
+export function endnoteXml(text: string): string {
+  return `<w:p><w:pPr><w:pStyle w:val="EndnoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="EndnoteReference"/></w:rPr><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> ${text}</w:t></w:r></w:p>`;
+}
+
+/** An endnote reference run. */
+export function endnoteRefRun(id: string): string {
+  return `<w:r><w:rPr><w:rStyle w:val="EndnoteReference"/></w:rPr><w:endnoteReference w:id="${id}"/></w:r>`;
 }
 
 /** A footnote reference run. */

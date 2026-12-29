@@ -212,6 +212,16 @@ table is not cut, and in a table row split over pages a note too long for its
 reference's page starts below the row's end. `PageFrames` then draws each
 page's notes above the bottom margin.
 
+Endnotes are drawn after the last text of the document, or, with `w:pos`
+`sectEnd` (from the section's `w:endnotePr`, else the document's), after the
+last text of each section. A section with `w:noEndnote` leaves its endnotes to
+the next one that shows them; the end of the document shows all that are left.
+They are measured, cut and continued like footnotes, from `endnotes.xml`, and
+drawn over the page frames under its separator, above the page's footnotes,
+which come first when one is still continuing. Those that do not fit go to
+further pages. Where a continuous section break lets text follow on the same
+page, a spacer moves it below them (`LayoutResult.endnotes`).
+
 Paragraph spacing follows Word where CSS margins would not: a line is as tall
 as the fonts on it, not the paragraph mark's font (when every run has a direct
 size, the paragraph font size is the smallest of them), and

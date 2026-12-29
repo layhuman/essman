@@ -103,6 +103,8 @@ export interface LayoutResult {
   pages: PageInfo[];
   /** Footnotes, or parts of them, at the bottom of each page, in reference order. */
   footnotes: NoteSlice[][];
+  /** Endnotes, or parts of them, drawn on each page below the body text. */
+  endnotes: EndnoteBlock[][];
   /** Section properties in document order (the last is the body's final sectPr). */
   sections: (XElement | undefined)[];
   spacers: Spacer[];
@@ -119,10 +121,19 @@ export interface PaginationHost {
   pageExtents?: PageExtents;
   /** Heights (px) of footnotes, for reserving room at the bottom of pages. */
   notes?: NoteMetrics;
+  /** The same for endnotes, drawn after the last text of the document or section. */
+  endnotes?: NoteMetrics;
 }
 
+/** Endnotes on one page, under their separator, `top` CSS px below the paper's top. */
+export interface EndnoteBlock {
+  top: number;
+  notes: NoteSlice[];
+}
+
+/** Footnotes or endnotes, as measured on a page. */
 export interface NoteMetrics {
-  /** Height of a footnote's content on a page of geometry `g`. */
+  /** Height of a note's content on a page of geometry `g`. */
   height(id: string, g: PageGeometry): number;
   /** Height of the separator above the footnotes of a page of geometry `g`. */
   separator(g: PageGeometry): number;
@@ -560,7 +571,7 @@ class PaginationView {
       }
       fitLabels(dom);
       fitTabs(dom, this.host.tabSheet());
-      result = paginate(this.view, this.host.context(), metrics, this.host.finalSectPr(), this.host.pageExtents, this.host.notes);
+      result = paginate(this.view, this.host.context(), metrics, this.host.finalSectPr(), this.host.pageExtents, this.host.notes, this.host.endnotes);
       changed = !sameSpacers(paginationKey.getState(this.view.state)?.spacers ?? [], result.spacers);
       // Before the scroll is restored and before onLayout, which measures the spaced document.
       if (changed) this.setSpacers(result.spacers);
@@ -640,7 +651,7 @@ interface Unit {
 
 const EPS = 0.5;
 
-export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined, extents?: PageExtents, notes?: NoteMetrics): LayoutResult {
+export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined, extents?: PageExtents, notes?: NoteMetrics, endnotes?: NoteMetrics): LayoutResult {
   const pm = view.dom as HTMLElement;
   const pmRect = pm.getBoundingClientRect();
   const scale = screenScale(pm, pmRect);
@@ -704,13 +715,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   // the rest is carried to the following pages.
   const doc = view.state.doc;
   const refs: { pos: number; id: string }[] = [];
+  /** The endnotes each unit references. */
+  const unitEndnotes: string[][] = [];
   const unitRefs = units.map((u) => {
     const list: number[] = [];
-    if (notes) {
+    const ends: string[] = [];
+    unitEndnotes.push(ends);
+    if (notes || endnotes) {
       doc.nodesBetween(u.pos, u.end, (n, pos) => {
         if (n.type.name !== "opaque_inline") return true;
         const ref = noteReference(n.attrs.x as XElement);
-        if (ref?.kind === "footnote") list.push(refs.push({ pos, id: ref.id }) - 1);
+        if (ref?.kind === "footnote" && notes) list.push(refs.push({ pos, id: ref.id }) - 1);
+        else if (ref?.kind === "endnote" && endnotes) ends.push(ref.id);
         return false;
       });
     }
@@ -939,6 +955,72 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     return { top: rel(c.top) + offset, bottom: rel(c.bottom) + offset };
   };
 
+  // Endnotes: after the last text of the document, or of each section whose
+  // w:pos asks for that. They are drawn over the page frames, like footnotes,
+  // so only text that follows on the same page needs a spacer.
+  const pageEndnotes: EndnoteBlock[][] = [];
+  /** Endnotes already drawn: each is shown once. */
+  const endnotesShown = new Set<string>();
+  /** The first unit whose endnotes are still to be drawn. */
+  let endnotesFrom = 0;
+  /**
+   * Draw the endnotes referenced up to unit `upto`, below content that ends at
+   * `bottom`, on as many pages as they need. Returns where they end, or null
+   * when there is none.
+   */
+  function flushEndnotes(upto: number, bottom: number, afterBreak: boolean): number | null {
+    const ids = unitEndnotes.slice(endnotesFrom, upto + 1).flat();
+    const queue: { id: string; from?: NoteCursor }[] = [...new Set(ids)].filter((id) => !endnotesShown.has(id)).map((id) => ({ id }));
+    endnotesFrom = upto + 1;
+    if (!queue.length) return null;
+    for (const { id } of queue) endnotesShown.add(id);
+    let y = bottom;
+    // A footnote still waiting comes first; a page break ending the text does too.
+    if (carry.length || afterBreak) {
+      newPage();
+      y = pageStart(k);
+    } else {
+      settle(y);
+      y = Math.max(y, pageStart(k));
+    }
+    while (queue.length) {
+      const g = pages[k].geometry;
+      let used = (queue[0].from ? endnotes!.continuationSeparator(g) : endnotes!.separator(g)) * scale;
+      const limit = limitWith(k);
+      const atPageTop = y <= pageStart(k) + EPS && !hasNotes(k);
+      const list: NoteSlice[] = [];
+      while (queue.length) {
+        const { id, from } = queue[0];
+        const room = limit - y - used;
+        const force = atPageTop && !list.length;
+        const part = endnotes!.fit(id, g, from, Math.max(0, room) / scale, force);
+        if (!force && ((part.height <= 0 && part.next) || part.height * scale > room + EPS)) break;
+        list.push({ id, continued: !!from, ...(from && { from }), ...(part.next && { to: part.next }) });
+        used += part.height * scale;
+        if (part.next) {
+          queue[0] = { id, from: part.next };
+          break;
+        }
+        queue.shift();
+      }
+      if (list.length) {
+        (pageEndnotes[k] ??= []).push({ top: (y + origin - paperTop(k)) / scale, notes: list });
+        y += used;
+      }
+      if (queue.length) {
+        newPage();
+        y = pageStart(k);
+      }
+    }
+    return y;
+  }
+  /** Whether a section ends with its own endnotes (w:pos="sectEnd", unless suppressed). */
+  const endsWithEndnotes = (sectPr: XElement) => {
+    const list = elements(sectPr);
+    const pos = attr(elements(getProp(list, "w:endnotePr")).find((e) => e.n === "w:pos"), "w:val") ?? ctx.endnotePr.pos ?? "docEnd";
+    return pos === "sectEnd" && onOff(list, "w:noEndnote") !== true;
+  };
+
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     u.startsSection = newSection;
@@ -953,7 +1035,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const sectionBreak = forceNext === "section";
     if (!carried) forceNext = null;
     const firstRow = u.table && u.pos === u.table.pos + 1;
-    if (forced && top > pageStart(k) + EPS) {
+    // (Endnotes on the page end it too, though they leave the flow above it.)
+    if (forced && (top > pageStart(k) + EPS || pageEndnotes[k])) {
       // Before a table, the spacer goes before the table (not inside it).
       addSpacer(firstRow ? u.table!.pos : u.pos, "block", firstRow ? rel(u.table!.dom.getBoundingClientRect().top) + offset : top, () => unitLead(u), undefined, sectionBreak);
       ({ top, bottom } = measure(u));
@@ -990,19 +1073,32 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     // is not the section's content: the page after it can still be the first.
     if (u.kind !== "block" || bottom - top > EPS) newSection = false;
     if (u.sectPr) {
-      section++;
-      newSection = true;
       // In OOXML, w:type says how its own section starts, and a paragraph's
       // w:sectPr describes the section that ends here, so a break takes its
-      // type from the section that starts after it: sections[section]. The
+      // type from the section that starts after it: sections[section + 1]. The
       // last section is the body's final w:sectPr (which some documents lack),
       // and a missing section or w:type means nextPage.
-      const type = attr(elements(sections[section]).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
+      const type = attr(elements(sections[section + 1]).find((e) => e.n === "w:type"), "w:val") ?? "nextPage";
       // A continuous break to a different page size or orientation starts a new page (as in Word).
-      const a = geoOf(section - 1);
-      const b = geoOf(section);
+      const a = geoOf(section);
+      const b = geoOf(section + 1);
       const resized = Math.abs(a.widthPt - b.widthPt) > 0.5 || Math.abs(a.heightPt - b.heightPt) > 0.5;
+      const afterBreak = forceNext === "page";
       if ((type !== "continuous" && type !== "nextColumn") || resized) forceNext = "section";
+      // The section's endnotes go on its own pages, before the next one starts.
+      const end = endsWithEndnotes(u.sectPr) ? flushEndnotes(i, measure(u).bottom, afterBreak) : null;
+      const next = units[i + 1];
+      // Text that goes on below them on the same page moves down past them.
+      if (end !== null && forceNext === null && next && !(next.kind === "p" && onOff(next.pPr, "w:pageBreakBefore") === true)) {
+        const firstRow = next.table && next.pos === next.table.pos + 1;
+        const nextTop = measure(next).top;
+        if (end > nextTop) {
+          spacers.push({ pos: firstRow ? next.table!.pos : next.pos, kind: "block", height: (end - nextTop) / scale });
+          offset += end - nextTop;
+        }
+      }
+      section++;
+      newSection = true;
     }
   }
 
@@ -1345,9 +1441,11 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   }
 
   if (!pages.length) pages.push({ section: 0, sectionStart: true, top: 0, geometry: geoOf(0) });
+  // All endnotes not drawn yet, those of a suppressed last section included.
+  if (units.length) flushEndnotes(units.length - 1, measure(units[units.length - 1]).bottom, forceNext === "page");
   notePages(); // what is left of the last notes
   const footnotes: NoteSlice[][] = pages.map((_, i) => (pageNotes[i] ?? []).map(({ h: _h, ...slice }) => slice));
-  return { pages, footnotes, sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
+  return { pages, footnotes, endnotes: pages.map((_, i) => pageEndnotes[i] ?? []), sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
 }
 
 /** Positions just after each page-break atom in a paragraph. */

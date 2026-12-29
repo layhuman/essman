@@ -33,6 +33,8 @@ export interface NotePr {
   numStart: number;
   /** w:numRestart: continuous, eachSect or eachPage. */
   numRestart: string;
+  /** w:pos: where notes are placed; for endnotes "docEnd" or "sectEnd". */
+  pos?: string;
 }
 
 function notePr(defaults: NotePr, ...sources: (XElement | undefined)[]): NotePr {
@@ -45,6 +47,8 @@ function notePr(defaults: NotePr, ...sources: (XElement | undefined)[]): NotePr 
     if (fmt) out.numFmt = fmt;
     if (start && Number.isFinite(parseInt(start, 10))) out.numStart = parseInt(start, 10);
     if (restart) out.numRestart = restart;
+    const pos = attr(child(src, "w:pos"), "w:val");
+    if (pos) out.pos = pos;
   }
   return out;
 }
@@ -72,7 +76,7 @@ export function loadContext(d: EssmanDocument): DocumentContext {
     footnotesPart: pkg.relatedPart(mainPart, REL_TYPES.footnotes),
     endnotesPart: pkg.relatedPart(mainPart, REL_TYPES.endnotes),
     footnotePr: notePr({ numFmt: "decimal", numStart: 1, numRestart: "continuous" }, child(settings, "w:footnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:footnotePr")),
-    endnotePr: notePr({ numFmt: "lowerRoman", numStart: 1, numRestart: "continuous" }, child(settings, "w:endnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:endnotePr")),
+    endnotePr: notePr({ numFmt: "lowerRoman", numStart: 1, numRestart: "continuous", pos: "docEnd" }, child(settings, "w:endnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:endnotePr")),
   };
 }
 

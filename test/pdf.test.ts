@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { inflateSync } from "node:zlib";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
-import { buildDocx, footnoteXml, footnoteRefRun } from "./build-docx.js";
+import { buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "./build-docx.js";
 import { PdfRenderer } from "@essman/pdf";
 import { OpcPackage } from "@essman/ooxml";
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -173,6 +173,24 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
       expect(marks.find((w) => w.text === "W1999")!.page).toBeGreaterThan(1);
       expect(ws.filter((w) => /^BODY\d+$/.test(w.text)).length).toBe(bodies);
     }
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("prints endnotes once each, after the text, on as many pages as they need", async () => {
+    const body = `<w:p><w:r><w:t>Referencing line</w:t></w:r>${endnoteRefRun("1")}${endnoteRefRun("2")}</w:p>` +
+      Array.from({ length: 60 }, (_, i) => `<w:p><w:r><w:t>BODY${i}</w:t></w:r></w:p>`).join("");
+    const endnotes = { "1": endnoteXml(Array.from({ length: 1500 }, (_, i) => `W${i} applies.`).join(" ")), "2": endnoteXml("LASTNOTE applies.") };
+    const { pdf, pages } = await renderer.render(buildDocx(body, { endnotes }));
+    expect(pages).toBeGreaterThanOrEqual(3);
+    expect(pageCount(pdf)).toBe(pages);
+    const ws = words(pdf);
+    const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
+    expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+    const all = ws.filter((w) => /^(BODY\d+|W\d+|LASTNOTE)$/.test(w.text)).map((w) => w.text);
+    expect(all).toEqual([
+      ...Array.from({ length: 60 }, (_, i) => `BODY${i}`),
+      ...Array.from({ length: 1500 }, (_, i) => `W${i}`),
+      "LASTNOTE",
+    ]);
   }, 90_000);
 
   it.skipIf(!hasPdftotext())("prints each footnote at the bottom of the page with its reference", async () => {

@@ -28,7 +28,8 @@ import {
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
 import { documentSections, columnFrame, bodyBlocks, anchorFrameOf } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
-import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult } from "./pagination.js";
+import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult, type NoteMetrics } from "./pagination.js";
+import type { NoteKind } from "./pages.js";
 import { PageFrames } from "./pages.js";
 import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } from "./print.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
@@ -151,6 +152,7 @@ export class EssmanEditor implements C.CommandHost {
         geometry: () => this.geometry,
         gapPx: () => this.gap,
         footnoteLabel: (id) => this.noteLabels().footnotes.get(id) ?? "",
+        endnoteLabel: (id) => this.noteLabels().endnotes.get(id) ?? "",
         tabSheet: () => this.tabSheet(),
         tabScope: `${this.scopeClass}-frames`,
       });
@@ -344,6 +346,15 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   private paginationHost(): PaginationHost {
+    const metrics = (kind: NoteKind): NoteMetrics => ({
+      height: (id, g) => this.frames?.noteHeight(id, g, kind) ?? 0,
+      separator: (g) => this.frames?.separatorHeight(g, kind) ?? 0,
+      continuationSeparator: (g) => this.frames?.continuationSeparatorHeight(g, kind) ?? 0,
+      fit: (id, g, from, maxPx, atLeastOne) => this.frames?.fitNote(id, g, from, maxPx, atLeastOne, kind) ?? { height: 0, next: null },
+    });
+    const endnotes = metrics("endnote");
+    // Without the part there is nothing to show (and no separator to reserve).
+    const endnotesOf = () => (this.ctx.endnotesPart ? endnotes : undefined);
     return {
       context: () => this.ctx,
       finalSectPr: () => this.ctx.sectPr,
@@ -354,11 +365,9 @@ export class EssmanEditor implements C.CommandHost {
       },
       tabSheet: () => this.tabSheet(),
       pageExtents: (pages, k, sections) => this.frames?.extents(pages, k, sections) ?? { top: 0, bottom: 0 },
-      notes: {
-        height: (id, g) => this.frames?.noteHeight(id, g) ?? 0,
-        separator: (g) => this.frames?.separatorHeight(g) ?? 0,
-        continuationSeparator: (g) => this.frames?.continuationSeparatorHeight(g) ?? 0,
-        fit: (id, g, from, maxPx, atLeastOne) => this.frames?.fitNote(id, g, from, maxPx, atLeastOne) ?? { height: 0, next: null },
+      notes: metrics("footnote"),
+      get endnotes() {
+        return endnotesOf();
       },
       onLayout: (result) => {
         this.lastLayout = result;
