@@ -1059,8 +1059,10 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
 
     for (const [name, lines, trPr] of [["a w:cantSplit row", 10, "<w:cantSplit/>"], ["a row of which nothing fits", 10, ""]] as const) {
       it(`moves ${name} whole, with the header once`, async () => {
-        // Without w:cantSplit, fill the page so that not even a line is left.
-        await render(page, before(trPr ? 21 : 26) + table(header("HEAD") + tall(lines, trPr)) + p("After"));
+        // Without w:cantSplit, leave room on page 1 for the header row (24pt +
+        // borders) plus 11pt, less than one 24pt line of the body row.
+        const pad = p("Pad", `<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="exact"/>`);
+        await render(page, (trPr ? before(21) : before(25) + pad) + table(header("HEAD") + tall(lines, trPr)) + p("After"));
         const m = await measure();
         expect(m.lines.filter((l) => l.text.startsWith("Body")).every((l) => l.page === 1)).toBe(true);
         expect(m.copies.length).toBe(0);
