@@ -280,7 +280,10 @@ describe.skipIf(!chromium)("copying pictures and other atoms (Chromium)", () => 
     const html = await run<string>(`return copyAtom("a", "body");`);
     await run(`a.getDocument().pkg.setBytes("word/media/image1.png", b.getDocument().pkg.getBytes("word/media/image1.png"));`);
     await run(`pasteAtEnd("a", "body", ${JSON.stringify(html)});`);
-    expect((await run<{ shown: string }>(`return last("a", "body");`)).shown).toBe(RED);
+    const pasted = await run<{ rId: string; shown: string }>(`return last("a", "body");`);
+    expect(pasted.shown).toBe(RED);
+    // The package, not only the screen, which may still hold the old image under the old id.
+    expect(await run(`return related("a", "word/document.xml", "${pasted.rId}");`)).toBe(RED);
   });
 
   it.each([
