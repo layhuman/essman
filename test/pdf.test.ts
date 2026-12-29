@@ -128,6 +128,31 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
     }
   }, 90_000);
 
+  it.skipIf(!hasPdftotext())("prints the header rows above the continuation of a split row", async () => {
+    const line = (t: string) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`;
+    const cell = (t: string) => `<w:tc>${t}</w:tc>`;
+    const before = Array.from({ length: 21 }, (_, i) => line(`Before${i}`)).join("");
+    const header = `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(line("HEADER"))}${cell(line("TITLE"))}</w:tr>`;
+    const row = `<w:tr>${cell(line("Side"))}${cell(Array.from({ length: 40 }, (_, i) => line(`BODY${i}`)).join(""))}</w:tr>`;
+    const border = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="000000"/>`;
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>${["top", "left", "bottom", "right", "insideH", "insideV"].map(border).join("")}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>${header}${row}</w:tbl>`;
+    const { pdf, pages } = await renderer.render(buildDocx(before + table + "<w:p/>"));
+    expect(pages).toBeGreaterThan(1);
+    const ws = words(pdf);
+    const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
+    expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+    expect(ws.filter((w) => /^BODY\d+$/.test(w.text)).length).toBe(40); // nothing lost or doubled
+    expect(ws.find((w) => w.text === "BODY0")!.page).toBe(0); // the row splits
+    for (let k = 1; k < pages; k++) {
+      const here = ws.filter((w) => w.page === k && /^(HEADER|BODY\d+)$/.test(w.text)).sort((a, b) => a.yMin - b.yMin);
+      expect(here[0].text, `page ${k + 1}`).toBe("HEADER");
+      expect(here[0].yMin).toBeLessThan(72 + 16);
+      expect(here[1].yMin).toBeGreaterThan(here[0].yMax - 1);
+      expect(darkPixelsOnLine(pdf, k - 1, 792 - 36), `bottom margin of page ${k}`).toEqual([]);
+      expect(darkPixelsOnLine(pdf, k, 36), `top margin of page ${k + 1}`).toEqual([]);
+    }
+  }, 90_000);
+
   it.skipIf(!hasPdftotext())("prints each footnote at the bottom of the page with its reference", async () => {
     const filler = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ".repeat(6);
     const footnotes: Record<string, string> = {};

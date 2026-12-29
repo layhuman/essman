@@ -53,6 +53,13 @@ function inspect(editor: EssmanEditor) {
   for (const b of bodyBlocks(editor.view.state.doc)) {
     const dom = editor.view.nodeDOM(b.pos) as HTMLElement;
     if (b.node.type.name === "table") {
+      // Header rows repeated above split rows are drawn before the table.
+      for (let el = dom.previousElementSibling; el && /essman-(split-headers|table-covers)/.test(el.className); el = el.previousElementSibling) {
+        for (const tr of el.querySelectorAll("tr.essman-repeat-header")) {
+          const r = tr.getBoundingClientRect();
+          place(r.top - pmTop, r.bottom - pmTop, block, `repeated split-row header in block ${block}`);
+        }
+      }
       // Repeated header rows are placed whole; other rows may split between lines.
       for (const tr of dom.querySelectorAll(":scope > tbody > tr:not(.essman-spacer)")) {
         if (tr.classList.contains("essman-repeat-header")) {
