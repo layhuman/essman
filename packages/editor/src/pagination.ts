@@ -970,10 +970,12 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         return false;
       }
       if (!any) {
-        k--;
-        pages.pop();
-        ext.length = Math.min(ext.length, k + 1);
-        newSection = wasNewSection;
+        if (guard > 0) {
+          k--;
+          pages.pop();
+          ext.length = Math.min(ext.length, k + 1);
+          newSection = wasNewSection;
+        }
         break;
       }
       zones.push(limit, next, bodyEnd(k - 1), edge);
