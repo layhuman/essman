@@ -357,6 +357,8 @@ export class EssmanEditor implements C.CommandHost {
       notes: {
         height: (id, g) => this.frames?.noteHeight(id, g) ?? 0,
         separator: (g) => this.frames?.separatorHeight(g) ?? 0,
+        continuationSeparator: (g) => this.frames?.continuationSeparatorHeight(g) ?? 0,
+        fit: (id, g, from, maxPx, atLeastOne) => this.frames?.fitNote(id, g, from, maxPx, atLeastOne) ?? { height: 0, next: null },
       },
       onLayout: (result) => {
         this.lastLayout = result;
@@ -386,8 +388,12 @@ export class EssmanEditor implements C.CommandHost {
       const top = (para.getBoundingClientRect().top - sheet.top) / scale;
       let k = layout.pages.length - 1;
       while (k > 0 && layout.pages[k].top > top + 1) k--;
-      for (const spacer of para.querySelectorAll(".essman-spacer-inline")) {
-        if (spacer.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) k++;
+      // A spacer can cross several pages (those holding only footnotes): take
+      // the page its end is on. The tail, if any, is where it ends.
+      for (const spacer of para.querySelectorAll(".essman-spacer-inline, .essman-spacer-tail")) {
+        if (!(spacer.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const end = (spacer.getBoundingClientRect().bottom - sheet.top) / scale;
+        while (k < layout.pages.length - 1 && layout.pages[k + 1].top <= end + 1) k++;
       }
       const page = layout.pages[Math.min(k, layout.pages.length - 1)];
       return { page: page.geometry, paperTop: sheet.top + page.top * scale, scale };

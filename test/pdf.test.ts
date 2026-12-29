@@ -153,6 +153,28 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
     }
   }, 90_000);
 
+  it.skipIf(!hasPdftotext())("prints every word of a long footnote once, on as many pages as it needs", async () => {
+    const note = Array.from({ length: 2000 }, (_, i) => `W${i} applies.`).join(" ");
+    const after = Array.from({ length: 60 }, (_, i) => `<w:p><w:r><w:t>BODY${i}</w:t></w:r></w:p>`).join("");
+    // In the middle of a document, and at its end.
+    const rows = Array.from({ length: 60 }, (_, i) => `<w:tr><w:tc><w:p><w:r><w:t>BODY${i}</w:t></w:r></w:p></w:tc></w:tr>`).join("");
+    const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>${rows}</w:tbl><w:p/>`;
+    for (const [rest, bodies] of [[after, 60], [table, 60], ["", 0]] as const) {
+      const body = `<w:p><w:r><w:t>Referencing line</w:t></w:r>${footnoteRefRun("1")}</w:p>` + rest;
+      const { pdf, pages } = await renderer.render(buildDocx(body, { footnotes: { "1": footnoteXml(note) } }));
+      expect(pages).toBeGreaterThanOrEqual(3);
+      expect(pageCount(pdf)).toBe(pages);
+      const ws = words(pdf);
+      const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
+      expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+      const marks = ws.filter((w) => /^W\d+$/.test(w.text));
+      expect(marks.map((w) => w.text).sort()).toEqual(Array.from({ length: 2000 }, (_, i) => `W${i}`).sort());
+      expect(marks.find((w) => w.text === "W0")!.page).toBe(0);
+      expect(marks.find((w) => w.text === "W1999")!.page).toBeGreaterThan(1);
+      expect(ws.filter((w) => /^BODY\d+$/.test(w.text)).length).toBe(bodies);
+    }
+  }, 90_000);
+
   it.skipIf(!hasPdftotext())("prints each footnote at the bottom of the page with its reference", async () => {
     const filler = "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore. ".repeat(6);
     const footnotes: Record<string, string> = {};

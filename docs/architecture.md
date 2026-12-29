@@ -199,9 +199,18 @@ decoration, so references and notes always agree. While paginating, every
 reference a line carries reserves room at the bottom of its page: the
 separator plus the height of each note, measured by rendering it from
 `footnotes.xml` (`PageFrames.noteHeight`). A line is moved to the next page
-when it and its notes no longer fit, so a reference and its note always share
-a page; a line whose notes cannot fit even on an empty page is placed anyway.
-`PageFrames` then draws each page's notes above the bottom margin.
+when it and its notes no longer fit, so that a note that fits a page shares
+one with its reference. A note too long for that starts below its line
+(or moves with it when not even its first line fits) and continues at the
+bottom of the following pages, under `w:continuationSeparator` (else
+`w:separator`); the body of the first page ends at that line. A page the rest
+of a note fills holds nothing else, in the middle of the document or after its
+end. Notes are cut between lines and blocks, at a text offset
+(`PageFrames.fitNote`), so that pages of other widths rewrap the rest, and each
+page's DOM holds only its own part: clipped text would still be in the PDF. A
+table is not cut, and in a table row split over pages a note too long for its
+reference's page starts below the row's end. `PageFrames` then draws each
+page's notes above the bottom margin.
 
 Paragraph spacing follows Word where CSS margins would not: a line is as tall
 as the fonts on it, not the paragraph mark's font (when every run has a direct
