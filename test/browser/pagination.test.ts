@@ -2426,6 +2426,17 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       const bm = `<w:bookmarkStart w:id="1" w:name="bm"/><w:bookmarkEnd w:id="1"/>`;
       await nearlyFull(noted("Referencing line") + bm + p("After bookmark", `<w:spacing w:before="720" w:after="0"/>`) + lines(10));
     });
+
+    it("does not recurse when a kept-with-next paragraph at page top has a footnote and the next paragraph overflows", async () => {
+      const kept = `<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Top heading</w:t></w:r>${footnoteRefRun("1")}</w:p>`;
+      const tallNext = `<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t xml:space="preserve">${text(7, 250)}</w:t></w:r></w:p>`;
+      // Footnote takes most of page 1 so tallNext cannot fit below kept + footnote.
+      const r = await pages(buildDocx(kept + tallNext, { footnotes: { "1": noteLines(35) } }));
+      expectClear(r);
+      expect(r.pages.length).toBe(2);
+      expect(r.pages[0].labels).toEqual(["1"]);
+      expect(words(r)).toEqual(marks(35));
+    });
   });
 
   describe("lays out endnotes after the text they end", () => {

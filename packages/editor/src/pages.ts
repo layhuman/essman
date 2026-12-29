@@ -416,7 +416,7 @@ export class PageFrames {
     return this.renderBlocks(blocks, part, fields, ctx, g);
   }
 
-  /** Render blocks of a story part (header, footer, note) drawn on a page of geometry `g`. `noteLabel` fills w:footnoteRef. */
+  /** Render blocks of a story part (header, footer, note) drawn on a page of geometry `g`. `noteLabel` fills w:footnoteRef / w:endnoteRef. */
   private renderBlocks(blocks: PMNode[], part: string, fields: { page: string; numPages: string }, ctx: DocumentContext, g: PageGeometry, noteLabel = ""): Node {
     const filled = blocks.map((b) => fillFields(b, fields));
     const serializer = new DOMSerializer(

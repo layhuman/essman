@@ -1091,7 +1091,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       // Text that goes on below them on the same page moves down past them.
       if (end !== null && forceNext === null && next && !(next.kind === "p" && onOff(next.pPr, "w:pageBreakBefore") === true)) {
         const firstRow = next.table && next.pos === next.table.pos + 1;
-        const nextTop = measure(next).top;
+        const nextTop = firstRow ? rel(next.table!.dom.getBoundingClientRect().top) + offset : measure(next).top;
         if (end > nextTop) {
           spacers.push({ pos: firstRow ? next.table!.pos : next.pos, kind: "block", height: (end - nextTop) / scale });
           offset += end - nextTop;
@@ -1271,13 +1271,14 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const keeps = (x: number) => !units[x].sectPr && units[x].page === k && units[x].kind === "p" && onOff(units[x].pPr, "w:keepNext") === true && !unitRefs[x].some((r) => unfinished.has(refs[r].id));
     // Word keeps nothing with the next across a section break, not even a continuous one.
     while (j > 0 && keeps(j - 1)) j--;
-    if (j < i && ((units[j].top ?? 0) > pageStart(k) + EPS || hasNotes(k))) {
+    // The chain's notes leave this page with it, except those referenced before it too.
+    const before = j < i ? new Set(unitRefs.slice(0, j).flat().map((r) => refs[r].id)) : undefined;
+    const moving = before ? new Set(unitRefs.slice(j, i).flat().map((r) => refs[r].id).filter((id) => !before.has(id))) : undefined;
+    const leaves = (n: NoteSlice) => !n.continued && !!moving?.has(n.id);
+    const otherNotes = (pageNotes[k] ?? []).some((n) => !leaves(n));
+    if (j < i && ((units[j].top ?? 0) > pageStart(k) + EPS || otherNotes)) {
       // A chain from the section's first unit takes the section's start with it.
       if (j === 0 || units[j].startsSection) newSection = true;
-      // The chain's notes leave this page with it, except those referenced before it too.
-      const before = new Set(unitRefs.slice(0, j).flat().map((r) => refs[r].id));
-      const moving = new Set(unitRefs.slice(j, i).flat().map((r) => refs[r].id).filter((id) => !before.has(id)));
-      const leaves = (n: NoteSlice) => !n.continued && moving.has(n.id);
       for (const n of (pageNotes[k] ?? []).filter(leaves)) placed.delete(n.id);
       if (pageNotes[k]) pageNotes[k] = pageNotes[k].filter((n) => !leaves(n));
       addSpacer(units[j].pos, "block", units[j].top!, () => unitLead(units[j]));
