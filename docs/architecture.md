@@ -142,10 +142,18 @@ the next page's top margin:
   the distance;
 - between table rows, a spacer row.
 
-Measurements are converted to "natural" coordinates by subtracting the
-spacers already present, so a pass does not need to remove them first, and the
-result is compared with the current spacers so a settled layout does not
-redraw. The pass applies page breaks, section breaks, page-break-before,
+The layout depends only on the document, not on earlier passes. When the
+document or a layout input changes (a `REFRESH_LAYOUT` transaction, fonts, a
+picture not seen before), the next pass first removes the old spacers and
+measures in the same frame, before the browser paints, so it starts from the
+same unspaced DOM as a freshly opened document; an old spacer left inside an
+edited paragraph would otherwise hold a line break that no longer belongs
+there. It puts the new spacers back, and scrolled ancestors where they were,
+before the page frames and floating pictures are placed. It waits while an
+input method is composing. The passes that verify the result leave the spacers
+in place and convert measurements to "natural" coordinates by subtracting
+them, and compare the result with the current spacers so a settled layout does
+not redraw. The pass applies page breaks, section breaks, page-break-before,
 keep-with-next chains, keep-lines-together and widow/orphan control (with
 binary search over `coordsAtPos` to find line boundaries). Vertically merged
 rows are moved as a group. An empty section-break paragraph that follows a

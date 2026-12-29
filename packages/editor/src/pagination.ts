@@ -8,9 +8,13 @@
  * margin. Page frames, headers and footers are drawn behind the text by the
  * editor (see `pages.ts`).
  *
- * Measurements are converted to "natural" coordinates (as if no spacers
- * existed) by subtracting the spacers already in the DOM, so one pass
- * computes the final layout and a second pass confirms it is stable.
+ * When the document or a layout input changes (REFRESH_LAYOUT, fonts, a
+ * picture's size), the pass first removes the old spacers and measures in the
+ * same frame, before the browser paints. It thus starts from the same
+ * unspaced DOM as a freshly opened document, so the layout does not depend on
+ * earlier passes. The passes that verify the result leave the spacers in place
+ * and convert measurements to "natural" coordinates (as if no spacers
+ * existed) by subtracting them.
  *
  * Rules implemented: widow/orphan control (2 lines), keep with next, keep
  * lines together, page break before, page breaks (w:br type=page), section
@@ -25,7 +29,7 @@ import { getProp, getPropVal, attr, onOff, elements, type PropList, type XElemen
 import type { DocumentContext } from "@essman/docx";
 import { noteReference, pPrCss } from "@essman/model";
 import { effectivePPr } from "./format.js";
-import { fitLabels } from "./layout.js";
+import { REFRESH_LAYOUT, fitLabels } from "./layout.js";
 import { fitTabs } from "./tabs.js";
 import { bodyBlocks, endsSectionOnly, isUnshown } from "./sections.js";
 import type { PageGeometry } from "./stylesheet.js";
@@ -117,6 +121,8 @@ export type PageExtents = (pages: PageInfo[], k: number, sections: (XElement | u
 interface PluginState {
   spacers: Spacer[];
   deco: DecorationSet;
+  /** Counts REFRESH_LAYOUT transactions: the layout's inputs changed, the document maybe not. */
+  refreshes: number;
 }
 
 export const paginationKey = new PluginKey<PluginState>("essman-pagination");
@@ -126,17 +132,18 @@ export function paginationPlugin(host: PaginationHost): Plugin<PluginState> {
   return new Plugin<PluginState>({
     key: paginationKey,
     state: {
-      init: () => ({ spacers: [], deco: DecorationSet.empty }),
+      init: () => ({ spacers: [], deco: DecorationSet.empty, refreshes: 0 }),
       apply(tr: Transaction, old: PluginState, _o: EditorState, state: EditorState): PluginState {
         const next = tr.getMeta(SET_SPACERS) as Spacer[] | undefined;
-        if (next) return { spacers: next, deco: spacerDecorations(state.doc, next) };
-        if (!tr.docChanged) return old;
+        if (next) return { spacers: next, deco: spacerDecorations(state.doc, next), refreshes: old.refreshes };
+        const refreshes = old.refreshes + (tr.getMeta(REFRESH_LAYOUT) ? 1 : 0);
+        if (!tr.docChanged) return refreshes === old.refreshes ? old : { ...old, refreshes };
         // Keep spacers in place until the next layout pass, to avoid flicker.
         const spacers = old.spacers
           // A "fit" belongs to the node after `pos`, so it moves with what is inserted before it.
           .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, s.kind === "fit" ? 1 : -1), repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)) }))
           .filter((s) => s.pos > 0 && s.pos < state.doc.content.size && (s.kind !== "fit" || carriable(state.doc.nodeAt(s.pos))));
-        return { spacers, deco: spacerDecorations(state.doc, spacers) };
+        return { spacers, deco: spacerDecorations(state.doc, spacers), refreshes };
       },
     },
     props: {
@@ -258,6 +265,33 @@ function repeatedRow(view: EditorView, pos: number): HTMLElement {
   return tr;
 }
 
+/**
+ * CSS px on screen per CSS px of layout (not 1 under a CSS transform). Computed
+ * widths ignore transforms and, unlike offsetWidth and offsetHeight, are not
+ * rounded to whole pixels.
+ */
+function screenScale(el: HTMLElement, rect: DOMRect): number {
+  const cs = getComputedStyle(el);
+  const px = (v: string) => parseFloat(v) || 0;
+  let width = px(cs.width);
+  if (width && cs.boxSizing !== "border-box") width += px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth);
+  return width > 0 && rect.width > 0 ? rect.width / width : 1;
+}
+
+/** Where `el`'s scrolled ancestors are; the returned function puts them back. */
+function keepScroll(el: Element): () => void {
+  const scrolled: [Element, number, number][] = [];
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    if (p.scrollTop || p.scrollLeft) scrolled.push([p, p.scrollTop, p.scrollLeft]);
+  }
+  return () => {
+    for (const [p, top, left] of scrolled) {
+      p.scrollTop = top;
+      p.scrollLeft = left;
+    }
+  };
+}
+
 function hashString(s: string): string {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -269,20 +303,48 @@ class PaginationView {
   private selfRuns = 0;
   private destroyed = false;
   private waiters: (() => void)[] = [];
+  /** The next pass must measure without the current spacers. */
+  private dirty = false;
+  /** Set while the pass removes the spacers itself. */
+  private clearing = false;
+  private loadedImages = new Set<string>();
+  private onCompositionEnd = () => this.schedule();
 
   constructor(private view: EditorView, private host: PaginationHost) {
     viewsByEditor.set(view, this);
     this.schedule();
     const fonts = (view.dom.ownerDocument as Document & { fonts?: FontFaceSet }).fonts;
-    fonts?.ready.then(() => this.schedule());
+    fonts?.ready.then(() => this.invalidate());
     // Images change heights when they load.
-    view.dom.addEventListener("load", () => this.schedule(), true);
+    view.dom.addEventListener("load", (e) => this.onLoad(e), true);
+    view.dom.addEventListener("compositionend", this.onCompositionEnd);
+  }
+
+  private invalidate() {
+    this.dirty = true;
+    this.schedule();
+  }
+
+  private onLoad(e: Event) {
+    // Removing and adding spacers can create an image's element anew (a copy of
+    // a header row, a mark split by a spacer), which loads again. Only a picture
+    // not seen before counts as a change, or the passes would never end.
+    const img = e.target as Partial<HTMLImageElement>;
+    const src = img.currentSrc || img.src;
+    if (!src || this.loadedImages.has(src)) return this.schedule();
+    this.loadedImages.add(src);
+    this.invalidate();
   }
 
   update(view: EditorView, prev: EditorState) {
     this.view = view;
-    const own = paginationKey.getState(view.state) !== paginationKey.getState(prev) && view.state.doc === prev.doc;
-    if (own) {
+    const state = paginationKey.getState(view.state);
+    const before = paginationKey.getState(prev);
+    const changed = view.state.doc !== prev.doc || state?.refreshes !== before?.refreshes;
+    if (changed) this.dirty = true;
+    // Our own removal of the spacers, inside a pass.
+    else if (this.clearing) return;
+    if (state !== before && !changed) {
       // Our own spacer update: verify once more, but never loop.
       if (++this.selfRuns > 3) return this.settle();
     } else this.selfRuns = 0;
@@ -318,19 +380,52 @@ class PaginationView {
     // Not displayed (e.g. hidden while print copies stand in for it): keep the last layout.
     // (jsdom, used in tests, never lays anything out.)
     if (dom.getClientRects().length === 0 && !/jsdom/i.test(dom.ownerDocument.defaultView?.navigator.userAgent ?? "")) return this.settle();
-    fitLabels(dom);
-    fitTabs(dom, this.host.tabSheet());
+    // Redrawing under an input method would break its composition; wait for its end.
+    if (this.view.composing) return;
     const metrics = this.host.metrics();
-    const result = metrics ? paginate(this.view, this.host.context(), metrics, this.host.finalSectPr(), this.host.pageExtents, this.host.notes) : null;
-    if (!result) return this.settle();
+    if (!metrics) {
+      // Web layout: no pages, so no spacers.
+      fitLabels(dom);
+      fitTabs(dom, this.host.tabSheet());
+      return this.settle();
+    }
+    const spaced = (paginationKey.getState(this.view.state)?.spacers.length ?? 0) > 0;
+    const clear = this.dirty && spaced;
+    // The document is shorter without its spacers, which can move scroll positions.
+    const restoreScroll = clear ? keepScroll(dom) : undefined;
+    let result: LayoutResult;
+    let changed: boolean;
+    try {
+      this.dirty = false;
+      if (clear) {
+        this.clearing = true;
+        try {
+          this.setSpacers([]);
+        } finally {
+          this.clearing = false;
+        }
+      }
+      fitLabels(dom);
+      fitTabs(dom, this.host.tabSheet());
+      result = paginate(this.view, this.host.context(), metrics, this.host.finalSectPr(), this.host.pageExtents, this.host.notes);
+      changed = !sameSpacers(paginationKey.getState(this.view.state)?.spacers ?? [], result.spacers);
+      // Before the scroll is restored and before onLayout, which measures the spaced document.
+      if (changed) this.setSpacers(result.spacers);
+    } finally {
+      restoreScroll?.();
+    }
     this.host.onLayout(result);
-    const current = paginationKey.getState(this.view.state)?.spacers ?? [];
-    if (sameSpacers(current, result.spacers)) return this.settle();
-    this.view.dispatch(this.view.state.tr.setMeta(SET_SPACERS, result.spacers).setMeta("addToHistory", false));
+    // A change has already scheduled the pass that verifies it (see update).
+    if (!changed) this.settle();
+  }
+
+  private setSpacers(spacers: Spacer[]) {
+    this.view.dispatch(this.view.state.tr.setMeta(SET_SPACERS, spacers).setMeta("addToHistory", false));
   }
 
   destroy() {
     this.destroyed = true;
+    this.view.dom.removeEventListener("compositionend", this.onCompositionEnd);
     this.settle();
   }
 }
@@ -386,7 +481,7 @@ const EPS = 0.5;
 export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics, finalSectPr: XElement | undefined, extents?: PageExtents, notes?: NoteMetrics): LayoutResult {
   const pm = view.dom as HTMLElement;
   const pmRect = pm.getBoundingClientRect();
-  const scale = pm.offsetHeight ? pmRect.height / pm.offsetHeight || 1 : 1;
+  const scale = screenScale(pm, pmRect);
   const PX = 96 / 72;
 
   // Existing spacers, to convert measurements to natural coordinates.
