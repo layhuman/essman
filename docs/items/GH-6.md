@@ -24,15 +24,15 @@ Roadmap item `L3`.
 
 ## Acceptance checks
 
-- [ ] A footnote too long to fit whole with its reference line on one page starts at the bottom of its reference's page (below the normal `w:separator`) and continues at the bottom of the following page (below `w:continuationSeparator`, falling back to `w:separator` if absent), never crossing page margins or overlapping body text.
-- [ ] A footnote longer than a full page continues across as many pages as needed, inserting footnote-only continuation pages when the continuation fills an entire page — both in the middle of the document (pushing later body text past the footnote-only page) and at the end of the document (creating trailing continuation pages).
-- [ ] Both single-paragraph long footnotes (splitting cleanly between lines via DOM `Range`, dropping `padding-bottom` on the cut half and `padding-top`/`text-indent` on the continued half) and multi-paragraph long footnotes split cleanly with no clipped text, no lost words, and no duplicated words.
-- [ ] Short footnotes that fit whole on a fresh page keep their existing behaviour: when they do not fit on the remainder of the current page, the reference line moves to the next page with its whole footnote so reference and note stay on the same page.
-- [ ] Multiple footnotes on the same page or same line (including a second footnote after a continued footnote on a continuation page, or two footnotes on one line that together exceed a page) lay out in reference order without overlapping body text or margins.
-- [ ] Printing / PDF export (`@essman/pdf` and `printableHtml()`) renders every word of a long footnote exactly once on its own page within the page margins, with the normal separator on the first page and the continuation separator on continuation pages.
-- [ ] Private corpus (`fixtures/private/`) before/after layout comparison across all 137 documents confirms 0 regressions and 0 new violations or page errors.
-- [ ] `docs/architecture.md` and `README.md` ("Known gaps") are updated to reflect that long footnotes continue onto the next page.
-- [ ] `pnpm verify --all` passes with no `NOT RUN` lines.
+- [x] A footnote too long to fit whole with its reference line on one page starts at the bottom of its reference's page (below the normal `w:separator`) and continues at the bottom of the following page (below `w:continuationSeparator`, falling back to `w:separator` if absent), never crossing page margins or overlapping body text.
+- [x] A footnote longer than a full page continues across as many pages as needed, inserting footnote-only continuation pages when the continuation fills an entire page — both in the middle of the document (pushing later body text past the footnote-only page) and at the end of the document (creating trailing continuation pages).
+- [x] Both single-paragraph long footnotes (splitting cleanly between lines via DOM `Range`, dropping `padding-bottom` on the cut half and `padding-top`/`text-indent` on the continued half) and multi-paragraph long footnotes split cleanly with no clipped text, no lost words, and no duplicated words.
+- [x] Short footnotes that fit whole on a fresh page keep their existing behaviour: when they do not fit on the remainder of the current page, the reference line moves to the next page with its whole footnote so reference and note stay on the same page.
+- [x] Multiple footnotes on the same page or same line (including a second footnote after a continued footnote on a continuation page, or two footnotes on one line that together exceed a page) lay out in reference order without overlapping body text or margins.
+- [x] Printing / PDF export (`@essman/pdf` and `printableHtml()`) renders every word of a long footnote exactly once on its own page within the page margins, with the normal separator on the first page and the continuation separator on continuation pages.
+- [x] Private corpus (`fixtures/private/`) before/after layout comparison across all 137 documents confirms 0 regressions and 0 new violations or page errors.
+- [x] `docs/architecture.md` and `README.md` ("Known gaps") are updated to reflect that long footnotes continue onto the next page.
+- [x] `pnpm verify --all` passes with no `NOT RUN` lines.
 
 ## Plan
 
@@ -228,4 +228,9 @@ Run `pnpm exec vitest run test/browser/pagination.test.ts test/pdf.test.ts` and 
 
 ## Outcome
 
-<!-- Written when the work is finished: what changed, which checks ran, who reviewed it, what is left. -->
+Implemented multi-page continuation for long footnotes as part of the combined Phase 2.5 batch PR (`GH-6`, `GH-7`, `GH-10`) on branch `GH-6-l3-long-footnotes`.
+
+- **What changed:** Added internal `NoteCursor` / `NoteSlice` / `NoteMetrics.fit` and `continuationSeparator` across `packages/editor/src/pagination.ts`, `packages/editor/src/pages.ts`, and `packages/editor/src/editor.ts`; implemented DOM-clean slicing (`sliceNoteDom`) so PDF export never duplicates clipped text; added footnote-only continuation pages, `keepNext` / `keepLines` / split-row / multi-page inline-picture spacer coordination; updated `docs/architecture.md` and `README.md`; added 23 Chromium pagination tests and a `@essman/pdf` test.
+- **Checks:** `pnpm verify --all` passed (13/13, 0 `NOT RUN`). Before/after comparison across all 137 documents in `fixtures/private/` showed 0 regressions, 0 errors, 463 pages unchanged, and total violations reduced from 23 to 13 (from `GH-10`). Visual browser check (`rickshaw-ui-check`) on the playground at 360/768/1280 px and on a multi-page long-footnote document at 1280 px confirmed clean rendering below the continuation separator with 0 console/page errors, 0 failed requests, and 0 overflow at 768/1280 px (pre-existing 341 px top-bar overflow at 360 px).
+- **Reviews:** Four fresh independent subagent reviews (`GH-6 Independent Reviewer`, `GH-6 Round-2 Reviewer`, `Phase 2.5 Batch Reviewer`, `Phase 2.5 Final Reviewer`, plus `Phase 2.5 MoveWhole Fix Reviewer` on the final `moveWhole` fix); all blockers and should-fix findings resolved.
+- **Left:** None.

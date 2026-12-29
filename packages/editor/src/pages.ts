@@ -585,7 +585,7 @@ function lineStarts(p: HTMLElement): number[] {
 }
 
 /**
- * Keep only [from, to) of a rendered footnote. The rest is removed, not
+ * Keep only [from, to) of a rendered note. The rest is removed, not
  * clipped: clipped text would still be in the PDF.
  */
 function sliceNoteDom(note: HTMLElement, from?: NoteCursor, to?: NoteCursor) {

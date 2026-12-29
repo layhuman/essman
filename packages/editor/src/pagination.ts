@@ -135,12 +135,12 @@ export interface EndnoteBlock {
 export interface NoteMetrics {
   /** Height of a note's content on a page of geometry `g`. */
   height(id: string, g: PageGeometry): number;
-  /** Height of the separator above the footnotes of a page of geometry `g`. */
+  /** Height of the separator above the notes of a page of geometry `g`. */
   separator(g: PageGeometry): number;
-  /** Height of the separator above a continued footnote. */
+  /** Height of the separator above a continued note. */
   continuationSeparator(g: PageGeometry): number;
   /**
-   * As many lines and blocks of footnote `id` from `from` as fit in `maxPx` on
+   * As many lines and blocks of note `id` from `from` as fit in `maxPx` on
    * geometry `g`: their height, and where the rest starts (null: none is left).
    * With `atLeastOne`, the first line is taken even if it does not fit;
    * without it, nothing fitting is a height of 0.
@@ -148,13 +148,13 @@ export interface NoteMetrics {
   fit(id: string, g: PageGeometry, from: NoteCursor | undefined, maxPx: number, atLeastOne: boolean): { height: number; next: NoteCursor | null };
 }
 
-/** A place in a footnote: a block (0-based) and a UTF-16 text offset in it. */
+/** A place in a note: a block (0-based) and a UTF-16 text offset in it. */
 export interface NoteCursor {
   block: number;
   offset: number;
 }
 
-/** The part of a footnote drawn on one page: [from, to), by default all of it. */
+/** The part of a note drawn on one page: [from, to), by default all of it. */
 export interface NoteSlice {
   id: string;
   from?: NoteCursor;
@@ -1300,8 +1300,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     u.page = k;
     u.top = measure(u).top;
     if (u.kind === "p") {
-      const { top: t2, bottom: b2 } = measure(u);
-      layoutParagraph(u, t2, b2, true);
+      let { top: t2, bottom: b2 } = measure(u);
+      while (layoutParagraph(u, t2, b2, !hasNotes(k)) === "move") {
+        const prev = spacers.at(-1);
+        const before = spacers.length;
+        addSpacer(u.pos, "block", t2, () => unitLead(u), u);
+        if (prev && prev.pos === u.pos && prev.kind === "block" && spacers.length > before) {
+          prev.height += spacers.pop()!.height;
+        }
+        u.page = k;
+        ({ top: t2, bottom: b2 } = measure(u));
+        u.top = t2;
+      }
     }
   }
 

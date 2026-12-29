@@ -2437,6 +2437,24 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(r.pages[0].labels).toEqual(["1"]);
       expect(words(r)).toEqual(marks(35));
     });
+
+    it("moves a keepLines paragraph whole off a continuation page that only fits one line", async () => {
+      const kept = `<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t xml:space="preserve">${text(7, 80)}</w:t></w:r></w:p>`;
+      const body = noted("Referencing line") + kept;
+      const probe = await pages(buildDocx(body, { footnotes: { "1": noteLines(300) } }));
+      const count = (i: number) => words({ ...probe, pages: [probe.pages[i]] }).length;
+      const two = count(0) + count(1);
+      for (const short of [1, 2]) {
+        const r = await pages(buildDocx(body, { footnotes: { "1": noteLines(two - short) } }));
+        expectClear(r);
+        expect(words(r), `${short} lines short`).toEqual(marks(two - short));
+        expect(r.pages.length, `${short} lines short`).toBe(3);
+        expect(r.pages[1].text, `${short} lines short`).not.toBe("");
+        expect(r.pages[2].text, `${short} lines short`).toBe("");
+        expect(r.pages[1].body, `${short} lines short: keepLines paragraph must not split on continuation page`).toBe(0);
+        expect(r.pages[2].body, `${short} lines short`).toBeGreaterThanOrEqual(4);
+      }
+    });
   });
 
   describe("lays out endnotes after the text they end", () => {
