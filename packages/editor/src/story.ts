@@ -11,7 +11,7 @@ import { schema, restoreAtomMarks } from "@essman/model";
 import { type EssmanDocument, readStory, writeStory, getMedia } from "@essman/docx";
 import type { PageGeometry } from "./stylesheet.js";
 import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
-import { clipboardSerializer } from "./clipboard.js";
+import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import { fillFields } from "./pages.js";
 import { fitTabs } from "./tabs.js";
 import { anchorFrameOf } from "./sections.js";
@@ -74,7 +74,8 @@ export class StoryEditor {
     this.view = new EditorView(this.box, {
       state: EditorState.create({ schema, doc: schema.nodes.doc.create(null, blocks), plugins: host.plugins() }),
       nodeViews: { opaque_inline: opaqueInlineView(media) },
-      clipboardSerializer: clipboardSerializer(),
+      clipboardSerializer: clipboardSerializer({ document: () => host.document(), part: () => target.part }),
+      clipboardParser: clipboardParser({ document: () => host.document(), part: () => target.part }),
       attributes: { spellcheck: "true", lang: "en", "aria-label": target.kind === "header" ? "Header" : "Footer", "data-tab-scope": host.tabScope },
       dispatchTransaction(this: EditorView, tr) {
         this.updateState(this.state.apply(tr));
