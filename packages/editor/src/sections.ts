@@ -24,7 +24,10 @@ export function documentSections(doc: PMNode, finalSectPr: XElement | undefined)
   return out;
 }
 
-/** Inline content that draws nothing: range markers and comment anchors. */
+/**
+ * Inline content that takes no space in its line: range markers and comment
+ * anchors. A comment reference still draws its mark, out of the line's flow.
+ */
 const UNSHOWN = new Set([
   "w:bookmarkStart",
   "w:bookmarkEnd",
@@ -39,7 +42,7 @@ const UNSHOWN = new Set([
   "w:moveToRangeEnd",
 ]);
 
-/** Whether an inline node draws nothing. */
+/** Whether an inline node takes no space in its line (see UNSHOWN). */
 export function isUnshown(n: PMNode): boolean {
   return n.type.name === "opaque_inline" && UNSHOWN.has((n.attrs.x as XElement).n);
 }

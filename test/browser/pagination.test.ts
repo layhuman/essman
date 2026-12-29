@@ -459,6 +459,46 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       });
     }
 
+    it("draws a comment's mark after a page break on a full line without wrapping it", async () => {
+      const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+      const lines = Array.from({ length: 17 }, (_, i) => p(`Line ${i}`, exact)).join("");
+      const comment = invisible[2][1];
+      const full = "A line that is nearly full";
+      // Narrow line 18 to its text's own width plus 2px, whatever font this
+      // machine has: less room than the mark is wide.
+      await render(page, p(full, exact));
+      const spare = await page.evaluate(() => {
+        const para = document.querySelector(".ProseMirror > p")!;
+        const range = document.createRange();
+        range.selectNodeContents(para);
+        return para.getBoundingClientRect().width - range.getBoundingClientRect().width;
+      });
+      const narrow = `<w:ind w:right="${Math.floor((spare - 2) * 15)}"/>`;
+      const r = await render(page, lines + broken(comment, full, exact + narrow) + p("After"));
+      expectAtTop(r, 18, 1);
+      const drawn = await page.evaluate(() => {
+        const para = document.querySelectorAll(".ProseMirror > p")[17];
+        const ref = para.querySelector<HTMLElement>('.essman-opaque[data-kind="commentReference"]')!;
+        ref.scrollIntoView({ block: "center" });
+        const at = ref.getBoundingClientRect();
+        const box = para.getBoundingClientRect();
+        const mark = getComputedStyle(ref, "::after");
+        return {
+          height: box.height,
+          width: parseFloat(mark.width),
+          markHeight: parseFloat(mark.height),
+          color: mark.backgroundColor,
+          // A pseudo-element is hit as its element: the mark is painted here.
+          hit: document.elementFromPoint(at.left + 3, at.top + 3) === ref,
+        };
+      });
+      expect(drawn.height).toBeCloseTo(48, 0); // one line of 36pt
+      expect(drawn.width).toBeGreaterThan(0);
+      expect(drawn.markHeight).toBeGreaterThan(0);
+      expect(drawn.color).toBe("rgb(242, 182, 0)");
+      expect(drawn.hit).toBe(true);
+    });
+
     it("still moves text after a page break to the next page, past markers", async () => {
       const after = `<w:r><w:t>Rest</w:t></w:r>`;
       for (const between of ["", ...invisible.map(([, xml]) => xml)]) {

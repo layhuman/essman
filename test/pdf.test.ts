@@ -3,6 +3,7 @@ import { inflateSync } from "node:zlib";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
 import { buildDocx, footnoteXml, footnoteRefRun } from "./build-docx.js";
 import { PdfRenderer } from "@essman/pdf";
+import { OpcPackage } from "@essman/ooxml";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium } from "./browser/harness.js";
 
@@ -59,6 +60,30 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
     expect(ws.filter((w) => /^INSIDE\d+$/.test(w.text)).length).toBe(16); // nothing lost or doubled
     const outside = ws.filter((w) => w.yMin < 72 - 2 || w.yMax > w.pageH - 72 + 2);
     expect(outside.map((w) => `p${w.page + 1} "${w.text}"`)).toEqual([]);
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("keeps page 2 at the top margin when a comment's mark follows a break on a full line", async () => {
+    const para = (t: string, pPr = "", after = "", line = 720) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${line}" w:lineRule="exact"/>${pPr}</w:pPr><w:r><w:t xml:space="preserve">${t}</w:t></w:r>${after}</w:p>`;
+    const full = "A line that is nearly full";
+    // Narrow the last line to its text's own width plus 1pt, whatever font
+    // this machine has: less room than the mark is wide.
+    const probe = words((await renderer.render(buildDocx(para(full)))).pdf);
+    const spare = 540 - Math.max(...probe.map((w) => w.xMax));
+    const narrow = `<w:ind w:right="${Math.floor((spare - 1) * 20)}"/>`;
+    // 18 lines of 36pt and one of 39pt fill the 687pt body exactly.
+    const lines = Array.from({ length: 18 }, (_, i) => para(`Line${i}`)).join("");
+    const after = `<w:r><w:br w:type="page"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    // A bottom margin smaller than a line, so a wrapped mark crosses the paper's edge.
+    const pkg = OpcPackage.fromZip(buildDocx(lines + para(full, narrow, after, 780) + para("Second")));
+    pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace(`w:bottom="1440"`, `w:bottom="660"`));
+    const { pdf, pages } = await renderer.render(pkg.toZip());
+    expect(pages).toBe(2);
+    const ws = words(pdf);
+    const first = ws.find((w) => w.text === "Line0")!;
+    const second = ws.find((w) => w.text === "Second")!;
+    expect(second.page).toBe(1);
+    // Where page 1's first line sits below its top margin.
+    expect(Math.abs(second.yMin - first.yMin)).toBeLessThan(3);
   }, 90_000);
 
   it.skipIf(!hasPdftotext())("prints each section at its own page size and orientation", async () => {
