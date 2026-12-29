@@ -355,8 +355,8 @@ export class EssmanEditor implements C.CommandHost {
       tabSheet: () => this.tabSheet(),
       pageExtents: (pages, k, sections) => this.frames?.extents(pages, k, sections) ?? { top: 0, bottom: 0 },
       notes: {
-        height: (id) => this.frames?.noteHeight(id) ?? 0,
-        separator: () => this.frames?.separatorHeight() ?? 0,
+        height: (id, g) => this.frames?.noteHeight(id, g) ?? 0,
+        separator: (g) => this.frames?.separatorHeight(g) ?? 0,
       },
       onLayout: (result) => {
         this.lastLayout = result;
