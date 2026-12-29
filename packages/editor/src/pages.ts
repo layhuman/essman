@@ -84,13 +84,13 @@ export class PageFrames {
     const d = this.host.document();
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
-    const pageNumber = parseInt(numbers[k], 10) || k + 1;
+    const { value, text } = numbers[k];
     const evenOdd = this.host.context().evenAndOddHeaders;
     return {
-      part: pickPart(infos, page.section, kind, page.sectionStart, evenOdd, pageNumber),
-      type: slotType(infos[page.section], page.sectionStart, evenOdd, pageNumber),
+      part: pickPart(infos, page.section, kind, page.sectionStart, evenOdd, value),
+      type: slotType(infos[page.section], page.sectionStart, evenOdd, value),
       section: page.section,
-      number: numbers[k],
+      number: text,
     };
   }
 
@@ -142,9 +142,9 @@ export class PageFrames {
       // Pages of different widths are centred over the page element.
       Object.assign(f.style, { top: `${page.top}px`, height: `${g.heightPt * PX}px`, width: `${g.widthPt}pt`, left: `calc(50% - ${g.widthPt / 2}pt)`, right: "auto" });
       f.replaceChildren();
-      const fields = { page: numbers[i], numPages: String(n) };
+      const fields = { page: numbers[i].text, numPages: String(n) };
       for (const kind of ["header", "footer"] as const) {
-        const part = pickPart(infos, page.section, kind, page.sectionStart, ctx.evenAndOddHeaders, parseInt(numbers[i], 10) || i + 1);
+        const part = pickPart(infos, page.section, kind, page.sectionStart, ctx.evenAndOddHeaders, numbers[i].value);
         if (!part) continue;
         const box = this.surface.ownerDocument.createElement("div");
         box.className = `essman-hf essman-${kind}`;
@@ -248,7 +248,7 @@ export class PageFrames {
     const page = pages[k];
     const g = page.geometry;
     const numbers = pageNumbers({ pages: pages.slice(0, k + 1), footnotes: [], sections, spacers: [] }, infos);
-    const pageNumber = parseInt(numbers[k], 10) || k + 1;
+    const pageNumber = numbers[k].value;
     const sectPr = infos[page.section]?.sectPr;
     const mar = (sectPr?.c ?? []).find((c): c is XElement => typeof c !== "string" && c.n === "w:pgMar");
     const out = { top: 0, bottom: 0 };
@@ -433,9 +433,12 @@ function pickPart(infos: SectionInfo[], section: number, kind: "header" | "foote
   return undefined;
 }
 
-/** Displayed page numbers, honouring w:pgNumType start and format per section. */
-function pageNumbers(layout: LayoutResult, infos: SectionInfo[]): string[] {
-  const out: string[] = [];
+/**
+ * Page numbers, honouring w:pgNumType start and format per section: the number
+ * itself (which decides odd or even, as in Word) and the text shown.
+ */
+function pageNumbers(layout: LayoutResult, infos: SectionInfo[]): { value: number; text: string }[] {
+  const out: { value: number; text: string }[] = [];
   let n = 0;
   layout.pages.forEach((p, i) => {
     // Sections that started in the middle of the page before count from their
@@ -447,7 +450,7 @@ function pageNumbers(layout: LayoutResult, infos: SectionInfo[]): string[] {
     const info = infos[p.section];
     if (p.sectionStart && info?.pageNumberStart !== undefined) n = info.pageNumberStart;
     else n++;
-    out.push(formatNumber(n, info?.pageNumberFormat ?? "decimal"));
+    out.push({ value: n, text: formatNumber(n, info?.pageNumberFormat ?? "decimal") });
   });
   return out;
 }
