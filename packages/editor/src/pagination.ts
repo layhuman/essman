@@ -72,8 +72,20 @@ export interface Spacer {
    * instead (from the third value to the second, split at the paper edge).
    */
   zones?: number[];
+  /**
+   * "clip": the header rows (positions) repeated above each continuation of a
+   * split row, and where each copy starts (CSS px from the table's top). A row
+   * cannot hold them, so they are drawn as tables of their own over the room
+   * left above the continued lines.
+   */
+  headers?: SplitHeader[];
   /** "fit": its spacing, borders and line do not fit, so they are dropped. */
   flat?: boolean;
+}
+
+export interface SplitHeader {
+  top: number;
+  rows: number[];
 }
 
 export interface PageInfo {
@@ -141,7 +153,12 @@ export function paginationPlugin(host: PaginationHost): Plugin<PluginState> {
         // Keep spacers in place until the next layout pass, to avoid flicker.
         const spacers = old.spacers
           // A "fit" belongs to the node after `pos`, so it moves with what is inserted before it.
-          .map((s) => ({ ...s, pos: tr.mapping.map(s.pos, s.kind === "fit" ? 1 : -1), repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)) }))
+          .map((s) => ({
+            ...s,
+            pos: tr.mapping.map(s.pos, s.kind === "fit" ? 1 : -1),
+            repeat: s.repeat?.map((r) => tr.mapping.map(r, 1)),
+            headers: s.headers?.map((h) => ({ ...h, rows: h.rows.map((r) => tr.mapping.map(r, 1)) })),
+          }))
           .filter((s) => s.pos > 0 && s.pos < state.doc.content.size && (s.kind !== "fit" || carriable(state.doc.nodeAt(s.pos))));
         return { spacers, deco: spacerDecorations(state.doc, spacers), refreshes };
       },
@@ -172,13 +189,9 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     el.style.height = `${h}px`;
     return el;
   };
-  const clips = new Map<number, number[]>();
+  const clips = clipsByTable(spacers);
   for (const s of spacers) {
-    if (s.pos > doc.content.size) continue;
-    if (s.kind === "clip") {
-      clips.set(s.pos, [...(clips.get(s.pos) ?? []), ...(s.zones ?? [])]);
-      continue;
-    }
+    if (s.pos > doc.content.size || s.kind === "clip") continue;
     const h = s.height.toFixed(2);
     if (s.kind === "fit") {
       const node = doc.nodeAt(s.pos);
@@ -213,7 +226,8 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
       });
     }
   }
-  for (const [pos, zones] of clips) {
+  for (const [pos, { zones, headers }] of clips) {
+    if (pos > doc.content.size) continue;
     const node = doc.nodeAt(pos);
     if (node?.type.name !== "table" || !zones.length) continue;
     const stops = ["#000 0"];
@@ -238,9 +252,121 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
         box.appendChild(c);
       }
       return box;
-    }, { side: -1, key, ignoreSelection: true, marks: [] }));
+      // After a block spacer before the table (side -1): zones count from the table's top.
+    }, { side: -0.6, key, ignoreSelection: true, marks: [] }));
+    if (!headers.length) continue;
+    // Keyed on the header rows' content, so edits refresh the copies; they are
+    // filled in once the table is drawn (see fillSplitHeaders).
+    const content = headers.map((h) => `${h.top.toFixed(1)}:${rowsHash(doc, h.rows)}`).join(",");
+    decos.push(Decoration.widget(pos, () => {
+      const box = document.createElement("div");
+      box.className = "essman-split-headers";
+      box.setAttribute("contenteditable", "false");
+      box.setAttribute("aria-hidden", "true");
+      return box;
+    }, { side: -0.5, key: `split:${content}`, ignoreSelection: true, marks: [] }));
   }
   return DecorationSet.create(doc, decos);
+}
+
+/** The clip zones and split-row headers of each table (by position) with a split row. */
+function clipsByTable(spacers: Spacer[]): Map<number, { zones: number[]; headers: SplitHeader[] }> {
+  const out = new Map<number, { zones: number[]; headers: SplitHeader[] }>();
+  for (const s of spacers) {
+    if (s.kind !== "clip") continue;
+    const c = out.get(s.pos) ?? { zones: [], headers: [] };
+    c.zones.push(...(s.zones ?? []));
+    c.headers.push(...(s.headers ?? []));
+    out.set(s.pos, c);
+  }
+  return out;
+}
+
+/**
+ * The positions in `rows` that still hold a table row: until the next pass, an
+ * edit can leave a mapped position on something else.
+ */
+function rowPositions(doc: PMNode, rows: number[]): number[] {
+  return rows.filter((r) => r < doc.content.size && doc.nodeAt(r)?.type.name === "table_row");
+}
+
+function rowsHash(doc: PMNode, rows: number[]): string {
+  return hashString(rowPositions(doc, rows).map((r) => JSON.stringify(doc.nodeAt(r))).join());
+}
+
+/**
+ * Draw the header copies above split rows. Their columns are those the real
+ * header rows have on screen (body rows can widen a column of an auto-width
+ * table), so this runs after the table is drawn, and again after each pass.
+ * A copy is rebuilt only when something changed: a new picture element loads
+ * again, which schedules another pass.
+ */
+function fillSplitHeaders(view: EditorView, spacers: Spacer[]) {
+  const doc = view.state.doc;
+  for (const [pos, { headers }] of clipsByTable(spacers)) {
+    if (!headers.length || pos >= doc.content.size) continue;
+    const table = view.nodeDOM(pos) as HTMLElement | null;
+    if (!table || table.nodeName !== "TABLE") continue;
+    let box = table.previousElementSibling as HTMLElement | null;
+    // Only among the table's own widgets: further back is an earlier table's box.
+    while (box && box.classList.contains("ProseMirror-widget") && !box.classList.contains("essman-split-headers")) box = box.previousElementSibling as HTMLElement | null;
+    if (!box?.classList.contains("essman-split-headers")) continue;
+    // Moves with the table when print shifts blocks into their pages (see stampRuns).
+    if (!box.hasAttribute("data-essman-run")) {
+      for (const name of ["--es-l", "--es-r"]) {
+        const v = table.style.getPropertyValue(name);
+        if (v) box.style.setProperty(name, v);
+        else box.style.removeProperty(name);
+      }
+    }
+    const scale = screenScale(view.dom as HTMLElement, view.dom.getBoundingClientRect());
+    const tableRect = table.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    const shown = headers.map((h) => ({ ...h, rows: rowPositions(doc, h.rows) })).filter((h) => h.rows.length);
+    const copies = shown.map((h) => {
+      const cells = h.rows.map((r) => [...((view.nodeDOM(r) as HTMLElement | null)?.children ?? [])].map((td) => td.getBoundingClientRect()));
+      // The column edges: every edge of a header cell.
+      const edges: number[] = [];
+      for (const x of cells.flat().filter((r) => r.width > 0).flatMap((r) => [r.left, r.right]).sort((a, b) => a - b)) {
+        if (!edges.length || x - edges[edges.length - 1] > 1) edges.push(x);
+      }
+      const column = (x: number) => edges.reduce((best, e, i) => (Math.abs(e - x) < Math.abs(edges[best] - x) ? i : best), 0);
+      return {
+        rows: h.rows,
+        top: ((tableRect.top - boxRect.top) / scale + h.top).toFixed(2),
+        left: ((tableRect.left - boxRect.left) / scale).toFixed(2),
+        width: (tableRect.width / scale).toFixed(2),
+        cols: edges.slice(1).map((e, i) => ((e - edges[i]) / scale).toFixed(2)),
+        spans: cells.map((row) => row.map((r) => Math.max(1, column(r.right) - column(r.left)))),
+      };
+    });
+    const signature = JSON.stringify([copies, rowsHash(doc, headers.flatMap((h) => h.rows)), table.getAttribute("data-tstyle"), table.getAttribute("style")?.replace(/(-webkit-)?mask-image:[^;]*;?/g, "")]);
+    if (box.dataset.signature === signature) continue;
+    box.dataset.signature = signature;
+    box.replaceChildren(...copies.map((c) => splitHeaderTable(view, table, c)));
+  }
+}
+
+function splitHeaderTable(view: EditorView, src: HTMLElement, c: { rows: number[]; top: string; left: string; width: string; cols: string[]; spans: number[][] }): HTMLElement {
+  const table = document.createElement("table");
+  table.className = "essman-table essman-split-header-table";
+  const style = src.getAttribute("data-tstyle");
+  if (style !== null) table.setAttribute("data-tstyle", style);
+  // Borders and cell margins (see documentCss).
+  for (const name of Array.from(src.style)) {
+    if (name.startsWith("--tb-") || name.startsWith("--tc-")) table.style.setProperty(name, src.style.getPropertyValue(name));
+  }
+  Object.assign(table.style, { top: `${c.top}px`, left: `${c.left}px`, width: `${c.width}px`, tableLayout: "fixed" });
+  const colgroup = table.appendChild(document.createElement("colgroup"));
+  for (const w of c.cols) colgroup.appendChild(document.createElement("col")).style.width = `${w}px`;
+  const body = table.appendChild(document.createElement("tbody"));
+  c.rows.forEach((pos, i) => {
+    const tr = repeatedRow(view, pos);
+    [...tr.children].forEach((td, j) => ((td as HTMLTableCellElement).colSpan = c.spans[i][j] ?? 1));
+    for (const el of tr.querySelectorAll(".essman-spacer")) el.remove();
+    body.appendChild(tr);
+  });
+  return table;
 }
 
 /** Whether `node` is a paragraph that can be carried over a page break (see paginate). */
@@ -257,7 +383,7 @@ function spacingAndBordersPt(pPr: PropList): number {
 /** A non-editable copy of the table row at `pos`, as rendered. */
 function repeatedRow(view: EditorView, pos: number): HTMLElement {
   const src = view.nodeDOM(pos) as HTMLElement | null;
-  const tr = (src?.cloneNode(true) as HTMLElement | undefined) ?? document.createElement("tr");
+  const tr = src?.nodeName === "TR" ? (src.cloneNode(true) as HTMLElement) : document.createElement("tr");
   tr.classList.add("essman-repeat-header");
   tr.setAttribute("contenteditable", "false");
   tr.setAttribute("aria-hidden", "true");
@@ -341,6 +467,8 @@ class PaginationView {
     this.view = view;
     const state = paginationKey.getState(view.state);
     const before = paginationKey.getState(prev);
+    // Redrawn header copies are empty until filled; do it before the next paint.
+    if (state && state.deco !== before?.deco) fillSplitHeaders(view, state.spacers);
     const changed = view.state.doc !== prev.doc || state?.refreshes !== before?.refreshes;
     if (changed) this.dirty = true;
     // Our own removal of the spacers, inside a pass.
@@ -412,6 +540,8 @@ class PaginationView {
       changed = !sameSpacers(paginationKey.getState(this.view.state)?.spacers ?? [], result.spacers);
       // Before the scroll is restored and before onLayout, which measures the spaced document.
       if (changed) this.setSpacers(result.spacers);
+      // Unchanged spacers: the columns may still have changed.
+      else fillSplitHeaders(this.view, result.spacers);
     } finally {
       restoreScroll?.();
     }
@@ -445,10 +575,15 @@ function sameZones(a: number[] | undefined, b: number[] | undefined): boolean {
   return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 0.5);
 }
 
+function sameHeaders(a: SplitHeader[] | undefined, b: SplitHeader[] | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.length === b.length && a.every((h, i) => Math.abs(h.top - b[i].top) <= 0.5 && String(h.rows) === String(b[i].rows));
+}
+
 function sameSpacers(a: Spacer[], b: Spacer[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols || a[i].flat !== b[i].flat || String(a[i].repeat ?? "") !== String(b[i].repeat ?? "") || !sameZones(a[i].zones, b[i].zones)) return false;
+    if (a[i].pos !== b[i].pos || a[i].kind !== b[i].kind || Math.abs(a[i].height - b[i].height) > 0.5 || Math.abs((a[i].tail ?? 0) - (b[i].tail ?? 0)) > 0.5 || a[i].cols !== b[i].cols || a[i].flat !== b[i].flat || String(a[i].repeat ?? "") !== String(b[i].repeat ?? "") || !sameZones(a[i].zones, b[i].zones) || !sameHeaders(a[i].headers, b[i].headers)) return false;
   }
   return true;
 }
@@ -489,6 +624,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 
   // Existing spacers, to convert measurements to natural coordinates.
   const existing = [...pm.querySelectorAll<HTMLElement>(".essman-spacer, .essman-repeat-header")]
+    // Header copies above split rows are drawn out of flow: they push nothing down.
+    .filter((el) => !el.closest(".essman-split-headers"))
     .map((el) => {
       const r = el.getBoundingClientRect();
       return { top: r.top - pmRect.top, h: r.height };
@@ -670,12 +807,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     } else {
       const own = refsIn(u, u.pos, u.end);
       if (bottom > limitWith(k, own) + EPS) {
-        // Header rows cannot be repeated inside a split row: in tables with
-        // header rows, a row that fits on a page moves rather than splits.
-        const hs = u.header;
-        const headerH = hs?.length ? hs[hs.length - 1].doms.at(-1)!.getBoundingClientRect().bottom - hs[0].doms[0].getBoundingClientRect().top : 0;
-        const fitsPage = bottom - top <= bodyEnd(k) - pageStart(k) - headerH;
-        if (!(u.header?.length && fitsPage && top > pageStart(k) + EPS) && splitRow(u, top, bottom)) {
+        if (splitRow(u, top, bottom)) {
           // split in place
         } else if (top > pageStart(k) + EPS) {
           moveWhole(i, top);
@@ -728,8 +860,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
    * Split a table row across pages (unless w:cantSplit): in each cell, the
    * first line below the page's body moves to the next page's body, and so on
    * for rows taller than a page. Returns false (and changes nothing) when no
-   * cell keeps a line on the current page. Header rows are not repeated above
-   * the continuation of a split row.
+   * cell keeps a line on the current page. The table's header rows are
+   * repeated above each continuation, unless they would fill the page.
    */
   function splitRow(u: Unit, top: number, bottom: number, atPageTop = false): boolean {
     if (u.doms.length !== 1 || onOff(u.node.attrs.trPr as PropList | null, "w:cantSplit") === true) return false;
@@ -767,6 +899,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
           const b = rel(pc.dom.getBoundingClientRect().bottom) + offset + c.shift;
           if (b <= limit + EPS) continue;
           if (t >= next - EPS) return false;
+          // Taller than the room on a continuation page: it overflows there.
+          if (c.cuts.length && t <= prevStart + EPS) continue;
           const h = next - t;
           spacers.push({ pos: pc.pos, kind: "block", height: h / scale });
           c.cuts.push({ pos: pc.pos, page: k });
@@ -803,14 +937,20 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       }
       return false;
     };
+    const splitHeaders: SplitHeader[] = [];
+    /** Where the row's content starts on page k. */
+    let curStart = atPageTop ? top : pageStart(k);
     for (let guard = 0; guard < 100; guard++) {
       const limit = limitWith(k);
       if (!cells.some((c) => contentBottom(c) + c.shift > limit + EPS)) break;
       const edge = paperEnd(k);
-      const prevStart = pageStart(k);
+      const prevStart = curStart;
       const wasNewSection = newSection;
       newPage(true);
-      const next = pageStart(k);
+      let rep = headerFor(u);
+      if (rep && bodyEnd(k) - pageStart(k) - rep.height <= EPS) rep = null;
+      const next = pageStart(k) + (rep?.height ?? 0);
+      curStart = next;
       let any = false;
       for (const c of cells) any = cut(c, limit, next, edge, prevStart) || any;
       /** Whether some of cell c's content stays on the first page. */
@@ -829,8 +969,16 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         newSection = wasNewSection;
         return false;
       }
-      if (!any) break;
+      if (!any) {
+        k--;
+        pages.pop();
+        ext.length = Math.min(ext.length, k + 1);
+        newSection = wasNewSection;
+        if (guard === 0) return true;
+        break;
+      }
       zones.push(limit, next, bodyEnd(k - 1), edge);
+      if (rep) splitHeaders.push({ top: pageStart(k), rows: rep.rows });
     }
     if (k === k0) return false;
     // The row grows by the cells' spacers; what follows moves down by as much.
@@ -843,7 +991,10 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     }
     splitRefs.add(u);
     const tableTop = u.table ? tableTops.get(u.table.pos) : undefined;
-    if (u.table && tableTop !== undefined) spacers.push({ pos: u.table.pos, kind: "clip", height: 0, zones: zones.map((z) => (z - tableTop) / scale) });
+    if (u.table && tableTop !== undefined) {
+      const headers = splitHeaders.map((h) => ({ top: (h.top - tableTop) / scale, rows: h.rows }));
+      spacers.push({ pos: u.table.pos, kind: "clip", height: 0, zones: zones.map((z) => (z - tableTop) / scale), ...(headers.length && { headers }) });
+    }
     return true;
   }
 

@@ -175,7 +175,7 @@ reproduction.
 Known gaps in the page layout today:
 
 - Floating pictures positioned relative to the page edge, and new tables and pictures sized to the text width, use the last section's page size and margins, even in sections with another size.
-- Table rows split across pages between lines, and header rows repeat on each page a table continues to, but not above the continuation of a split row (so in tables with header rows, a row that fits on a page moves to the next page instead of splitting). Vertically merged rows are never split, and widow/orphan control does not apply inside cells.
+- Table rows split across pages between lines, and header rows repeat on each page a table continues to. Vertically merged rows are never split, and widow/orphan control does not apply inside cells.
 - Footnotes are laid out at the bottom of the page that references them, numbered with the document's format and restart setting, but a long note is never continued onto the next page, per-page numbering restart is not applied, and endnotes are numbered but not yet shown at the end of the document. Notes are displayed, not yet editable.
 - Headers and footers are edited as a whole part in collaboration: edits sync when typed, but two people editing the same header at once overwrite each other rather than merge. There is no option yet to switch "different first page" or "different odd and even pages" on or off (existing ones are editable).
 - Multiple text columns are not laid out.

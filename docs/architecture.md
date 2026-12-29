@@ -179,6 +179,14 @@ Tables continue across pages the way Word's do:
   do not run through the margins and the gap. Chromium paints a mask again on
   each printed fragment, so print turns the mask off and lays white covers over
   those margin bands instead.
+- Header rows also repeat above each continuation of a split row. A row cannot
+  hold other rows, so the continued lines start lower by the header's height,
+  the mask and covers hide the split row in that band too, and the copies are
+  drawn there as separate, non-editable tables in an out-of-flow box before the
+  table. They take their column widths from the header cells as drawn, which
+  body rows can widen, so they are filled in after the table is rendered and
+  checked again after each pass. A header that would fill the page is not
+  repeated.
 
 Each page's body starts below its header when the header reaches past the
 top margin (`PageFrames.extents`: header distance + measured header height,
