@@ -8,7 +8,7 @@
  * included, the control itself never (stylesheet.ts).
  */
 import type { Node as PMNode } from "prosemirror-model";
-import { getProp, type PropList, type XElement } from "@essman/ooxml";
+import { attr, getProp, type PropList, type XElement } from "@essman/ooxml";
 import type { AnchorFrame } from "@essman/model";
 import { sectionGeometry, type PageGeometry } from "./stylesheet.js";
 
@@ -25,8 +25,9 @@ export function documentSections(doc: PMNode, finalSectPr: XElement | undefined)
 }
 
 /**
- * Inline content that takes no space in its line: range markers and comment
- * anchors. A comment reference still draws its mark, out of the line's flow.
+ * Inline content that takes no space in its line: range markers, comment
+ * anchors and soft hyphens (drawn as nothing). A comment reference still draws
+ * its mark, out of the line's flow. A field's end is unshown too (isUnshown).
  */
 const UNSHOWN = new Set([
   "w:bookmarkStart",
@@ -40,11 +41,23 @@ const UNSHOWN = new Set([
   "w:moveFromRangeEnd",
   "w:moveToRangeStart",
   "w:moveToRangeEnd",
+  "w:customXmlInsRangeStart",
+  "w:customXmlInsRangeEnd",
+  "w:customXmlDelRangeStart",
+  "w:customXmlDelRangeEnd",
+  "w:customXmlMoveFromRangeStart",
+  "w:customXmlMoveFromRangeEnd",
+  "w:customXmlMoveToRangeStart",
+  "w:customXmlMoveToRangeEnd",
+  "w:softHyphen",
 ]);
 
 /** Whether an inline node takes no space in its line (see UNSHOWN). */
 export function isUnshown(n: PMNode): boolean {
-  return n.type.name === "opaque_inline" && UNSHOWN.has((n.attrs.x as XElement).n);
+  if (n.type.name !== "opaque_inline") return false;
+  const x = n.attrs.x as XElement;
+  // Only a field's end: the rest of a field leads to its result, which shows.
+  return UNSHOWN.has(x.n) || (x.n === "w:fldChar" && attr(x, "w:fldCharType") === "end");
 }
 
 /**
