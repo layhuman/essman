@@ -3,9 +3,12 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
-import { OpcPackage, NumberingTracker, parseNumbering, el, REL_TYPES } from "@essman/ooxml";
+import { OpcPackage, NumberingTracker, parseNumbering, el, attr, findDeep, REL_TYPES, NS, CT, type XElement } from "@essman/ooxml";
 import { schema, restoreAtomMarks, safeLinkTarget, atom } from "@essman/model";
-import { importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory, addMedia, getMedia } from "@essman/docx";
+import {
+  importDocx, exportDocx, exportPackage, createDocument, readStory, writeStory,
+  addMedia, getMedia, loadContext, sectionInfo, withStoryReference, setFinalSectPr,
+} from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { canonicalize } from "./canonical.js";
 import { buildDocx } from "./build-docx.js";
@@ -237,6 +240,194 @@ describe("export after editing", () => {
     // The block control comes first: the later opaque block keeps its id.
     const xml2 = exportPackage({ ...createDocument(), doc: schema.nodes.doc.create(null, [control, opaque]) }).getText("word/document.xml")!;
     expect([...xml2.matchAll(/<w:id w:val="(-?\d+)"\/>/g)].map((m) => m[1])).toEqual(["7", "7"]);
+  });
+
+  describe("declares missing XML namespaces on written parts (GH-52)", () => {
+    const DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const untouchedFooterXml = `${DECL}\n<w:ftr xmlns:w="${NS.w}"><!-- untouched bytes --><w:p><w:r><w:t>keep me</w:t></w:r></w:p></w:ftr>`;
+
+    function minimalDocx(): Uint8Array {
+      const pkg = createDocument().pkg;
+      pkg.setText(
+        "word/document.xml",
+        `${DECL}<w:document xmlns:w="${NS.w}"><w:body><w:p><w:r><w:t>body</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
+      );
+      pkg.setText("word/header1.xml", `${DECL}<w:hdr xmlns:w="${NS.w}"><w:p><w:r><w:t>header</w:t></w:r></w:p></w:hdr>`);
+      pkg.ensureContentType("word/header1.xml", CT.header);
+      pkg.setText("word/footer1.xml", `${DECL}<w:ftr xmlns:w="${NS.w}"><w:p><w:r><w:t>footer</w:t></w:r></w:p></w:ftr>`);
+      pkg.ensureContentType("word/footer1.xml", CT.footer);
+      pkg.setText("word/footer2.xml", untouchedFooterXml);
+      pkg.ensureContentType("word/footer2.xml", CT.footer);
+      return pkg.toZip();
+    }
+
+    function pictureNode(rId: string) {
+      const cx = "952500";
+      const cy = "952500";
+      const x = el("w:drawing", null, [
+        el("wp:inline", { distT: "0", distB: "0", distL: "0", distR: "0" }, [
+          el("wp:extent", { cx, cy }),
+          el("wp:docPr", { id: "1", name: "Picture 1" }),
+          el("a:graphic", { "xmlns:a": NS.a }, [
+            el("a:graphicData", { uri: NS.pic }, [
+              el("pic:pic", { "xmlns:pic": NS.pic }, [
+                el("pic:nvPicPr", null, [el("pic:cNvPr", { id: "0", name: "image.png" }), el("pic:cNvPicPr")]),
+                el("pic:blipFill", null, [el("a:blip", { "r:embed": rId }), el("a:stretch", null, [el("a:fillRect")])]),
+                el("pic:spPr", null, [
+                  el("a:xfrm", null, [el("a:off", { x: "0", y: "0" }), el("a:ext", { cx, cy })]),
+                  el("a:prstGeom", { prst: "rect" }, [el("a:avLst")]),
+                ]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]);
+      return atom("opaque_inline", { x, para: false }, []);
+    }
+
+    function firstEmbedId(doc: ReturnType<typeof readStory>): string | undefined {
+      let id: string | undefined;
+      doc.descendants((n) => {
+        if (n.type.name === "opaque_inline") {
+          const blip = findDeep(n.attrs.x as XElement, "a:blip");
+          if (blip) id ??= attr(blip, "r:embed");
+        }
+        return id === undefined;
+      });
+      return id;
+    }
+
+    it("exports and reopens a picture inserted into a header declaring only xmlns:w", () => {
+      const base = minimalDocx();
+      const untouchedBefore = OpcPackage.fromZip(base).getBytes("word/footer2.xml")!;
+      const d = importDocx(base);
+      const hdrBytes = new Uint8Array([40, 50, 60]);
+
+      const hdrRid = addMedia(d, hdrBytes, "png", "word/header1.xml");
+      const hdrDoc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, [pictureNode(hdrRid)])]);
+      d.pkg.setXml("word/header1.xml", writeStory(hdrDoc, d.pkg, "word/header1.xml"));
+
+      const reopened = importDocx(exportDocx(d));
+      const reopenedHdr = readStory(reopened.pkg, "word/header1.xml");
+      const embed = firstEmbedId(reopenedHdr);
+      expect(embed).toBe(hdrRid);
+      expect(getMedia(reopened, embed!, "word/header1.xml")?.bytes).toEqual(hdrBytes);
+      expect(reopened.pkg.getXml("word/header1.xml")!.root.a).toEqual({
+        "xmlns:w": NS.w,
+        "xmlns:wp": NS.wp,
+        "xmlns:r": NS.r,
+      });
+      expect(Buffer.from(reopened.pkg.getBytes("word/footer2.xml")!).equals(Buffer.from(untouchedBefore))).toBe(true);
+    });
+
+    it("exports and reopens a picture inserted into a footer declaring only xmlns:w", () => {
+      const base = minimalDocx();
+      const untouchedBefore = OpcPackage.fromZip(base).getBytes("word/footer2.xml")!;
+      const d = importDocx(base);
+      const ftrBytes = new Uint8Array([70, 80, 90]);
+
+      const ftrRid = addMedia(d, ftrBytes, "png", "word/footer1.xml");
+      const ftrDoc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, [pictureNode(ftrRid)])]);
+      d.pkg.setXml("word/footer1.xml", writeStory(ftrDoc, d.pkg, "word/footer1.xml"));
+
+      const reopened = importDocx(exportDocx(d));
+      const reopenedFtr = readStory(reopened.pkg, "word/footer1.xml");
+      const embed = firstEmbedId(reopenedFtr);
+      expect(embed).toBe(ftrRid);
+      expect(getMedia(reopened, embed!, "word/footer1.xml")?.bytes).toEqual(ftrBytes);
+      expect(reopened.pkg.getXml("word/footer1.xml")!.root.a).toEqual({
+        "xmlns:w": NS.w,
+        "xmlns:wp": NS.wp,
+        "xmlns:r": NS.r,
+      });
+      expect(Buffer.from(reopened.pkg.getBytes("word/footer2.xml")!).equals(Buffer.from(untouchedBefore))).toBe(true);
+    });
+
+    it("exports and reopens a picture inserted into a body declaring only xmlns:w", () => {
+      const base = minimalDocx();
+      const untouchedBefore = OpcPackage.fromZip(base).getBytes("word/footer2.xml")!;
+      const d = importDocx(base);
+      const bodyBytes = new Uint8Array([10, 20, 30]);
+
+      const bodyRid = addMedia(d, bodyBytes, "png");
+      const bodyDoc = schema.nodes.doc.create(null, [schema.nodes.paragraph.create(null, [pictureNode(bodyRid)])]);
+
+      const reopened = importDocx(exportDocx({ ...d, doc: bodyDoc }));
+      const embed = firstEmbedId(reopened.doc);
+      expect(embed).toBe(bodyRid);
+      expect(getMedia(reopened, embed!)?.bytes).toEqual(bodyBytes);
+      expect(reopened.pkg.getXml("word/document.xml")!.root.a).toEqual({
+        "xmlns:w": NS.w,
+        "xmlns:wp": NS.wp,
+        "xmlns:r": NS.r,
+      });
+      expect(Buffer.from(reopened.pkg.getBytes("word/footer2.xml")!).equals(Buffer.from(untouchedBefore))).toBe(true);
+    });
+
+    function linksIn(doc: ReturnType<typeof readStory>): string[] {
+      const out: string[] = [];
+      doc.descendants((n) => {
+        const m = n.marks.find((mk) => mk.type.name === "link" && mk.attrs.href);
+        if (m) out.push(m.attrs.href as string);
+        return true;
+      });
+      return out;
+    }
+
+    it("exports and reopens a hyperlink added in a body declaring only xmlns:w", () => {
+      const dBody = importDocx(minimalDocx());
+      const bodyLink = schema.marks.link.create({ href: "https://example.com/body" });
+      const bodyDoc = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("body link", [bodyLink])]),
+      ]);
+      const reopenedBody = importDocx(exportDocx({ ...dBody, doc: bodyDoc }));
+      expect(linksIn(reopenedBody.doc)).toEqual(["https://example.com/body"]);
+    });
+
+    it("exports and reopens a hyperlink added in a header declaring only xmlns:w", () => {
+      const dHdr = importDocx(minimalDocx());
+      const hdrLink = schema.marks.link.create({ href: "https://example.com/header" });
+      const hdrDoc = schema.nodes.doc.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("header link", [hdrLink])]),
+      ]);
+      dHdr.pkg.setXml("word/header1.xml", writeStory(hdrDoc, dHdr.pkg, "word/header1.xml"));
+      const reopenedHdr = importDocx(exportDocx(dHdr));
+      expect(linksIn(readStory(reopenedHdr.pkg, "word/header1.xml"))).toEqual(["https://example.com/header"]);
+    });
+
+    it("declares xmlns:r when setFinalSectPr adds a header reference to a minimal document.xml", () => {
+      const d = importDocx(minimalDocx());
+      const untouchedBefore = d.pkg.getBytes("word/footer2.xml")!;
+      const hdrRelId = d.pkg.addRelationship(d.mainPart, REL_TYPES.header, "header1.xml");
+      const sectPr = withStoryReference(loadContext(d).sectPr, "header", "default", hdrRelId);
+      setFinalSectPr(d, sectPr);
+
+      const reopened = importDocx(exportDocx(d));
+      expect(sectionInfo(reopened, loadContext(reopened).sectPr).headers.default).toBe("word/header1.xml");
+      expect(reopened.pkg.getXml(reopened.mainPart)!.root.a).toEqual({
+        "xmlns:w": NS.w,
+        "xmlns:r": NS.r,
+      });
+      expect(Buffer.from(reopened.pkg.getBytes("word/footer2.xml")!).equals(Buffer.from(untouchedBefore))).toBe(true);
+    });
+
+    it("adds no extra root attributes to an unedited valid document (including xml:space and local xmlns:*)", () => {
+      const d = importDocx(minimalDocx());
+      // Include xml:space="preserve" and locally-scoped xmlns:a on a descendant.
+      d.pkg.setText(
+        "word/document.xml",
+        `${DECL}<w:document xmlns:w="${NS.w}"><w:body><w:p><w:r><w:t xml:space="preserve"> spaced </w:t></w:r><w:r><a:graphic xmlns:a="${NS.a}"><a:graphicData uri="urn:test"/></a:graphic></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`,
+      );
+      const fresh = importDocx(d.pkg.toZip());
+      const exported = exportPackage(fresh);
+      expect(exported.getXml(fresh.mainPart)!.root.a).toEqual({ "xmlns:w": NS.w });
+
+      // Legal agreement sample also gets no extra root attributes.
+      const samplePkg = OpcPackage.fromZip(legalAgreementDocx());
+      const origAttrs = { ...samplePkg.getXml("word/document.xml")!.root.a };
+      const roundTripped = exportPackage(importDocx(legalAgreementDocx()));
+      expect(roundTripped.getXml("word/document.xml")!.root.a).toEqual(origAttrs);
+    });
   });
 });
 

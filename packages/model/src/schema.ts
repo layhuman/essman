@@ -29,15 +29,26 @@ function dataAttrs(attrs: Record<string, unknown>): Record<string, string> {
   return clipboardMode ? { "data-essman": JSON.stringify(attrs) } : {};
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** The `data-essman` object. Pasted HTML is untrusted, so any other JSON is ignored. */
 function readData(dom: HTMLElement | string): Record<string, unknown> | null {
   if (typeof dom === "string") return null;
   const raw = dom.getAttribute("data-essman");
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    const v: unknown = JSON.parse(raw);
+    return isObject(v) ? v : null;
   } catch {
     return null;
   }
+}
+
+/** `data-essman` of kept-verbatim content: only data that has the element itself. */
+function readOpaque(dom: HTMLElement | string): Record<string, unknown> | false {
+  const d = readData(dom);
+  const x = d?.x;
+  return d && isObject(x) && typeof x.n === "string" ? d : false;
 }
 
 const style = (d: CssDecls): Record<string, string> => {
@@ -218,7 +229,7 @@ const nodes: Record<string, NodeSpec> = {
     atom: true,
     selectable: true,
     attrs: { x: {} },
-    parseDOM: [{ tag: "div[data-essman]", getAttrs: (dom) => readData(dom) ?? false }],
+    parseDOM: [{ tag: "div[data-essman]", getAttrs: (dom) => readOpaque(dom) }],
     toDOM(node): DOMOutputSpec {
       const x = node.attrs.x as XElement;
       const text = textContent(x).trim();
@@ -258,7 +269,7 @@ const nodes: Record<string, NodeSpec> = {
     inline: true,
     atom: true,
     attrs: { x: {}, para: { default: false }, m: { default: null } },
-    parseDOM: [{ tag: "span.essman-opaque", getAttrs: (dom) => readData(dom) ?? false }],
+    parseDOM: [{ tag: "span.essman-opaque", getAttrs: (dom) => readOpaque(dom) }],
     toDOM(node): DOMOutputSpec {
       const x = node.attrs.x as XElement;
       return ["span", { class: "essman-opaque", "data-kind": opaqueLabel(x), contenteditable: "false", ...dataAttrs(node.attrs) }, opaqueInlineText(x)];
@@ -340,7 +351,15 @@ const marks: Record<string, MarkSpec> = {
   run: {
     attrs: { rPr: {} },
     parseDOM: [
-      { tag: "span[data-essman]", getAttrs: (dom) => readData(dom) ?? false },
+      // Mark rules are tried before node rules, and atoms are spans with
+      // `data-essman` too: take run data only.
+      {
+        tag: "span[data-essman]",
+        getAttrs: (dom) => {
+          const d = readData(dom);
+          return d && Array.isArray(d.rPr) ? d : false;
+        },
+      },
       { tag: "strong", getAttrs: () => ({ rPr: [{ n: "w:b" }] }) },
       { tag: "b", getAttrs: () => ({ rPr: [{ n: "w:b" }] }) },
       { tag: "em", getAttrs: () => ({ rPr: [{ n: "w:i" }] }) },

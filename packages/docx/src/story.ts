@@ -5,6 +5,7 @@
 import { type XElement, CT, REL_TYPES, ROOT_NS_ATTRS, SECTPR_ORDER, SETTINGS_ORDER, parseXml, child, elements, el, setProp, removeProp } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
 import type { HeaderFooterType } from "./context.js";
+import { ensureNamespaces } from "./namespaces.js";
 
 export type StoryKind = "header" | "footer";
 
@@ -94,5 +95,6 @@ export function setFinalSectPr(d: EssmanDocument, sectPr: XElement): void {
   if (last && typeof last !== "string" && last.n === "w:sectPr") kids[i] = sectPr;
   else kids.push(sectPr);
   body.c = kids;
+  ensureNamespaces(xml.root);
   d.pkg.setXml(d.mainPart, xml);
 }

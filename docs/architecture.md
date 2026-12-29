@@ -103,7 +103,16 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   pictures take the width of the section at the cursor, or of the page whose
   header or footer is being edited. A new picture's relationship goes to the
   part being edited (the main part, or that header or footer), since an
-  `r:embed` id is looked up in the relationships of its own part.
+  `r:embed` id is looked up in the relationships of its own part. Copying a
+  picture carries its bytes in a clipboard-only `data-essman-media` attribute
+  (never stored in the model): pasting keeps the id in the same part when the
+  bytes still match, relates the existing media part in another part of the
+  same document (`relateMedia`), adds the image in another document
+  (`addMedia`), or removes an unresolvable reference so it never shows a wrong
+  picture. Body picture object URLs are kept alive across `refreshContext()`
+  while a mounted picture still shows the same bytes, updated in place before
+  revoking when the bytes change, and revoked once the last picture using them
+  leaves the page.
 - **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
   stable id. After layout, `fitTabs` measures where each tab starts and writes
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
@@ -306,6 +315,9 @@ Editing can duplicate ids that must be unique. The exporter:
 - drops duplicate `w14:paraId` / `w14:textId`,
 - renumbers revision ids that appear on separate spans,
 - adds hyperlink relationships for new link targets,
+- declares any missing XML namespace prefixes (from `ROOT_NS_ATTRS`) used by
+  written parts (`word/document.xml`, edited headers/footers, and
+  `setFinalSectPr`), leaving untouched parts byte for byte unchanged,
 - ensures every table cell ends with a paragraph.
 
 ## Collaboration
