@@ -9,7 +9,7 @@ import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model"
 import { formatNumber, type XElement, attr, textContent, getProp, twipsToPt } from "@essman/ooxml";
 import { schema, findImageRef, strutSizePt } from "@essman/model";
 import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, readStory, convertNoteBlocks, getMedia } from "@essman/docx";
-import type { LayoutResult, NoteCursor } from "./pagination.js";
+import type { LayoutResult, NoteCursor, NoteSlice } from "./pagination.js";
 import type { PageGeometry } from "./stylesheet.js";
 import { paragraphTabStops, effectivePPr } from "./format.js";
 import { TAB_DATA_ATTR, fitTabs, type TabData } from "./tabs.js";
@@ -27,7 +27,10 @@ export interface FramesHost {
   tabScope: string;
   /** The number shown for a footnote (see notes.ts). */
   footnoteLabel(id: string): string;
+  endnoteLabel(id: string): string;
 }
+
+export type NoteKind = "footnote" | "endnote";
 
 const PX = 96 / 72;
 
@@ -38,10 +41,10 @@ export class PageFrames {
   private mediaUrls = new Map<string, string>();
   /** Measured height (px) of each header/footer part, excluding floating pictures. */
   private partHeights = new Map<string, number>();
-  /** Measured height (px) of each footnote (and "#separator" / "#continuationSeparator"), by id and page geometry. */
+  /** Measured height (px) of each note (and "#separator" / "#continuationSeparator"), by kind, id and page geometry. */
   private noteHeights = new Map<string, number>();
   private noteCache = new Map<string, PMNode[]>();
-  /** What fitNote measured, by page geometry, note and start. */
+  /** What fitNote measured, by page geometry, kind, note and start. */
   private noteCuts = new Map<string, { height: number; cuts?: NoteCursor[]; at: number[] }>();
   private infoCache = new WeakMap<object, SectionInfo[]>();
   private lastKey = "";
@@ -126,10 +129,13 @@ export class PageFrames {
     const ctx = this.host.context();
     const infos = layout.sections.map((s) => sectionInfo(d, s));
     const numbers = pageNumbers(layout, infos);
-    const noteLabels = layout.footnotes.map((slices) => slices.map((s) => this.host.footnoteLabel(s.id)));
+    const noteLabels = [
+      layout.footnotes.map((slices) => slices.map((s) => this.host.footnoteLabel(s.id))),
+      layout.endnotes.map((blocks) => blocks.flatMap((b) => b.notes.map((s) => this.host.endnoteLabel(s.id)))),
+    ];
     // Which headers each section shows: a collaborator can change that in the body alone.
     const slots = infos.map((s) => [s.titlePg, s.headers, s.footers]);
-    const key = JSON.stringify([n, gap, layout.pages, numbers, slots, layout.footnotes, noteLabels, this.held]);
+    const key = JSON.stringify([n, gap, layout.pages, numbers, slots, layout.footnotes, layout.endnotes, noteLabels, this.held]);
     if (key === this.lastKey) return;
     this.lastKey = key;
 
@@ -175,51 +181,64 @@ export class PageFrames {
         const box = this.noteBox(g);
         box.style.bottom = `calc(${g.marginBottomPt}pt + ${this.extents(layout.pages, i, layout.sections).bottom}px)`;
         f.appendChild(box);
-        box.appendChild(this.renderNote({ type: notes[0].continued ? this.continuationType() : "separator" }, ctx, g));
-        for (const slice of notes) {
-          const note = this.renderNote({ id: slice.id }, ctx, g);
-          if (slice.continued) note.dataset.continued = "true";
-          // Attached first: slicing reads computed styles.
-          box.appendChild(note);
-          sliceNoteDom(note, slice.from, slice.to);
-        }
+        this.fillNotes(box, "footnote", notes, ctx, g);
+      }
+      // Endnotes follow the text, where pagination found room for them.
+      for (const block of layout.endnotes[i] ?? []) {
+        const box = this.noteBox(g);
+        box.classList.add("essman-endnotes");
+        box.style.top = `${block.top}px`;
+        f.appendChild(box);
+        this.fillNotes(box, "endnote", block.notes, ctx, g);
       }
     });
     fitTabs(this.el, this.host.tabSheet());
   }
 
-  /** Height (px) of a footnote's content on a page of geometry `g`. */
-  noteHeight(id: string, g = this.host.geometry()): number {
-    return this.measureNote({ id }, g);
+  /** The separator and the notes of one page, in `box`. */
+  private fillNotes(box: HTMLElement, kind: NoteKind, notes: NoteSlice[], ctx: DocumentContext, g: PageGeometry) {
+    box.appendChild(this.renderNote(kind, { type: notes[0]?.continued ? this.continuationType(kind) : "separator" }, ctx, g));
+    for (const slice of notes) {
+      const note = this.renderNote(kind, { id: slice.id }, ctx, g);
+      if (slice.continued) note.dataset.continued = "true";
+      // Attached first: slicing reads computed styles.
+      box.appendChild(note);
+      sliceNoteDom(note, slice.from, slice.to);
+    }
   }
 
-  /** Height (px) of the separator above the footnotes of a page of geometry `g`. */
-  separatorHeight(g = this.host.geometry()): number {
-    return this.measureNote({ type: "separator" }, g);
+  /** Height (px) of a note's content on a page of geometry `g`. */
+  noteHeight(id: string, g = this.host.geometry(), kind: NoteKind = "footnote"): number {
+    return this.measureNote(kind, { id }, g);
   }
 
-  /** Height (px) of the separator above a continued footnote. */
-  continuationSeparatorHeight(g = this.host.geometry()): number {
-    return this.measureNote({ type: this.continuationType() }, g);
+  /** Height (px) of the separator above the notes of a page of geometry `g`. */
+  separatorHeight(g = this.host.geometry(), kind: NoteKind = "footnote"): number {
+    return this.measureNote(kind, { type: "separator" }, g);
   }
 
-  private continuationType(): string {
-    return this.noteBlocks({ type: "continuationSeparator" }).length ? "continuationSeparator" : "separator";
+  /** Height (px) of the separator above a continued note. */
+  continuationSeparatorHeight(g = this.host.geometry(), kind: NoteKind = "footnote"): number {
+    return this.measureNote(kind, { type: this.continuationType(kind) }, g);
+  }
+
+  private continuationType(kind: NoteKind): string {
+    return this.noteBlocks(kind, { type: "continuationSeparator" }).length ? "continuationSeparator" : "separator";
   }
 
   /**
-   * The most of footnote `id` from `from` that fits in `maxPx` on geometry `g`,
+   * The most of note `id` from `from` that fits in `maxPx` on geometry `g`,
    * cut between lines or blocks (see NoteMetrics.fit). Each cut is measured as
    * render() draws it.
    */
-  fitNote(id: string, g: PageGeometry, from: NoteCursor | undefined, maxPx: number, atLeastOne: boolean): { height: number; next: NoteCursor | null } {
-    const key = `${frameKey(g)}|${id}|${from?.block ?? 0}:${from?.offset ?? 0}`;
+  fitNote(id: string, g: PageGeometry, from: NoteCursor | undefined, maxPx: number, atLeastOne: boolean, kind: NoteKind = "footnote"): { height: number; next: NoteCursor | null } {
+    const key = `${frameKey(g)}|${kind}|${id}|${from?.block ?? 0}:${from?.offset ?? 0}`;
     let known = this.noteCuts.get(key);
     if (known && known.height <= maxPx + 0.5) return { height: known.height, next: null };
     let whole: HTMLElement | undefined;
     /** Lay out [from, to) in `box` and hand it to `read`. */
     const slice = <T>(box: HTMLElement, to: NoteCursor | undefined, read: (note: HTMLElement) => T): T => {
-      whole ??= this.renderNote({ id }, this.host.context(), g);
+      whole ??= this.renderNote(kind, { id }, this.host.context(), g);
       const note = whole.cloneNode(true) as HTMLElement;
       box.replaceChildren(note);
       sliceNoteDom(note, from, to);
@@ -289,35 +308,39 @@ export class PageFrames {
     return box;
   }
 
-  private noteBlocks(which: { id: string } | { type: string }): PMNode[] {
-    const key = "id" in which ? which.id : `#${which.type}`;
+  private notePart(kind: NoteKind, ctx: DocumentContext): string | undefined {
+    return kind === "footnote" ? ctx.footnotesPart : ctx.endnotesPart;
+  }
+
+  private noteBlocks(kind: NoteKind, which: { id: string } | { type: string }): PMNode[] {
+    const key = `${kind}:${"id" in which ? which.id : `#${which.type}`}`;
     let blocks = this.noteCache.get(key);
     if (!blocks) {
-      const part = this.host.context().footnotesPart;
+      const part = this.notePart(kind, this.host.context());
       blocks = (part && convertNoteBlocks(this.host.document().pkg, part, which)) || [];
       this.noteCache.set(key, blocks);
     }
     return blocks;
   }
 
-  private renderNote(which: { id: string } | { type: string }, ctx: DocumentContext, g = this.host.geometry()): HTMLElement {
+  private renderNote(kind: NoteKind, which: { id: string } | { type: string }, ctx: DocumentContext, g = this.host.geometry()): HTMLElement {
     const wrap = this.surface.ownerDocument.createElement("div");
     wrap.className = "id" in which ? "essman-note" : "essman-note-separator";
-    if ("id" in which) wrap.dataset.note = which.id;
-    const part = ctx.footnotesPart ?? "";
-    const label = "id" in which ? this.host.footnoteLabel(which.id) : "";
-    wrap.appendChild(this.renderBlocks(this.noteBlocks(which), part, { page: "", numPages: "" }, ctx, g, label));
+    if ("id" in which) wrap.dataset[kind === "footnote" ? "note" : "endnote"] = which.id;
+    const part = this.notePart(kind, ctx) ?? "";
+    const label = !("id" in which) ? "" : kind === "footnote" ? this.host.footnoteLabel(which.id) : this.host.endnoteLabel(which.id);
+    wrap.appendChild(this.renderBlocks(this.noteBlocks(kind, which), part, { page: "", numPages: "" }, ctx, g, label));
     return wrap;
   }
 
-  private measureNote(which: { id: string } | { type: string }, g: PageGeometry): number {
+  private measureNote(kind: NoteKind, which: { id: string } | { type: string }, g: PageGeometry): number {
     // As in partHeight: text wraps differently in sections of other widths, and
     // floating pictures move with the page's width and margins.
-    const key = `${"id" in which ? which.id : `#${which.type}`}@${frameKey(g)}`;
+    const key = `${kind}:${"id" in which ? which.id : `#${which.type}`}@${frameKey(g)}`;
     const cached = this.noteHeights.get(key);
     if (cached !== undefined) return cached;
     const h = this.measuring(g, (box) => {
-      const note = this.renderNote(which, this.host.context(), g);
+      const note = this.renderNote(kind, which, this.host.context(), g);
       box.appendChild(note);
       fitTabs(box, this.host.tabSheet());
       return note.offsetHeight + lastMarginBottom(note);
@@ -342,7 +365,7 @@ export class PageFrames {
     }
     const page = pages[k];
     const g = page.geometry;
-    const numbers = pageNumbers({ pages: pages.slice(0, k + 1), footnotes: [], sections, spacers: [] }, infos);
+    const numbers = pageNumbers({ pages: pages.slice(0, k + 1), footnotes: [], endnotes: [], sections, spacers: [] }, infos);
     const pageNumber = numbers[k].value;
     const sectPr = infos[page.section]?.sectPr;
     const mar = (sectPr?.c ?? []).find((c): c is XElement => typeof c !== "string" && c.n === "w:pgMar");

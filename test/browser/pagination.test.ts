@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { OpcPackage, CT, REL_TYPES, ROOT_NS_ATTRS } from "@essman/ooxml";
 import { findChromium, launch, openPage } from "./harness.js";
-import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun } from "../build-docx.js";
+import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "../build-docx.js";
 import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt, words } from "../pdf-words.js";
 
 /** Load .docx bytes into a fresh editor on the test page and return printableHtml(). */
@@ -2425,6 +2425,186 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     it("moves a paragraph after a top-level bookmark off a nearly-full continuation page", async () => {
       const bm = `<w:bookmarkStart w:id="1" w:name="bm"/><w:bookmarkEnd w:id="1"/>`;
       await nearlyFull(noted("Referencing line") + bm + p("After bookmark", `<w:spacing w:before="720" w:after="0"/>`) + lines(10));
+    });
+  });
+
+  describe("lays out endnotes after the text they end", () => {
+    const line = (t: string) => p(t, `<w:spacing w:before="0" w:after="0" w:line="276" w:lineRule="auto"/>`);
+    const lines = (n: number, prefix = "Body") => Array.from({ length: n }, (_, i) => line(`${prefix} ${i}`)).join("");
+    const noted = (t: string, id: string) => `<w:p><w:r><w:t>${t}</w:t></w:r>${endnoteRefRun(id)}</w:p>`;
+    const marked = (n: number, prefix = "W") => Array.from({ length: n }, (_, i) => `${prefix}${i} applies.`).join(" ");
+    const marks = (n: number, prefix = "W") => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+    const margins = `<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>`;
+    const SECT_END = `<w:endnotePr><w:pos w:val="sectEnd"/></w:endnotePr>`;
+    /** A paragraph ending a section. */
+    const sectionEnd = (t: string, id: string, extra = "") => `<w:p><w:pPr><w:sectPr>${margins}${extra}</w:sectPr></w:pPr><w:r><w:t>${t}</w:t></w:r>${endnoteRefRun(id)}</w:p>`;
+
+    /** Each page's body text lines, endnotes and footnotes, relative to its paper. */
+    async function pages(docx: Uint8Array) {
+      return page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+        (window as any).ed = ed;
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        const range = document.createRange();
+        const walker = document.createTreeWalker(ed.view.dom, NodeFilter.SHOW_TEXT);
+        const rects: { text: string; rect: DOMRect }[] = [];
+        while (walker.nextNode()) {
+          range.selectNodeContents(walker.currentNode);
+          for (const rect of range.getClientRects()) if (rect.height > 0) rects.push({ text: walker.currentNode.textContent ?? "", rect });
+        }
+        const shown = [...document.querySelectorAll(".essman-frame")].map((f) => {
+          const fr = f.getBoundingClientRect();
+          const body = rects.filter((r) => r.rect.top >= fr.top && r.rect.bottom <= fr.bottom);
+          const boxes = [...f.querySelectorAll(".essman-endnotes")].map((b) => b.getBoundingClientRect());
+          const foot = f.querySelector(".essman-notes:not(.essman-endnotes)")?.getBoundingClientRect();
+          const notes = [...f.querySelectorAll<HTMLElement>(".essman-endnotes .essman-note")];
+          const sep = f.querySelector(".essman-endnotes .essman-note-sep");
+          return {
+            body: body.map((r) => ({ text: r.text, top: r.rect.top - fr.top, bottom: r.rect.bottom - fr.top })),
+            boxes: boxes.map((b) => ({ top: b.top - fr.top, bottom: b.bottom - fr.top })),
+            footTop: foot ? foot.top - fr.top : Infinity,
+            marginTop: 96,
+            marginBottom: fr.height - 96,
+            text: notes.map((n) => n.textContent ?? "").join(" "),
+            labels: notes.flatMap((n) => [...n.querySelectorAll<HTMLElement>(".essman-note-ref")].map((x) => x.dataset.note)),
+            separator: !sep ? "none" : sep.classList.contains("essman-note-sep-cont") ? "continuation" : "normal",
+          };
+        });
+        return { pages: shown, violations: E.inspect(ed).violations as string[] };
+      }, Buffer.from(docx).toString("base64"));
+    }
+    type Shown = Awaited<ReturnType<typeof pages>>;
+    /** Endnotes stay inside the margins, clear of the body's text and the footnotes. */
+    function expectClear(r: Shown) {
+      expect(r.violations).toEqual([]);
+      for (const [i, pg] of r.pages.entries()) {
+        for (const box of pg.boxes) {
+          expect(box.top, `endnotes below the top margin on page ${i + 1}`).toBeGreaterThanOrEqual(pg.marginTop - 1);
+          expect(box.bottom, `endnotes above the bottom margin on page ${i + 1}`).toBeLessThanOrEqual(pg.marginBottom + 1);
+          expect(box.bottom, `endnotes above the footnotes on page ${i + 1}`).toBeLessThanOrEqual(pg.footTop + 1);
+          for (const l of pg.body) expect(l.bottom <= box.top + 1 || l.top >= box.bottom - 1, `"${l.text}" clear of the endnotes on page ${i + 1}`).toBe(true);
+        }
+      }
+    }
+    const words = (r: Shown, prefix = "W") => r.pages.flatMap((pg) => pg.text.match(new RegExp(`\\b${prefix}\\d+`, "g")) ?? []);
+    const pageWith = (r: Shown, text: string) => r.pages.findIndex((pg) => pg.text.includes(text));
+    const lastNoted = (r: Shown) => r.pages.reduce((at, pg, i) => (pg.text ? i : at), -1);
+    const bodyLine = (r: Shown, text: string) => {
+      const found = r.pages.flatMap((pg, i) => pg.body.filter((l) => l.text === text).map((l) => ({ ...l, page: i })));
+      expect(found.length, `body line "${text}"`).toBe(1);
+      return found[0];
+    };
+
+    it("draws them after the last line of the document, numbered, under the separator", async () => {
+      const body = noted("First", "1") + lines(60) + noted("Second", "2") + lines(5, "Last");
+      const r = await pages(buildDocx(body, { endnotes: { "1": endnoteXml("ONE note."), "2": endnoteXml("TWO note.") } }));
+      expectClear(r);
+      expect(r.pages.length).toBe(2);
+      expect(r.pages[0].boxes).toEqual([]);
+      const last = r.pages[1];
+      expect(last.text).toMatch(/ONE note\..*TWO note\./);
+      expect(last.labels).toEqual(["i", "ii"]);
+      expect(last.separator).toBe("normal");
+      const end = bodyLine(r, "Last 4").bottom;
+      expect(last.boxes[0].top).toBeGreaterThanOrEqual(end - 1);
+      expect(last.boxes[0].top).toBeLessThan(end + 30);
+    });
+
+    it("continues long endnotes on further pages", async () => {
+      const r = await pages(buildDocx(noted("Referencing line", "1") + lines(10), { endnotes: { "1": endnoteXml(marked(2000)) } }));
+      expectClear(r);
+      expect(r.pages.length).toBeGreaterThan(2);
+      expect(r.pages[0].labels).toEqual(["i"]);
+      expect(r.pages[0].separator).toBe("normal");
+      for (const pg of r.pages.slice(1)) {
+        expect(pg.separator).toBe("continuation");
+        expect(pg.labels, "the number is not repeated").toEqual([]);
+      }
+      expect(words(r)).toEqual(marks(2000));
+    });
+
+    it("ends each section with its own, when a new page follows", async () => {
+      const body = sectionEnd("Section one", "1") + noted("Section two", "2") + lines(5);
+      const r = await pages(buildDocx(body, { endnotes: { "1": endnoteXml("ONE note."), "2": endnoteXml("TWO note.") }, settingsExtra: SECT_END }));
+      expectClear(r);
+      expect(r.pages.length).toBe(2);
+      expect(r.pages[0].text).toContain("ONE note.");
+      expect(r.pages[0].text).not.toContain("TWO");
+      expect(r.pages[1].text).toContain("TWO note.");
+      expect(bodyLine(r, "Section two").page).toBe(1);
+    });
+
+    it("starts the next section on a new page after endnotes that fill pages of their own", async () => {
+      const body = sectionEnd("Section one", "1") + lines(5);
+      const r = await pages(buildDocx(body, { endnotes: { "1": endnoteXml(marked(900)) }, settingsExtra: SECT_END }));
+      expectClear(r);
+      const last = lastNoted(r);
+      expect(last).toBeGreaterThan(0);
+      expect(bodyLine(r, "Body 0").page).toBe(last + 1);
+      expect(words(r)).toEqual(marks(900));
+    });
+
+    it("moves a continuous section down below them", async () => {
+      for (const [before, note] of [[3, 20], [3, 900], [38, 100]] as const) {
+        const body = lines(before, "One") + sectionEnd("Section one", "1") + lines(40, "Two");
+        const pkg = OpcPackage.fromZip(buildDocx(body, { endnotes: { "1": endnoteXml(marked(note)) }, settingsExtra: SECT_END }));
+        pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace(/<w:sectPr>((?:(?!<\/w:sectPr>).)*<\/w:sectPr><\/w:body>)/s, `<w:sectPr><w:type w:val="continuous"/>$1`));
+        const r = await pages(pkg.toZip());
+        expectClear(r);
+        expect(words(r), `${before} lines, ${note} words`).toEqual(marks(note));
+        const end = lastNoted(r);
+        const next = bodyLine(r, "Two 0");
+        expect(next.page).toBeGreaterThanOrEqual(end);
+        if (next.page === end) expect(next.top).toBeGreaterThanOrEqual(r.pages[end].boxes[0].bottom - 1);
+        if (note === 20) expect(next.page).toBe(0);
+      }
+    });
+
+    it("carries a suppressed section's endnotes to the next section's end", async () => {
+      const body = sectionEnd("Section one", "1", "<w:noEndnote/>") + noted("Section two", "2");
+      const r = await pages(buildDocx(body, { endnotes: { "1": endnoteXml("ONE note."), "2": endnoteXml("TWO note.") }, settingsExtra: SECT_END }));
+      expectClear(r);
+      expect(r.pages[0].boxes).toEqual([]);
+      expect(r.pages[1].text).toMatch(/ONE note\..*TWO note\./);
+    });
+
+    it("draws them above the last page's footnotes, or on the next page when those leave no room", async () => {
+      const body = `<w:p><w:r><w:t>Both</w:t></w:r>${footnoteRefRun("1")}${endnoteRefRun("1")}</w:p>`;
+      const endnotes = { "1": endnoteXml(marked(100)) };
+      const short = await pages(buildDocx(body + lines(5), { footnotes: { "1": footnoteXml("FOOT note.") }, endnotes }));
+      expectClear(short);
+      expect(short.pages.length).toBe(1);
+      expect(short.pages[0].footTop).toBeLessThan(Infinity);
+      expect(words(short)).toEqual(marks(100));
+      // The footnote and the text fill page 1 to within a line or two.
+      const c = (await pages(buildDocx(lines(150)))).pages[0].body.length;
+      const full = await pages(buildDocx(body + lines(c - 5), { footnotes: { "1": footnoteXml(marked(20, "F")) }, endnotes }));
+      expectClear(full);
+      expect(full.pages.length).toBe(2);
+      expect(pageWith(full, "W99")).toBe(1);
+      expect(words(full)).toEqual(marks(100));
+    });
+
+    it("follows a footnote that continues past the end of the text", async () => {
+      const body = `<w:p><w:r><w:t>Both</w:t></w:r>${footnoteRefRun("1")}${endnoteRefRun("1")}</w:p>`;
+      const r = await pages(buildDocx(body, { footnotes: { "1": footnoteXml(marked(900, "F")) }, endnotes: { "1": endnoteXml(marked(50)) } }));
+      expectClear(r);
+      expect(pageWith(r, "W0")).toBeGreaterThan(0);
+      expect(words(r)).toEqual(marks(50));
+    });
+
+    it("falls back to the normal separator without a continuation separator", async () => {
+      const pkg = OpcPackage.fromZip(buildDocx(noted("Only line", "1"), { endnotes: { "1": endnoteXml(marked(900)) } }));
+      pkg.setText("word/endnotes.xml", pkg.getText("word/endnotes.xml")!.replace(/<w:endnote w:type="continuationSeparator".*?<\/w:endnote>/, ""));
+      const r = await pages(pkg.toZip());
+      expectClear(r);
+      expect(r.pages.length).toBeGreaterThan(1);
+      expect(r.pages[1].separator).toBe("normal");
+      expect(words(r)).toEqual(marks(900));
     });
   });
 
