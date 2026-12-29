@@ -340,7 +340,7 @@ function fillSplitHeaders(view: EditorView, spacers: Spacer[]) {
         spans: cells.map((row) => row.map((r) => Math.max(1, column(r.right) - column(r.left)))),
       };
     });
-    const signature = JSON.stringify([copies, rowsHash(doc, headers.flatMap((h) => h.rows)), table.getAttribute("style")?.replace(/(-webkit-)?mask-image:[^;]*;?/g, "")]);
+    const signature = JSON.stringify([copies, rowsHash(doc, headers.flatMap((h) => h.rows)), table.getAttribute("data-tstyle"), table.getAttribute("style")?.replace(/(-webkit-)?mask-image:[^;]*;?/g, "")]);
     if (box.dataset.signature === signature) continue;
     box.dataset.signature = signature;
     box.replaceChildren(...copies.map((c) => splitHeaderTable(view, table, c)));
@@ -969,7 +969,13 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         newSection = wasNewSection;
         return false;
       }
-      if (!any) break;
+      if (!any) {
+        k--;
+        pages.pop();
+        ext.length = Math.min(ext.length, k + 1);
+        newSection = wasNewSection;
+        break;
+      }
       zones.push(limit, next, bodyEnd(k - 1), edge);
       if (rep) splitHeaders.push({ top: pageStart(k), rows: rep.rows });
     }

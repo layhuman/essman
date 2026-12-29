@@ -1155,6 +1155,17 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(ws.filter((w) => w.text === "Body").length).toBe(10); // nothing lost or doubled
     });
 
+    it("leaves no empty page when an unsplittable nested table overflows below a repeated header", async () => {
+      // 26 lines of 24pt (624pt) inside a nested table: fits an empty 648pt body,
+      // but overflows the room left below a 2-line repeated header (648 - 48 = 600pt).
+      const nested = `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>` +
+        Array.from({ length: 26 }, (_, i) => `<w:tr><w:tc>${line(`Nested ${i}`)}</w:tc></w:tr>`).join("") +
+        `</w:tbl>`;
+      const row = `<w:tr>${cell(line("Keep on page 1"))}${cell(line("Keep on page 1") + nested)}</w:tr>`;
+      const r = await render(page, before(21) + table(header("HEAD0") + header("HEAD1") + row));
+      expect(r.pageCount).toBe(2);
+    });
+
     it("settles with a picture in the header", async () => {
       const r = await render(page, before(21) + table(header("HEAD", `<w:p>${inlineRun(20)}</w:p>`) + tall(10)) + p("After"));
       expect(r.violations).toEqual([]);
