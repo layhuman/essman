@@ -36,7 +36,7 @@ import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
 import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
-import { clipboardSerializer } from "./clipboard.js";
+import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
 import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
@@ -168,7 +168,8 @@ export class EssmanEditor implements C.CommandHost {
       // Not while a header or footer is being edited.
       editable: () => opts.editable !== false && !this.story,
       nodeViews: { opaque_inline: opaqueInlineView(this) },
-      clipboardSerializer: clipboardSerializer(),
+      clipboardSerializer: clipboardSerializer({ document: () => this.documentState, part: () => this.documentState.mainPart }),
+      clipboardParser: clipboardParser({ document: () => this.documentState, part: () => this.documentState.mainPart }),
       dispatchTransaction(this: EditorView, tr) {
         // `this` is the view: plugins may dispatch while it is being constructed.
         this.updateState(this.state.apply(tr));

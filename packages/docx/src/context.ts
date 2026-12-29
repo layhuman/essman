@@ -107,8 +107,21 @@ export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string, sour
   const part = `word/media/image${i}.${e}`;
   d.pkg.setBytes(part, bytes);
   d.pkg.ensureDefaultContentType(e, MIME[e] ?? "application/octet-stream");
+  return relateMedia(d, part, sourcePart);
+}
+
+/** A relationship target for `targetPart`, relative to `sourcePart`'s folder when it is inside it. */
+function relTarget(sourcePart: string, targetPart: string): string {
   const dir = sourcePart.slice(0, sourcePart.lastIndexOf("/") + 1);
-  return d.pkg.addRelationship(sourcePart, REL_TYPES.image, part.startsWith(dir) ? part.slice(dir.length) : "/" + part);
+  return targetPart.startsWith(dir) ? targetPart.slice(dir.length) : "/" + targetPart;
+}
+
+/**
+ * The relationship id (of the main part, or of `sourcePart`) for an image part
+ * already in the package, adding the relationship if there is none.
+ */
+export function relateMedia(d: EssmanDocument, mediaPart: string, sourcePart: string = d.mainPart): string {
+  return d.pkg.addRelationship(sourcePart, REL_TYPES.image, relTarget(sourcePart, mediaPart));
 }
 
 /** A new, empty document backed by a complete blank .docx package. */
