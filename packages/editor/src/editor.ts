@@ -357,6 +357,8 @@ export class EssmanEditor implements C.CommandHost {
       notes: {
         height: (id, g) => this.frames?.noteHeight(id, g) ?? 0,
         separator: (g) => this.frames?.separatorHeight(g) ?? 0,
+        continuationSeparator: (g) => this.frames?.continuationSeparatorHeight(g) ?? 0,
+        fit: (id, g, from, maxPx, atLeastOne) => this.frames?.fitNote(id, g, from, maxPx, atLeastOne) ?? { height: 0, next: null },
       },
       onLayout: (result) => {
         this.lastLayout = result;

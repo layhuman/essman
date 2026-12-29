@@ -101,8 +101,8 @@ export interface PageInfo {
 
 export interface LayoutResult {
   pages: PageInfo[];
-  /** Footnote ids shown at the bottom of each page, in reference order. */
-  footnotes: string[][];
+  /** Footnotes, or parts of them, at the bottom of each page, in reference order. */
+  footnotes: NoteSlice[][];
   /** Section properties in document order (the last is the body's final sectPr). */
   sections: (XElement | undefined)[];
   spacers: Spacer[];
@@ -126,6 +126,30 @@ export interface NoteMetrics {
   height(id: string, g: PageGeometry): number;
   /** Height of the separator above the footnotes of a page of geometry `g`. */
   separator(g: PageGeometry): number;
+  /** Height of the separator above a continued footnote. */
+  continuationSeparator(g: PageGeometry): number;
+  /**
+   * As many lines and blocks of footnote `id` from `from` as fit in `maxPx` on
+   * geometry `g`: their height, and where the rest starts (null: none is left).
+   * With `atLeastOne`, the first line is taken even if it does not fit;
+   * without it, nothing fitting is a height of 0.
+   */
+  fit(id: string, g: PageGeometry, from: NoteCursor | undefined, maxPx: number, atLeastOne: boolean): { height: number; next: NoteCursor | null };
+}
+
+/** A place in a footnote: a block (0-based) and a UTF-16 text offset in it. */
+export interface NoteCursor {
+  block: number;
+  offset: number;
+}
+
+/** The part of a footnote drawn on one page: [from, to), by default all of it. */
+export interface NoteSlice {
+  id: string;
+  from?: NoteCursor;
+  to?: NoteCursor;
+  /** The note started on an earlier page. */
+  continued: boolean;
 }
 
 export type PageExtents = (pages: PageInfo[], k: number, sections: (XElement | undefined)[]) => { top: number; bottom: number };
@@ -675,17 +699,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   /** Bottom of page k's body, before footnotes. */
   const bodyEnd = (k: number) => pageBase(k) + bodyHeight(k) - extentOf(k).bottom * scale;
 
-  // Footnotes: each reference is assigned to the page its line lands on, and
-  // that page's body ends above its notes.
+  // Footnotes: each is placed on the page its reference's line lands on, and
+  // that page's body ends above its notes. One too long for that is split, and
+  // the rest is carried to the following pages.
   const doc = view.state.doc;
-  const refs: { pos: number; id: string; page: number }[] = [];
+  const refs: { pos: number; id: string }[] = [];
   const unitRefs = units.map((u) => {
     const list: number[] = [];
     if (notes) {
       doc.nodesBetween(u.pos, u.end, (n, pos) => {
         if (n.type.name !== "opaque_inline") return true;
         const ref = noteReference(n.attrs.x as XElement);
-        if (ref?.kind === "footnote") list.push(refs.push({ pos, id: ref.id, page: -1 }) - 1);
+        if (ref?.kind === "footnote") list.push(refs.push({ pos, id: ref.id }) - 1);
         return false;
       });
     }
@@ -694,19 +719,103 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const indexOf = new Map(units.map((u, i) => [u, i]));
   /** Refs of a unit whose position is in [a, b). */
   const refsIn = (u: Unit, a: number, b: number) => unitRefs[indexOf.get(u)!].filter((r) => refs[r].pos >= a && refs[r].pos < b);
-  const commit = (u: Unit, a: number, b: number, page: number) => {
-    for (const r of refsIn(u, a, b)) refs[r].page = page;
-  };
-  const noteArea = (k: number, ids: string[]) => {
-    if (!ids.length) return 0;
+  /** The notes on each page, with their heights (unscaled px). */
+  let pageNotes: (NoteSlice & { h: number })[][] = [];
+  /** Notes, or their rest, waiting for the next page. */
+  let carry: { id: string; from?: NoteCursor }[] = [];
+  /** Notes already placed or waiting: each is shown once. */
+  let placed = new Set<string>();
+  /** Where the body of a page ends once a note of it continues: at that note's line. */
+  let cap: number[] = [];
+  const hasNotes = (k: number) => !!pageNotes[k]?.length;
+  const noteHeight = (k: number, id: string) => notes!.height(id, pages[k].geometry) * scale;
+  const separatorHeight = (k: number) => {
     const g = pages[k].geometry;
-    return (notes!.separator(g) + ids.reduce((h, id) => h + notes!.height(id, g), 0)) * scale;
+    return (pageNotes[k]?.[0]?.continued ? notes!.continuationSeparator(g) : notes!.separator(g)) * scale;
   };
-  /** Bottom of page k's body when it also holds the notes of `extra` refs. */
+  /** Height of page k's notes and their separator, 0 without notes. */
+  const notesHeight = (k: number) => (hasNotes(k) ? pageNotes[k].reduce((h, n) => h + n.h * scale, separatorHeight(k)) : 0);
+  /** The refs of `rs` whose notes are not placed yet, one for each note. */
+  const unplaced = (rs: number[]) => rs.filter((r, i) => !placed.has(refs[r].id) && rs.findIndex((x) => refs[x].id === refs[r].id) === i);
+  /** Bottom of page k's body when it also holds the whole notes of `extra` refs. */
   const limitWith = (k: number, extra: number[] = []) => {
     if (!notes) return bodyEnd(k);
-    const ids = [...new Set([...refs.filter((r) => r.page === k).map((r) => r.id), ...extra.map((r) => refs[r].id)])];
-    return bodyEnd(k) - noteArea(k, ids);
+    const list = unplaced(extra);
+    const used = notesHeight(k) || (list.length ? separatorHeight(k) : 0);
+    const h = list.reduce((sum, r) => sum + noteHeight(k, refs[r].id), used);
+    return Math.min(bodyEnd(k) - h, cap[k] ?? Infinity);
+  };
+  /** Whether content ending at `bottom` fits on page k with the whole notes of `rs`. */
+  const fitsWhole = (bottom: number, rs: number[]) => !(carry.length && unplaced(rs).length) && bottom <= limitWith(k, rs) + EPS;
+  /**
+   * Whether the line (or unit) at [lineTop, bottom], with the refs `rs` up to
+   * its end, stays on page k: with their notes whole, or else with the start of
+   * a note that is too long to move to the next page with its line. `ahead`:
+   * the line is not yet where [lineTop, bottom] says, so `rs` are all its own.
+   */
+  const fitsAt = (lineTop: number, bottom: number, rs: number[], ahead = false): boolean => {
+    if (fitsWhole(bottom, rs)) return true;
+    const list = unplaced(rs);
+    if (!list.length || carry.length) return false;
+    let used = notesHeight(k) || separatorHeight(k);
+    let long = 0;
+    while (long < list.length && bottom + used + noteHeight(k, refs[list[long]].id) <= bodyEnd(k) + EPS) used += noteHeight(k, refs[list[long++]].id);
+    // Only the last line of a page's body can carry a note over.
+    if (long === list.length || (!ahead && caret(refs[list[long]].pos, 1).bottom <= lineTop + EPS)) return false;
+    const movable = lineTop > pageStart(k) + EPS || hasNotes(k);
+    const rest = list.slice(long).reduce((sum, r) => sum + noteHeight(k, refs[r].id), 0);
+    // A note that fits a page with its line moves there with it, whole.
+    if (movable && bottom - lineTop + separatorHeight(k) + rest <= bodyEnd(k) - pageStart(k) + EPS) return false;
+    const room = bodyEnd(k) - bottom - used;
+    if (room > 0 && notes!.fit(refs[list[long]].id, pages[k].geometry, undefined, room / scale, false).height > 0) return true;
+    return !movable;
+  };
+  /** Place note `id` on page p, below content that ends at `bottom`. */
+  const place = (id: string, p: number, bottom: number) => {
+    if (placed.has(id)) return;
+    placed.add(id);
+    const list = (pageNotes[p] ??= []);
+    if (!carry.length) {
+      const g = pages[p].geometry;
+      const used = notesHeight(p) || separatorHeight(p);
+      const h = noteHeight(p, id);
+      const room = bodyEnd(p) - bottom - used;
+      // Content that already overflows its page keeps a note that fits a page.
+      if (h <= room + EPS || (bottom > bodyEnd(p) + EPS && h <= bodyEnd(p) - pageStart(p) - used)) {
+        list.push({ id, continued: false, h: h / scale });
+        return;
+      }
+      let part = notes!.fit(id, g, undefined, Math.max(0, room) / scale, false);
+      if (part.height <= 0 && !list.length) part = notes!.fit(id, g, undefined, 0, true);
+      if (part.height > 0) {
+        list.push({ id, continued: false, h: part.height, ...(part.next && { to: part.next }) });
+        if (!part.next) return;
+        carry.push({ id, from: part.next });
+      } else carry.push({ id });
+    } else carry.push({ id });
+    cap[p] ??= bottom;
+  };
+  /** Place the notes of the refs in [a, b) of a unit on page k, below content that ends at `bottom`. */
+  const commit = (u: Unit, a: number, b: number, bottom: number) => {
+    for (const r of refsIn(u, a, b)) place(refs[r].id, k, bottom);
+  };
+  /** Put what was carried over at the bottom of page p, as far as it fits. */
+  const drain = (p: number) => {
+    while (carry.length) {
+      const { id, from } = carry[0];
+      const list = (pageNotes[p] ??= []);
+      const g = pages[p].geometry;
+      const used = notesHeight(p) || (from ? notes!.continuationSeparator(g) : notes!.separator(g)) * scale;
+      const room = bodyEnd(p) - pageStart(p) - used;
+      const part = notes!.fit(id, g, from, Math.max(0, room) / scale, !list.length);
+      if (list.length && (part.height <= 0 || part.height * scale > room + EPS)) return;
+      list.push({ id, continued: !!from, h: part.height, ...(from && { from }), ...(part.next && { to: part.next }) });
+      if (part.next) {
+        carry[0] = { id, from: part.next };
+        return;
+      }
+      carry.shift();
+    }
   };
   let k = 0;
   let offset = 0;
@@ -720,12 +829,52 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   /** Nothing of the current section is placed yet: a page started now is its first. */
   let newSection = false;
 
-  /** `inside`: the page starts within a unit, so it is never its section's first. */
-  const newPage = (inside = false) => {
+  /** The next page, with what notes were carried to it. */
+  const rawPage = (of: number, sectionStart: boolean) => {
     k++;
     const prev = pages[k - 1];
-    pages[k] = { section, sectionStart: newSection && !inside, top: prev.top + prev.geometry.heightPt * PX + m.gap, geometry: geoOf(section) };
+    pages[k] = { section: of, sectionStart, top: prev.top + prev.geometry.heightPt * PX + m.gap, geometry: geoOf(of) };
+    drain(k);
+  };
+  /** Pages for the notes still carried, holding nothing else. */
+  const notePages = () => {
+    while (carry.length) rawPage(pages[k].section, false);
+  };
+  /**
+   * `inside`: the page starts within a unit, so it is never its section's
+   * first. `sectionBreak`: notes of the section that ends go before the break.
+   */
+  const newPage = (inside = false, sectionBreak = false) => {
+    if (sectionBreak) notePages();
+    const start = newSection && !inside;
     newSection = false;
+    rawPage(section, start);
+    // A page filled by carried notes holds no body text.
+    notePages();
+  };
+  /** The state a page adds to, to take back a page that is not used. */
+  const snapshot = () => {
+    const at = { k, newSection, carry: [...carry], pageNotes: pageNotes.map((n) => [...n]), placed: new Set(placed), cap: [...cap] };
+    return () => {
+      ({ k, newSection, carry, pageNotes, placed, cap } = at);
+      pages.length = k + 1;
+      ext.length = Math.min(ext.length, k + 1);
+    };
+  };
+  /** A line's height and the refs on it: what must fit on the page it moves to. */
+  interface Lead {
+    height: number;
+    refs: number[];
+  }
+  const lineLead = (u: Unit, pos: number, max: number): Lead => {
+    const c = caret(pos, 1);
+    return { height: c.bottom - c.top, refs: refsIn(u, pos, nextLineStart(pos, max)) };
+  };
+  const unitLead = (u: Unit): Lead => {
+    const end = u.pos + u.node.nodeSize - 1;
+    if (u.kind === "p" && end > u.pos + 1) return lineLead(u, u.pos + 1, end);
+    const { top, bottom } = measure(u);
+    return { height: Math.min(bottom - top, bodyHeight(k)), refs: refsIn(u, u.pos, u.end) };
   };
   /** Header rows to repeat above unit u when it starts page k, and their height. */
   const headerFor = (u?: Unit) => {
@@ -737,9 +886,15 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     for (const h of hs) for (let p = h.pos; p < h.end; p += doc.nodeAt(p)!.nodeSize) rows.push(p);
     return { rows, height: last.bottom - first.top };
   };
-  const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, u?: Unit) => {
+  const addSpacer = (pos: number, kind: Spacer["kind"], actualTop: number, lead: () => Lead, u?: Unit, sectionBreak = false) => {
     const edge = paperEnd(k);
-    newPage(kind === "inline"); // first: the new page's header decides where its body starts
+    newPage(kind === "inline", sectionBreak); // first: the new page's header decides where its body starts
+    // Carried notes can leave no room for the line that moves here.
+    while (hasNotes(k)) {
+      const { height, refs: own } = lead();
+      if (fitsAt(pageStart(k), pageStart(k) + height, own, true)) break;
+      newPage(kind === "inline");
+    }
     const h = pageStart(k) - actualTop;
     const rep = kind === "row" ? headerFor(u) : null;
     if (h <= 0 && !rep) return;
@@ -787,11 +942,12 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     // applies to what follows.
     const carried = forceNext === "page" && !breakBefore && u.kind === "p" && endsSectionOnly(u.node);
     const forced = !carried && (forceNext !== null || breakBefore);
+    const sectionBreak = forceNext === "section";
     if (!carried) forceNext = null;
     const firstRow = u.table && u.pos === u.table.pos + 1;
     if (forced && top > pageStart(k) + EPS) {
       // Before a table, the spacer goes before the table (not inside it).
-      addSpacer(firstRow ? u.table!.pos : u.pos, "block", firstRow ? rel(u.table!.dom.getBoundingClientRect().top) + offset : top);
+      addSpacer(firstRow ? u.table!.pos : u.pos, "block", firstRow ? rel(u.table!.dom.getBoundingClientRect().top) + offset : top, () => unitLead(u), undefined, sectionBreak);
       ({ top, bottom } = measure(u));
     }
     // Spacers inside a table (before its first row) do not move the table itself.
@@ -806,20 +962,20 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (!carried && layoutParagraph(u, top, bottom) === "move") moveWhole(i, top);
     } else {
       const own = refsIn(u, u.pos, u.end);
-      if (bottom > limitWith(k, own) + EPS) {
+      if (!fitsAt(top, bottom, own)) {
         if (splitRow(u, top, bottom)) {
           // split in place
         } else if (top > pageStart(k) + EPS) {
           moveWhole(i, top);
           // Taller than the page it moved to: split it there.
           const m2 = measure(u);
-          if (m2.bottom > limitWith(k, own) + EPS) splitRow(u, m2.top, m2.bottom, true);
+          if (!fitsAt(m2.top, m2.bottom, own)) splitRow(u, m2.top, m2.bottom, true);
         } else {
           splitRow(u, top, bottom, true);
         }
       }
       // (Taller than a page and unsplittable: it overflows; following content starts after it.)
-      if (!splitRefs.has(u)) commit(u, u.pos, u.end, k);
+      if (!splitRefs.has(u)) commit(u, u.pos, u.end, measure(u).bottom);
     }
 
     // An invisible block (a bookmark directly in the body) takes no space, so it
@@ -945,7 +1101,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (!cells.some((c) => contentBottom(c) + c.shift > limit + EPS)) break;
       const edge = paperEnd(k);
       const prevStart = curStart;
-      const wasNewSection = newSection;
+      const prev = k;
+      const undo = snapshot();
       newPage(true);
       let rep = headerFor(u);
       if (rep && bodyEnd(k) - pageStart(k) - rep.height <= EPS) rep = null;
@@ -963,21 +1120,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (guard === 0 && !atPageTop && top > prevStart + EPS && !cells.some(stays)) {
         // Nothing would stay on this page: move the row instead.
         spacers.length = start;
-        k = k0;
-        pages.length = k0 + 1;
-        ext.length = Math.min(ext.length, k0 + 1);
-        newSection = wasNewSection;
+        undo();
         return false;
       }
       if (!any) {
-        k--;
-        pages.pop();
-        ext.length = Math.min(ext.length, k + 1);
-        newSection = wasNewSection;
+        undo();
         if (guard === 0) return true;
         break;
       }
-      zones.push(limit, next, bodyEnd(k - 1), edge);
+      // One zone for each paper edge crossed (pages of notes only can intervene).
+      for (let q = prev; q < k; q++) {
+        zones.push(q === prev ? limit : pageStart(q), q === k - 1 ? next : pageStart(q + 1), bodyEnd(q), q === prev ? edge : paperEnd(q));
+      }
       if (rep) splitHeaders.push({ top: pageStart(k), rows: rep.rows });
     }
     if (k === k0) return false;
@@ -985,9 +1139,14 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const grown = Math.max(top, ...cells.map((c) => contentBottom(c) + c.shift)) + pad;
     offset += Math.max(0, grown - bottom);
     // Footnote references follow their cell's cuts.
+    // A note too long for its page starts below the end of the row.
+    let deferred = false;
     for (const r of refsIn(u, u.pos, u.end)) {
       const c = cells.find((x) => x.pieces.length && refs[r].pos >= x.pieces[0].pos && refs[r].pos < x.pieces[x.pieces.length - 1].end);
-      refs[r].page = k0 + (c ? c.cuts.filter((x) => x.pos <= refs[r].pos).length : 0);
+      const page = c?.cuts.filter((x) => x.pos <= refs[r].pos).at(-1)?.page ?? k0;
+      const { id } = refs[r];
+      deferred ||= carry.length > 0 || noteHeight(page, id) > bodyEnd(page) - pageStart(page) - (notesHeight(page) || separatorHeight(page)) + EPS;
+      place(id, deferred ? k : page, deferred ? grown : pageStart(page));
     }
     splitRefs.add(u);
     const tableTop = u.table ? tableTops.get(u.table.pos) : undefined;
@@ -1006,12 +1165,18 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     if (j < i && (units[j].top ?? 0) > pageStart(k) + EPS) {
       // A chain from the section's first unit takes the section's start with it.
       if (j === 0 || units[j].startsSection) newSection = true;
-      addSpacer(units[j].pos, "block", units[j].top!);
+      // The chain's notes leave this page with it.
+      const moving = new Set(unitRefs.slice(j, i).flat().map((r) => refs[r].id));
+      if (pageNotes[k]) pageNotes[k] = pageNotes[k].filter((n) => n.continued || !moving.has(n.id));
+      carry = carry.filter((n) => !moving.has(n.id));
+      for (const id of moving) placed.delete(id);
+      if (!carry.length) delete cap[k];
+      addSpacer(units[j].pos, "block", units[j].top!, () => unitLead(units[j]));
       // Re-run the chain on the new page.
       for (let x = j; x < i; x++) {
         units[x].top = (units[x].top ?? 0) + (spacers[spacers.length - 1].height * scale);
         units[x].page = k;
-        commit(units[x], units[x].pos, units[x].end, k);
+        commit(units[x], units[x].pos, units[x].end, measure(units[x]).bottom);
       }
       const { top: t2, bottom: b2 } = measure(units[i]);
       units[i].top = t2;
@@ -1020,7 +1185,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       return;
     }
     const u = units[i];
-    addSpacer(u.pos, u.kind === "rows" ? "row" : "block", top, u);
+    addSpacer(u.pos, u.kind === "rows" ? "row" : "block", top, () => unitLead(u), u);
     u.page = k;
     u.top = measure(u).top;
     if (u.kind === "p") {
@@ -1040,8 +1205,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const breaks = pageBreakPositions(u.node, start);
     const widowControl = onOff(pPr, "w:widowControl") !== false;
     const keepLines = onOff(pPr, "w:keepLines") === true;
-    if (!breaks.length && bottom <= limitWith(k, refsIn(u, start, end)) + EPS) {
-      commit(u, start, end, k);
+    if (!breaks.length && fitsWhole(bottom, refsIn(u, start, end))) {
+      commit(u, start, end, bottom);
       return "ok";
     }
     if (start === end) return bottom > bodyEnd(k) + EPS && !atPageTop && top > pageStart(k) + EPS ? "move" : "ok";
@@ -1054,23 +1219,26 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     for (let guard = 0; guard < 500; guard++) {
       const forcedAt = breaks.find((b) => b > from);
       const segEnd = forcedAt ?? end;
-      const segBottom = caret(segEnd, -1).bottom;
-      if (segBottom <= limitWith(k, refsIn(u, from, segEnd)) + EPS) {
-        commit(u, from, segEnd, k);
+      const last = lineBox(from, segEnd);
+      if (fitsAt(last.top, last.bottom, refsIn(u, from, segEnd))) {
+        commit(u, from, segEnd, last.bottom);
         if (forcedAt === undefined) return "ok";
         // Forced page break: what follows starts the next page.
         if (forcedAt >= shownEnd) {
           forceNext = "page";
           return "ok";
         }
-        addSpacer(forcedAt, "inline", caret(forcedAt, 1).top);
+        addSpacer(forcedAt, "inline", caret(forcedAt, 1).top, () => lineLead(u, forcedAt, end));
         from = forcedAt;
         continue;
       }
       if (keepLines && from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
 
       // First position whose line overflows the page (with the notes referenced up to it).
-      const overflows = (pos: number, withNotes: boolean) => caret(pos, 1).bottom > (withNotes ? limitWith(k, refsIn(u, from, pos + 1)) : bodyEnd(k)) + EPS;
+      const overflows = (pos: number, withNotes: boolean) => {
+        const c = caret(pos, 1);
+        return withNotes ? !fitsAt(c.top, c.bottom, refsIn(u, from, pos + 1)) : c.bottom > bodyEnd(k) + EPS;
+      };
       const firstOverflow = (withNotes: boolean) => {
         let lo = from;
         let hi = segEnd;
@@ -1092,7 +1260,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         // At the top of a page, the line is taller than the page: keep it (it overflows) and go on after it.
         const next = nextLineStart(from, segEnd);
         if (next >= segEnd) {
-          commit(u, from, end, k);
+          commit(u, from, end, lineBox(from, end).bottom);
           return "ok";
         }
         split = next;
@@ -1116,11 +1284,22 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
           return "move";
         }
       }
-      commit(u, from, split, k);
-      addSpacer(split, "inline", caret(split, 1).top);
+      commit(u, from, split, lineBox(from, split).bottom);
+      addSpacer(split, "inline", caret(split, 1).top, () => lineLead(u, split, segEnd));
       from = split;
     }
     return "ok";
+  }
+
+  /**
+   * The line that ends at `end` (not before `from`). Its last thing can be a
+   * reference mark, raised above the text: the text reaches further down.
+   */
+  function lineBox(from: number, end: number): { top: number; bottom: number } {
+    const last = caret(end, -1);
+    if (end <= from) return last;
+    const first = caret(lineStart(end - 1, from), 1);
+    return { top: Math.min(first.top, last.top), bottom: Math.max(first.bottom, last.bottom) };
   }
 
   /** The first position after `from`'s line (up to `max`). */
@@ -1159,10 +1338,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   }
 
   if (!pages.length) pages.push({ section: 0, sectionStart: true, top: 0, geometry: geoOf(0) });
-  const footnotes: string[][] = pages.map(() => []);
-  for (const r of [...refs].sort((a, b) => a.pos - b.pos)) {
-    if (r.page >= 0 && r.page < pages.length && !footnotes[r.page].includes(r.id)) footnotes[r.page].push(r.id);
-  }
+  notePages(); // what is left of the last notes
+  const footnotes: NoteSlice[][] = pages.map((_, i) => (pageNotes[i] ?? []).map(({ h: _h, ...slice }) => slice));
   return { pages, footnotes, sections, spacers: spacers.sort((a, b) => a.pos - b.pos) };
 }
 
