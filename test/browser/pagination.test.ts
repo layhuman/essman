@@ -2020,6 +2020,37 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     }
   });
 
+  // GH-10: tables in headers, footers and notes must apply w:vMerge rowspans
+  // so tall cells spanning several rows do not inflate header height.
+  it("merges vertically merged cells in a header table so they do not inflate the header", async () => {
+    const cell = (content: string, vMerge?: "restart" | "continue") =>
+      `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/>${vMerge ? `<w:vMerge${vMerge === "restart" ? ' w:val="restart"' : ""}/>` : ""}</w:tcPr>${content}</w:tc>`;
+    const row = (hPt: number, cells: string) => `<w:tr><w:trPr><w:trHeight w:val="${hPt * 20}"/></w:trPr>${cells}</w:tr>`;
+    // A 120pt inline image in column 1 spans three 45pt rows (135pt total).
+    // Without rowspan, row 1 expands to 120pt and rows 2+3 add 90pt (210pt total).
+    const header =
+      `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>` +
+      row(45, cell(`<w:p>${inlineRun(120)}</w:p>`, "restart") + cell(p("Row 1"))) +
+      row(45, cell("<w:p/>", "continue") + cell(p("Row 2"))) +
+      row(45, cell("<w:p/>", "continue") + cell(p("Row 3"))) +
+      `</w:tbl>`;
+    const r = await render(page, Array.from({ length: 40 }, (_, i) => p(`Body ${i}`)).join(""), { header });
+    expect(r.violations).toEqual([]);
+    const h = await page.evaluate(() => {
+      const f = document.querySelector(".essman-frame")!;
+      const tbl = f.querySelector(".essman-header table")!;
+      const firstCell = tbl.querySelector("tr:first-child td:first-child")!;
+      return {
+        rowspan: firstCell.getAttribute("rowspan"),
+        hidden: tbl.querySelectorAll("td.essman-vmerge-cont").length,
+        tablePt: tbl.getBoundingClientRect().height * 0.75,
+      };
+    });
+    expect(h.rowspan).toBe("3");
+    expect(h.hidden).toBe(2);
+    expect(h.tablePt).toBeLessThan(155);
+  });
+
   it("fills page numbers inside content controls (Word's Page X of Y gallery)", async () => {
     const run = (x: string, rPr = "") => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ""}${x}</w:r>`;
     const field = (name: string, cached: string) =>

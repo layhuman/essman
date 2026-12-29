@@ -16,6 +16,7 @@ import { TAB_DATA_ATTR, fitTabs, type TabData } from "./tabs.js";
 import { BROWSER_IMAGE, applyAnchor, placePageAnchors } from "./nodeviews.js";
 import type { PageInfo } from "./pagination.js";
 import { anchorFrameOf } from "./sections.js";
+import { tableVerticalMerges } from "./layout.js";
 
 export interface FramesHost {
   document(): EssmanDocument;
@@ -424,6 +425,24 @@ export class PageFrames {
         hangingStop: attr(ind, "w:hanging") ? twipsToPt(attr(ind, "w:left") ?? "0") : undefined,
       };
       p.setAttribute(TAB_DATA_ATTR, JSON.stringify(data));
+    });
+    // Vertically merged table cells: headers, footers and notes do not run layoutPlugin.
+    const tableDoms = [...frag.querySelectorAll("table")];
+    const tableNodes: PMNode[] = [];
+    for (const b of filled) {
+      if (b.type.name === "table") tableNodes.push(b);
+      b.descendants((n) => { if (n.type.name === "table") tableNodes.push(n); return true; });
+    }
+    tableDoms.forEach((tbl, i) => {
+      const node = tableNodes[i];
+      if (!node) return;
+      const rows = tbl.querySelectorAll(":scope > tbody > tr");
+      for (const m of tableVerticalMerges(node)) {
+        const td = rows[m.row]?.children[m.cell] as HTMLElement | undefined;
+        if (!td) continue;
+        if (m.cont) td.classList.add("essman-vmerge-cont");
+        else if (m.span) td.setAttribute("rowspan", String(m.span));
+      }
     });
     return frag;
   }
