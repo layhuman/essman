@@ -1197,6 +1197,113 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(off).toEqual([d, d, d]);
   });
 
+  // The expected headers are what Word 16.0 shows (docs/items/GH-42.md).
+  describe("odd and even headers follow the page number's value", () => {
+    // 36pt lines: 18 of them fill a page.
+    const exact = `<w:spacing w:before="0" w:after="0" w:line="720" w:lineRule="exact"/>`;
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => p(`Line ${i}`, exact)).join("");
+    const sect = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    // A one-page first section, then a new section of three pages.
+    const twoSections = lines(1) + p("End", exact + sect) + lines(40);
+    const numbered = (attrs: string) => `<w:pgNumType ${attrs}/>`;
+    const slot = (name: string) => `<w:p><w:r><w:t xml:space="preserve">${name} </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p>`;
+
+    /** Open `body` with "Different odd and even pages" on and read each page's header and footer. */
+    const open = async (body: string, sectExtra: string, oddHeader = slot("ODD")) => {
+      const pkg = OpcPackage.fromZip(buildDocx(body, { header: oddHeader, footer: slot("ODDFTR"), sectExtra }));
+      const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+      let refs = "";
+      for (const [kind, name] of [["header", "EVEN"], ["footer", "EVENFTR"]] as const) {
+        const tag = kind === "header" ? "w:hdr" : "w:ftr";
+        pkg.setText(`word/${kind}-even.xml`, `<${tag} ${ns}>${slot(name)}</${tag}>`);
+        pkg.ensureContentType(`word/${kind}-even.xml`, CT[kind]);
+        const id = pkg.addRelationship("word/document.xml", REL_TYPES[kind], `${kind}-even.xml`);
+        refs += `<w:${kind}Reference w:type="even" r:id="${id}"/>`;
+      }
+      // The builder puts its references on the last section: move them all to the
+      // first one, so that every section inherits them.
+      const xml = pkg.getText("word/document.xml")!;
+      const own = xml.match(/<w:(header|footer)Reference [^>]*\/>/g)!.join("");
+      pkg.setText("word/document.xml", xml.replace(/<w:(header|footer)Reference [^>]*\/>/g, "").replace("<w:sectPr>", `<w:sectPr>${own}${refs}`));
+      return page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+        (window as any).ed = ed;
+        ed.commands.evenAndOddHeaders(true);
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        const frames = [...document.querySelectorAll(".essman-frame")];
+        const read = (s: string) => frames.map((f) => f.querySelector(s)?.textContent ?? "");
+        return { ...E.inspect(ed), headers: read(".essman-header"), footers: read(".essman-footer") };
+      }, Buffer.from(pkg.toZip()).toString("base64")) as Promise<Inspect & { headers: string[]; footers: string[] }>;
+    };
+
+    /** The part that editing page k's header opens. */
+    const editedPart = (k: number) =>
+      page.evaluate(async (k) => {
+        const ed = (window as any).ed;
+        ed.editHeaderFooter("header", k);
+        await ed.layoutSettled();
+        const part = ed.headerFooter.part;
+        ed.closeHeaderFooter();
+        await ed.layoutSettled();
+        return part;
+      }, k);
+
+    for (const [format, numbers] of [
+      ["lowerRoman", ["i", "ii", "iii"]],
+      ["upperLetter", ["A", "B", "C"]],
+    ] as const) {
+      it(`chooses them on ${format} pages`, async () => {
+        const [a, b, c] = numbers;
+        const r = await open(twoSections, numbered(`w:fmt="${format}" w:start="1"`));
+        expect(r.violations).toEqual([]);
+        expect(r.headers).toEqual(["ODD 1", `ODD ${a}`, `EVEN ${b}`, `ODD ${c}`]);
+        expect(r.footers).toEqual(["ODDFTR 1", `ODDFTR ${a}`, `EVENFTR ${b}`, `ODDFTR ${c}`]);
+        expect(await editedPart(1)).toBe("word/header1.xml");
+        expect(await editedPart(2)).toBe("word/header-even.xml");
+      });
+    }
+
+    it("moves the body of a roman page below its tall odd header", async () => {
+      const tall = Array.from({ length: 8 }, () => slot("ODD")).join("");
+      const r = await open(twoSections, numbered(`w:fmt="lowerRoman" w:start="1"`), tall);
+      expect(r.violations).toEqual([]);
+      // Each page's first line, from the top of its paper.
+      const tops = await page.evaluate(() => {
+        const paras = [...document.querySelectorAll(".ProseMirror > p")].map((x) => x.getBoundingClientRect().top);
+        return [...document.querySelectorAll(".essman-frame")].map((f) => {
+          const box = f.getBoundingClientRect();
+          return Math.min(...paras.filter((t) => t >= box.top && t < box.bottom)) - box.top;
+        });
+      });
+      expect(tops.length).toBe(4);
+      // Page ii has the short even header: its body starts at the 1in margin.
+      expect(tops[2]).toBeCloseTo(96, 0);
+      expect(tops[1]).toBeGreaterThan(120);
+      expect(tops[3]).toBeGreaterThan(120);
+    });
+
+    it("gives page 0 the even header, wherever it is in the document", async () => {
+      const r = await open(lines(20), numbered(`w:start="0"`));
+      expect(r.violations).toEqual([]);
+      expect(r.headers).toEqual(["EVEN 0", "ODD 1"]);
+      expect(r.footers).toEqual(["EVENFTR 0", "ODDFTR 1"]);
+      expect(await editedPart(0)).toBe("word/header-even.xml");
+    });
+
+    it("chooses them on decimal pages, continued or restarted", async () => {
+      const continued = await open(twoSections, "");
+      expect(continued.headers).toEqual(["ODD 1", "EVEN 2", "ODD 3", "EVEN 4"]);
+      expect(continued.footers).toEqual(["ODDFTR 1", "EVENFTR 2", "ODDFTR 3", "EVENFTR 4"]);
+      const restarted = await open(twoSections, numbered(`w:start="1"`));
+      expect(restarted.headers).toEqual(["ODD 1", "ODD 1", "EVEN 2", "ODD 3"]);
+      expect(restarted.footers).toEqual(["ODDFTR 1", "ODDFTR 1", "EVENFTR 2", "ODDFTR 3"]);
+    });
+  });
+
   it("aligns text at right tab stops with dot leaders", async () => {
     const body = `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9360"/></w:tabs></w:pPr><w:r><w:t>Clause 1. Definitions</w:t></w:r><w:r><w:tab/><w:t>3</w:t></w:r></w:p>` +
       `<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/></w:tabs></w:pPr><w:r><w:tab/><w:t>Centred</w:t></w:r></w:p>`;
