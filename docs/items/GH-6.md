@@ -36,7 +36,7 @@ Roadmap item `L3`.
 
 ## Plan
 
-Single part (Part 1), followed by fresh independent review (`rickshaw-review`), visual browser check (`rickshaw-ui-check`), full 137-doc private corpus comparison (`fidelity-check`), and `pnpm verify --all`.
+Batched Phase 2.5 PR combining `GH-6` (Part 1, done), `GH-10` (fixed directly on branch), and `GH-7` (Part 2 below), followed by fresh independent review (`rickshaw-review`), visual browser check (`rickshaw-ui-check`), full 137-doc private corpus comparison (`fidelity-check`), and `pnpm verify --all`.
 
 ### Part 1: Split and continue long footnotes across pages
 
@@ -138,6 +138,89 @@ Previously, `paginate()` assumed every footnote appears whole on its reference's
 
 **Checks to run before `rickshaw done`:**
 Run `pnpm exec vitest run test/browser/pagination.test.ts test/pdf.test.ts` and `pnpm verify` (confirm zero `NOT RUN` lines), commit cleanly (`feat(editor): GH-6 ...`, no AI attribution, 72-col body), and run `rickshaw done`.
+
+### Part 2: Endnotes (`GH-7` / `L4`)
+
+**Goal and why:**
+Endnotes are currently numbered in `notes.ts` and parsed in `loadContext` (`endnotesPart`, `endnotePr`), but never laid out or drawn. Lay out endnotes at the end of the document (`w:pos="docEnd"`, default) or at the end of each section (`w:pos="sectEnd"`, honouring `w:noEndnote`), reusing the `NoteSlice` / `fitNote` / `sliceNoteDom` machinery built in Part 1 so long endnotes also continue cleanly across pages in both screen and print/PDF.
+
+**Files you may change:**
+- `packages/docx/src/context.ts`
+- `packages/editor/src/pagination.ts`
+- `packages/editor/src/pages.ts`
+- `packages/editor/src/editor.ts`
+- `test/build-docx.ts`
+- `test/browser/pagination.test.ts`
+- `test/pdf.test.ts`
+- `docs/architecture.md`
+- `README.md`
+
+**Files you must leave alone:**
+- Everything else (do not change public exports in `packages/editor/src/index.ts`, document schema, or `test/canonical.ts`).
+
+**Design details and traps to watch for:**
+1. **`packages/docx/src/context.ts`:**
+   - Extend `NotePr` with optional `pos?: string` (`"docEnd"` | `"sectEnd"`, parsed from `w:pos/@w:val` inside `w:footnotePr`/`w:endnotePr` in `settings.xml` and section `w:sectPr`). Default `endnotePr.pos` to `"docEnd"`.
+   - Note: `DocumentContext` is exported from `@essman/docx`; adding an optional property `pos?: string` on `NotePr` is purely additive and backwards-compatible.
+   - Also check per-section `w:endnotePr` and `w:noEndnote`: in `pagination.ts`, `sections[section]` holds each section's `w:sectPr`, so `pagination.ts` can read section-level `w:noEndnote` (present and `w:val` not `"0"` / `"false"`) and section-level `w:endnotePr/w:pos` (falling back to `ctx.endnotePr.pos ?? "docEnd"`).
+
+2. **Reuse note measurement & DOM-clean slicing (`packages/editor/src/pages.ts` and `packages/editor/src/editor.ts`):**
+   - Parameterize `PageFrames`'s note helpers (`noteBlocks`, `renderNote`, `measureNote`, `fitNote`, `separatorHeight`, `continuationSeparatorHeight`, `noteHeight`) by `kind: "footnote" | "endnote"` (picking `ctx.footnotesPart` vs `ctx.endnotesPart`, `this.host.footnoteLabel` vs `this.host.endnoteLabel`, and separate cache keys `f:...` vs `e:...`).
+   - Add `endnoteLabel(id: string): string` to `FramesHost` (`packages/editor/src/pages.ts`) and wire it in `packages/editor/src/editor.ts` (`endnoteLabel: (id) => this.noteLabels().endnotes.get(id) ?? ""`).
+   - Wire `endnotes` (`NoteMetrics`) in `packages/editor/src/editor.ts`'s `paginationHost()` alongside `notes`, only when `this.ctx.endnotesPart` exists (or always backed by `this.frames` returning 0 when no `endnotesPart`!).
+
+3. **Endnote layout in `packages/editor/src/pagination.ts`:**
+   - Add `export interface EndnoteBlock { top: number; notes: NoteSlice[] }` (`top` in unscaled CSS px from the page's paper top) and `endnotes: EndnoteBlock[][]` on `LayoutResult` (one array of blocks per page; most pages have `[]`).
+   - Add `endnotes?: NoteMetrics` to `PaginationHost` and optional `endnotes?: NoteMetrics` parameter to `paginate()`.
+   - Collect endnote references (`ref?.kind === "endnote"`) per unit alongside footnotes (preserving document order, deduplicating ids already queued/placed).
+   - Maintain `pendingEndnotes: string[]` (endnote ids referenced since the last endnote dump).
+   - Helper `flushEndnotes(startY: number, nextUnit?: Unit)`:
+     - If `!endnotes || !pendingEndnotes.length`, return.
+     - If `carry.length > 0` (unresolved footnotes on page `k`), advance to a clean page via `newPage(false)` (draining carried footnotes) and set `startY = pageStart(k)`.
+     - Remember `const startPage = k; const initialY = startY;`.
+     - Loop while `queue` (cloned from `pendingEndnotes` as `{ id, from?: NoteCursor }[]`) is non-empty:
+       - `const g = pages[k].geometry;`
+       - `const continued = !!queue[0].from;`
+       - `const sepH = (continued ? endnotes.continuationSeparator(g) : endnotes.separator(g)) * scale;`
+       - Available room on page `k`: `const avail = limitWith(k) - startY;` (above any footnotes on page `k`!).
+       - Note: `atPageTop = startY <= pageStart(k) + EPS && !hasNotes(k)`.
+       - Fit as many items from `queue` into `avail - sepH` as fit (`atLeastOne = atPageTop && blockNotes.length === 0`).
+       - If nothing fit on page `k` (`blockNotes.length === 0`): call `newPage(false)` and set `startY = pageStart(k)` and continue!
+       - Record `pageEndnotes[k].push({ top: (startY - paperTop(k)) / scale, notes: blockNotes })` and compute `endY = startY + sepH + sum(n.h * scale)`.
+       - If `queue.length > 0`: call `newPage(false)` and set `startY = pageStart(k)`.
+       - Else: update `startY = endY` and finish!
+     - **Spacing for following content (`sectEnd` before a *continuous* section!):**
+       If `nextUnit` exists and will NOT be forced onto a new page (`forceNext === null` — i.e., a continuous section break on the same page!), push `nextUnit` down past the endnote block by adding a `kind: "block"` spacer at `nextUnit.pos` of height `(startY - nextTop) / scale` (where `nextTop = measure(nextUnit).top`) and updating `offset += Math.max(0, startY - nextTop)`! (Handle `nextUnit` being a table's first row by placing the spacer at `nextUnit.table.pos` just like forced breaks!)
+   - Call `flushEndnotes(...)`:
+     - At the end of a section (`if (u.sectPr)`), when the section's effective endnote pos is `"sectEnd"` and `sectPr` does NOT have `<w:noEndnote/>` (unless `w:val="0"`/`"false"`): flush right after `u` (passing `startY = measure(u).bottom`, and after determining `forceNext`, pass `forceNext === null ? units[i + 1] : undefined`!).
+     - After the main `units` loop finishes: first drain any remaining footnote `carry`? Careful: Word places endnotes after the last body line on the last body page (above that page's footnotes, or on the following page if they don't fit between the body's last line and the footnotes — or after drained footnote pages if `carry.length > 0`!). Then if `carry.length > 0`, drain any remaining footnote `carry` too.
+
+4. **Rendering endnotes in `PageFrames.render()` (`packages/editor/src/pages.ts`):**
+   - Include `layout.endnotes` and endnote labels in `PageFrames.render()`'s `key`.
+   - For each `block` in `layout.endnotes[i] ?? []`:
+     - Create `<div class="essman-hf essman-notes essman-endnotes">` with `left: ${g.marginLeftPt}pt`, `right: ${g.marginRightPt}pt`, `top: ${block.top}px`.
+     - Render separator (`continuationSeparator` if `block.notes[0]?.continued` and present in `endnotes.xml`, else `separator`) and each sliced endnote (`sliceNoteDom`, `data-endnote=slice.id`, `data-continued="true"` when continued).
+     - Remember `fitTabs(this.el, this.host.tabSheet())` already runs at the end of `PageFrames.render()`, sizing tabs inside endnotes too!
+
+5. **Tests (`test/build-docx.ts`, `test/browser/pagination.test.ts`, `test/pdf.test.ts`):**
+   - Add `endnotes?: Record<string, string>`, `settingsExtra?: string`, `endnoteXml(text)`, and `endnoteRefRun(id)` to `test/build-docx.ts` (and expose `endnoteXml`/`endnoteRefRun` on `window.essman` in `test/browser/entry.ts` if needed, or import in tests!).
+   - In `test/browser/pagination.test.ts`:
+     - Default (`docEnd`) endnotes in a multi-page document: numbered (`i`, `ii`, ...), rendered after the body's last line on the last page under `endnotes.xml`'s `w:separator`, above any footnotes on that page, 0 violations.
+     - Long endnotes (> 1 page) continuing onto trailing pages under `w:continuationSeparator`, every marker word present once in order, 0 violations.
+     - `sectEnd` endnotes with a `nextPage` section break: Section 1's endnotes appear at the end of Section 1, Section 2's endnotes appear at the end of Section 2.
+     - `sectEnd` endnotes with a `continuous` section break: Section 1's endnotes sit between Section 1's last line and Section 2's first line with no overlap (`section2Top >= endnotesBottom`).
+     - `<w:noEndnote/>` on Section 1 with `sectEnd`: suppresses Section 1's endnotes so they appear at the end of Section 2.
+     - Endnotes coexisting with footnotes on the last page (both when endnotes fit between body and footnotes, and when footnotes leave too little room so endnotes start on a new page).
+     - Fallback when `endnotes.xml` omits `continuationSeparator`.
+   - In `test/pdf.test.ts`:
+     - Render a multi-page document with endnotes (including a long endnote spanning onto an extra page) via `@essman/pdf`: verify all words are inside `[72, pageH - 72]`, every endnote marker word appears exactly once in order after the body text.
+
+6. **Documentation (`docs/architecture.md` and `README.md`):**
+   - Update `docs/architecture.md` ("Pagination") to document endnote placement (`docEnd`, `sectEnd`, `w:noEndnote`, and multi-page continuation).
+   - Update `README.md` ("Known gaps" line ~179) to remove *"and endnotes are numbered but not yet shown at the end of the document"*.
+
+**Checks to run before `rickshaw done`:**
+Run `pnpm exec vitest run test/browser/pagination.test.ts test/pdf.test.ts` and `pnpm verify` (confirm zero `NOT RUN` lines), commit cleanly (`feat(editor): GH-7 ...`, no AI attribution, 72-col body), and run `rickshaw done`.
 
 ## Notes
 
