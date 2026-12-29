@@ -2150,6 +2150,7 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
             marginTop: 96,
             marginBottom: fr.height - 96,
             text: notes.map((n) => n.textContent ?? "").join(" "),
+            width: box?.width ?? 0,
             labels: notes.flatMap((n) => [...n.querySelectorAll<HTMLElement>(".essman-note-ref")].map((x) => x.dataset.note)),
             separator: !sep ? "none" : sep.classList.contains("essman-note-sep-cont") ? "continuation" : "normal",
           };
@@ -2277,12 +2278,98 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     });
 
     it("rewraps the rest on a page of another width", async () => {
-      const landscape = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
-      const body = noted("Referencing line") + p("End of section", landscape) + lines(60);
-      const r = await pages(buildDocx(body, { footnotes: { "1": footnoteXml(marked(900)) } }));
+      const margins = (side: number) => `<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="${side}" w:bottom="1440" w:left="${side}" w:header="720" w:footer="720" w:gutter="0"/>`;
+      // The referencing paragraph is its own section; the next one, narrower, starts page 2.
+      const first = `<w:p><w:pPr><w:sectPr>${margins(1440)}</w:sectPr></w:pPr><w:r><w:t>Referencing line</w:t></w:r>${footnoteRefRun("1")}</w:p>`;
+      const pkg = OpcPackage.fromZip(buildDocx(first + lines(60), { footnotes: { "1": footnoteXml(marked(900)) } }));
+      const last = `<w:sectPr><w:type w:val="continuous"/>${margins(2880)}</w:sectPr></w:body>`;
+      pkg.setText("word/document.xml", pkg.getText("word/document.xml")!.replace(/<w:sectPr>(?:(?!<\/w:sectPr>).)*<\/w:sectPr><\/w:body>/s, last));
+      const r = await pages(pkg.toZip());
       expectClear(r);
-      expect(r.pages.length).toBeGreaterThan(1);
+      const widths = r.pages.filter((pg) => pg.text).map((pg) => Math.round(pg.width));
+      expect(widths.length).toBeGreaterThan(1);
+      expect(widths[1]).toBeLessThan(widths[0]);
       expect(words(r)).toEqual(marks(900));
+    });
+
+    /** A footnote of `n` one-line paragraphs, spaced like the body's lines. */
+    const noteLines = (n: number, prefix = "W") =>
+      `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="276" w:lineRule="auto"/></w:pPr><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ${prefix}0.</w:t></w:r></w:p>` +
+      Array.from({ length: n - 1 }, (_, i) => line(`${prefix}${i + 1} applies.`)).join("");
+
+    /**
+     * Render `body` with a note that ends 1 to 3 lines short of filling its
+     * second page, so that little room is left above it there.
+     */
+    async function nearlyFull(body: string) {
+      const probe = await pages(buildDocx(body, { footnotes: { "1": noteLines(300) } }));
+      const count = (i: number) => words({ ...probe, pages: [probe.pages[i]] }).length;
+      const two = count(0) + count(1);
+      for (const short of [1, 2, 3]) {
+        const r = await pages(buildDocx(body, { footnotes: { "1": noteLines(two - short) } }));
+        expectClear(r);
+        expect(words(r), `${short} lines short`).toEqual(marks(two - short));
+      }
+    }
+
+    it("counts a paragraph's space before when it moves above a continued note", async () => {
+      const spaced = p("After the space", `<w:spacing w:before="720" w:after="0"/>`);
+      await nearlyFull(noted("Referencing line") + spaced + lines(10));
+    });
+
+    it("counts repeated header rows when a row moves above a continued note", async () => {
+      const row = (content: string, trPr: string) => `<w:tr><w:trPr>${trPr}</w:trPr><w:tc>${content}</w:tc></w:tr>`;
+      const header = row(p("Header", `<w:spacing w:before="720" w:after="0"/>`), "<w:tblHeader/><w:cantSplit/>");
+      const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>${header}${row(noted("Cell"), "<w:cantSplit/>")}${row(line("Next row"), "<w:cantSplit/>")}</w:tbl>`;
+      await nearlyFull(table + lines(10));
+    });
+
+    it("does not pull a kept-with-next line whose long note continues", async () => {
+      const kept = `<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r>${footnoteRefRun("1")}</w:p>`;
+      const next = `<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t xml:space="preserve">${text(3, 200)}</w:t></w:r></w:p>`;
+      for (const before of [5, 20, 36]) {
+        const r = await pages(buildDocx(lines(before) + kept + next + lines(20), { footnotes: { "1": footnoteXml(marked(900)) } }));
+        expectClear(r);
+        expect(r.pages[0].labels, `${before} lines before`).toEqual(["1"]);
+        expect(words(r), `${before} lines before`).toEqual(marks(900));
+      }
+    });
+
+    it("measures tabs in a long note as they are drawn", async () => {
+      const tabbed = Array.from({ length: 500 }, (_, i) => `W${i}</w:t><w:tab/><w:t xml:space="preserve">applies. `).join("");
+      const r = await pages(buildDocx(noted("Referencing line") + lines(60), { footnotes: { "1": footnoteXml(tabbed) } }));
+      expectClear(r);
+      expect(words(r)).toEqual(marks(500));
+    });
+
+    it("justifies the last line kept of a paragraph whose style justifies it", async () => {
+      const pkg = OpcPackage.fromZip(buildDocx(noted("Referencing line") + lines(60), { footnotes: { "1": footnoteXml(marked(900)) } }));
+      pkg.setText("word/styles.xml", pkg.getText("word/styles.xml")!.replace(/(w:styleId="FootnoteText">.*?)<\/w:pPr>/s, `$1<w:jc w:val="both"/></w:pPr>`));
+      await pages(pkg.toZip());
+      const last = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".essman-note p")].map((x) => x.style.textAlignLast));
+      expect(last[0]).toBe("justify");
+      expect(last.at(-1)).toBe("");
+    });
+
+    it("splits notes of one line there when together they cannot fit a page", async () => {
+      const c = (await pages(buildDocx(lines(150)))).pages[0].body;
+      const both = `<w:p><w:r><w:t>Two notes</w:t></w:r>${footnoteRefRun("1")}${footnoteRefRun("2")}</w:p>`;
+      const footnotes = { "1": noteLines(10), "2": noteLines(c - 5, "X") };
+      const r = await pages(buildDocx(lines(10) + both + lines(30), { footnotes }));
+      expectClear(r);
+      expect(r.pages[0].labels).toEqual(["1", "2"]);
+      expect(words(r)).toEqual(marks(10));
+      expect(words(r, "X")).toEqual(marks(c - 5, "X"));
+    });
+
+    it("starts a note after a split row on the next page when no line of it fits below", async () => {
+      const c = (await pages(buildDocx(lines(150)))).pages[0].body;
+      for (let n = 2 * c - 5; n <= 2 * c; n++) {
+        const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>${noted("Cell")}${lines(n)}</w:tc></w:tr></w:tbl>`;
+        const r = await pages(buildDocx(table + lines(5), { footnotes: { "1": footnoteXml(marked(2000)) } }));
+        expectClear(r);
+        expect(words(r), `${n} lines`).toEqual(marks(2000));
+      }
     });
   });
 
@@ -2742,6 +2829,15 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
       expect(await selected()).toEqual({ outlined: 0, draggable: false });
     });
   }
+
+  it("places a picture that follows a paragraph's break over pages of notes", async () => {
+    const note = Array.from({ length: 2000 }, (_, i) => `W${i} applies.`).join(" ");
+    const picture = front({ hFrom: "page", h: emu(20), vFrom: "page", v: emu(20) });
+    await open(buildDocx(para(r("Ref") + footnoteRefRun("1") + r(` ${text(5, 120)} `) + picture + r("MARK")), { footnotes: { "1": footnoteXml(note) } }));
+    const [at] = await pagesOf("MARK");
+    expect(at).toBeGreaterThan(1);
+    expect((await pictures())[0].page).toBe(at);
+  });
 
   it("places a picture after a page break on an exactly full page", async () => {
     // 648pt of body (Letter, 1in margins) holds exactly 27 lines of 24pt.

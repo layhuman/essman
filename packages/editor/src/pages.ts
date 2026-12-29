@@ -40,7 +40,8 @@ export class PageFrames {
   /** Measured height (px) of each footnote ("" for the separator), by id and page geometry. */
   private noteHeights = new Map<string, number>();
   private noteCache = new Map<string, PMNode[]>();
-  private noteFits = new Map<string, { height: number; next: NoteCursor | null }>();
+  /** What fitNote measured, by page geometry, note and start. */
+  private noteCuts = new Map<string, { height: number; cuts?: NoteCursor[]; at: number[] }>();
   private infoCache = new WeakMap<object, SectionInfo[]>();
   private lastKey = "";
   /** The header/footer being edited elsewhere: its box is left empty. */
@@ -59,7 +60,7 @@ export class PageFrames {
     this.lastKey = "";
     this.partHeights.clear();
     this.noteHeights.clear();
-    this.noteFits.clear();
+    this.noteCuts.clear();
   }
 
   /** Forget one header/footer part's content (after it was edited). */
@@ -108,7 +109,7 @@ export class PageFrames {
     this.partHeights.clear();
     this.noteCache.clear();
     this.noteHeights.clear();
-    this.noteFits.clear();
+    this.noteCuts.clear();
     for (const u of this.mediaUrls.values()) URL.revokeObjectURL(u);
     this.mediaUrls.clear();
     this.lastKey = "";
@@ -172,14 +173,15 @@ export class PageFrames {
         // Footnotes sit at the bottom of the body, above the bottom margin (and a tall footer).
         const box = this.noteBox(g);
         box.style.bottom = `calc(${g.marginBottomPt}pt + ${this.extents(layout.pages, i, layout.sections).bottom}px)`;
+        f.appendChild(box);
         box.appendChild(this.renderNote({ type: notes[0].continued ? this.continuationType() : "separator" }, ctx, g));
         for (const slice of notes) {
           const note = this.renderNote({ id: slice.id }, ctx, g);
-          sliceNoteDom(note, slice.from, slice.to);
           if (slice.continued) note.dataset.continued = "true";
+          // Attached first: slicing reads computed styles.
           box.appendChild(note);
+          sliceNoteDom(note, slice.from, slice.to);
         }
-        f.appendChild(box);
       }
     });
     fitTabs(this.el, this.host.tabSheet());
@@ -210,55 +212,69 @@ export class PageFrames {
    * render() draws it.
    */
   fitNote(id: string, g: PageGeometry, from: NoteCursor | undefined, maxPx: number, atLeastOne: boolean): { height: number; next: NoteCursor | null } {
-    const key = `${frameKey(g)}|${id}|${from?.block ?? 0}:${from?.offset ?? 0}|${maxPx.toFixed(1)}|${atLeastOne}`;
-    let out = this.noteFits.get(key);
-    if (out) return out;
-    const box = this.measureBox(g);
-    const whole = this.renderNote({ id }, this.host.context(), g);
-    this.el.appendChild(box);
-    const slice = (to?: NoteCursor) => {
+    const key = `${frameKey(g)}|${id}|${from?.block ?? 0}:${from?.offset ?? 0}`;
+    let known = this.noteCuts.get(key);
+    if (known && known.height <= maxPx + 0.5) return { height: known.height, next: null };
+    let whole: HTMLElement | undefined;
+    /** Lay out [from, to) in `box` and hand it to `read`. */
+    const slice = <T>(box: HTMLElement, to: NoteCursor | undefined, read: (note: HTMLElement) => T): T => {
+      whole ??= this.renderNote({ id }, this.host.context(), g);
       const note = whole.cloneNode(true) as HTMLElement;
-      sliceNoteDom(note, from, to);
       box.replaceChildren(note);
+      sliceNoteDom(note, from, to);
       fitTabs(box, this.host.tabSheet());
-      return { note, height: note.offsetHeight + lastMarginBottom(note) };
+      return read(note);
     };
-    const rest = slice();
-    out = { height: rest.height, next: null };
-    if (rest.height > maxPx + 0.5) {
-      const cuts: NoteCursor[] = [];
-      [...rest.note.children].forEach((el, i) => {
-        const block = (from?.block ?? 0) + i;
-        if (i) cuts.push({ block, offset: 0 });
-        if (el.tagName !== "P") return;
-        for (const offset of lineStarts(el as HTMLElement)) cuts.push({ block, offset: offset + (i ? 0 : (from?.offset ?? 0)) });
-      });
+    const heightOf = (note: HTMLElement) => note.offsetHeight + lastMarginBottom(note);
+    return this.measuring(g, (box) => {
+      if (!known) this.noteCuts.set(key, (known = { height: slice(box, undefined, heightOf), at: [] }));
+      if (known.height <= maxPx + 0.5) return { height: known.height, next: null };
+      const cuts = (known.cuts ??= slice(box, undefined, (note) => {
+        const out: NoteCursor[] = [];
+        [...note.children].forEach((el, i) => {
+          const block = (from?.block ?? 0) + i;
+          if (i) out.push({ block, offset: 0 });
+          if (el.tagName !== "P") return;
+          for (const offset of lineStarts(el as HTMLElement)) out.push({ block, offset: offset + (i ? 0 : (from?.offset ?? 0)) });
+        });
+        return out;
+      }));
+      const at = (i: number) => (known!.at[i] ??= slice(box, cuts[i], heightOf));
       // The last cut that fits.
       let lo = 0;
       let hi = cuts.length;
       let best: number | undefined;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        const { height } = slice(cuts[mid]);
-        if (height <= maxPx + 0.5) {
-          out = { height, next: cuts[mid] };
+        if (at(mid) <= maxPx + 0.5) {
           best = mid;
           lo = mid + 1;
         } else hi = mid;
       }
-      if (best === undefined) {
-        if (!atLeastOne) out = { height: 0, next: from ?? { block: 0, offset: 0 } };
-        else if (cuts.length) out = { height: slice(cuts[0]).height, next: cuts[0] };
-      }
+      if (best !== undefined) return { height: at(best), next: cuts[best] };
+      if (!atLeastOne) return { height: 0, next: from ?? { block: 0, offset: 0 } };
+      return cuts.length ? { height: at(0), next: cuts[0] } : { height: known.height, next: null };
+    });
+  }
+
+  /** Measure in a hidden notes box of a page of geometry `g`, with its own tab widths. */
+  private measuring<T>(g: PageGeometry, read: (box: HTMLElement) => T): T {
+    const box = this.measureBox(g);
+    this.el.appendChild(box);
+    try {
+      return read(box);
+    } finally {
+      box.replaceChildren();
+      fitTabs(box, this.host.tabSheet()); // no tabs left: drops the box's rules
+      box.remove();
     }
-    box.remove();
-    this.noteFits.set(key, out);
-    return out;
   }
 
   /** A hidden notes box with the width it has on a page of geometry `g`. */
   private measureBox(g: PageGeometry): HTMLElement {
     const box = this.noteBox(g);
+    // Its own scope: the frames' rules collapse tabs not sized under it.
+    box.dataset.tabScope = `${this.host.tabScope}-measure`;
     // The frames element is as wide as the widest page, so set the width the
     // box has on its own page rather than leaving it to the right margin.
     Object.assign(box.style, { width: `${anchorFrameOf(g).contentWidthPt}pt`, right: "auto", top: "0", visibility: "hidden" });
@@ -299,13 +315,12 @@ export class PageFrames {
     const key = `${"id" in which ? which.id : `#${which.type}`}@${frameKey(g)}`;
     const cached = this.noteHeights.get(key);
     if (cached !== undefined) return cached;
-    const box = this.measureBox(g);
-    const note = this.renderNote(which, this.host.context(), g);
-    box.appendChild(note);
-    this.el.appendChild(box);
-    fitTabs(box, this.host.tabSheet());
-    const h = note.offsetHeight + lastMarginBottom(note);
-    box.remove();
+    const h = this.measuring(g, (box) => {
+      const note = this.renderNote(which, this.host.context(), g);
+      box.appendChild(note);
+      fitTabs(box, this.host.tabSheet());
+      return note.offsetHeight + lastMarginBottom(note);
+    });
     this.noteHeights.set(key, h);
     return h;
   }
@@ -507,18 +522,20 @@ function lineStarts(p: HTMLElement): number[] {
   const out: number[] = [];
   const range = p.ownerDocument.createRange();
   let before = 0;
-  let bottom: number | undefined;
+  let line: { top: number; bottom: number } | undefined;
   for (const t of textNodes(p)) {
     for (let i = 0; i < t.length; i++) {
       range.setStart(t, i);
       range.setEnd(t, i + 1);
       const r = range.getClientRects()[0];
       if (!r || !r.height) continue;
-      // A new line starts wholly below most of the one before (superscripts sit higher).
-      if (bottom !== undefined && r.top + r.height / 2 > bottom) {
+      // A new line barely overlaps the one before. Superscripts and subscripts
+      // overlap it mostly, whichever of them or the text comes first.
+      if (line && Math.min(r.bottom, line.bottom) - Math.max(r.top, line.top) < Math.min(r.height, line.bottom - line.top) / 2) {
         out.push(before + i);
-        bottom = r.bottom;
-      } else bottom = Math.max(bottom ?? r.bottom, r.bottom);
+        line = undefined;
+      }
+      line = { top: Math.min(r.top, line?.top ?? r.top), bottom: Math.max(r.bottom, line?.bottom ?? r.bottom) };
     }
     before += t.length;
   }
@@ -551,7 +568,8 @@ function sliceNoteDom(note: HTMLElement, from?: NoteCursor, to?: NoteCursor) {
       remove(point(el, to.offset), [el, el.childNodes.length]);
       el.style.paddingBottom = "0";
       // The last line kept is not the paragraph's last.
-      if (el.style.textAlign === "justify") el.style.textAlignLast = "justify";
+      // Computed: the alignment can come from the paragraph's style.
+      if (getComputedStyle(el).textAlign === "justify") el.style.textAlignLast = "justify";
     }
     for (const b of blocks.slice(to.block + (to.offset > 0 ? 1 : 0))) b.remove();
   }
