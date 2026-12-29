@@ -95,6 +95,208 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
     expect(new Set(r.lines.map((l) => l.page)).size).toBe(r.pageCount);
   });
 
+  // GH-36: the layout depends only on the document, never on the spacers of an earlier pass.
+  describe("lays out an edited document like the same document reopened", () => {
+    const EXACT = `<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>`;
+    const line = (t: string) => p(t, EXACT);
+    // 27 lines of 24pt fill a page. With one line `before`, `lines` of them and
+    // the pad, `straddle` starts on line `lines` + 3, moved down by `twips`.
+    const body = (twips: number, before: string, lines: number, straddle: string) =>
+      before +
+      Array.from({ length: lines }, (_, i) => line(`Line ${i}`)).join("") +
+      p("Pad", `<w:spacing w:before="0" w:after="${twips}" w:line="480" w:lineRule="exact"/>`) +
+      straddle +
+      // Fractional heights, so the document's height is not a whole number of pixels.
+      Array.from({ length: 5 }, (_, i) => p(`Tail ${i}`, `<w:spacing w:before="0" w:after="${twips % 7}" w:line="227" w:lineRule="exact"/>`)).join("");
+
+    /** Open `docx`, apply `edit`, and compare the layout with that of the result exported and reopened. */
+    const compare = (docx: string, edit: "deleteAbove" | "insertAbove" | "editInside" | "deleteInside" | "restyle", cut = 0) =>
+      page.evaluate(
+        async ({ docx, edit, cut }) => {
+          const E = (window as any).essman;
+          const m = document.getElementById("m")!;
+          const settle = async (ed: any) => {
+            await ed.layoutSettled();
+            await ed.layoutSettled();
+          };
+          const signature = (ed: any) => {
+            const spacers = ed.view.state.plugins.find((pl: any) => pl.key.startsWith("essman-pagination")).getState(ed.view.state).spacers;
+            return JSON.stringify({
+              pages: ed.pageCount,
+              lines: E.inspect(ed).lines.map((l: any) => [l.block, l.page, Math.round(l.top)]),
+              spacers: spacers.map((s: any) => [s.pos, s.kind, Math.round(s.height), Math.round(s.tail ?? 0)]),
+            });
+          };
+          const open = async (document_: unknown) => {
+            m.replaceChildren();
+            const ed = new E.EssmanEditor(m, { document: document_ });
+            await settle(ed);
+            return ed;
+          };
+          const ed = await open(E.importDocx(E.buildDocx(docx, {})));
+          const { state } = ed.view;
+          const first = state.doc.child(0);
+          if (edit === "restyle") {
+            // Only a layout input changes: the text reflows, the document does not.
+            // The fresh editor below is opened with the same style.
+            m.style.letterSpacing = `-${cut / 50}px`;
+            ed.refreshContext();
+          } else if (edit === "deleteAbove") ed.view.dispatch(state.tr.delete(0, first.nodeSize));
+          else if (edit === "insertAbove") ed.view.dispatch(state.tr.insert(0, first));
+          else {
+            let at = -1;
+            state.doc.forEach((n: any, pos: number) => { if (n.textContent.startsWith("Straddle")) at = pos; });
+            // Reflows the paragraph, so the old spacer is no longer at the start of a line.
+            // Deleting can leave the old spacer holding back a word that now fits before it.
+            ed.view.dispatch(edit === "editInside" ? state.tr.insertText("extraordinarily ", at + 1) : state.tr.delete(at + 10, at + 10 + cut));
+          }
+          await settle(ed);
+          const edited = signature(ed);
+          const bytes = ed.exportDocx();
+          ed.destroy();
+          const again = await open(E.importDocx(bytes));
+          const reopened = signature(again);
+          again.destroy();
+          m.style.letterSpacing = "";
+          return { edited, reopened };
+        },
+        { docx, edit, cut },
+      );
+
+    for (const edit of ["deleteAbove", "insertAbove", "editInside", "deleteInside", "restyle"] as const) {
+      it(`across a sweep of the page's end (${edit})`, async () => {
+        const different: number[] = [];
+        const splits = new Set<string>();
+        // Twentieths of a point around the boundary (the tolerance is 0.5px, 7.5 twips).
+        for (let twips = 0; twips <= 20; twips++) {
+          const before = edit === "deleteAbove" ? line("Delete me") + line("Line a") : edit === "insertAbove" ? "" : line("Line a");
+          // Every case has one line above `lines` once edited. An empty paragraph is
+          // the page's 27th line: its box, not a font's glyphs, meets the page's
+          // end, so it moves to the next page within the sweep.
+          // Editing inside takes a paragraph that wraps, split with a spacer inside it.
+          const inside = edit !== "deleteAbove" && edit !== "insertAbove";
+          const r = await compare(body(twips, before, inside ? 21 : 24, inside ? p(`Straddle ${text(3, 150)}`, EXACT) : `<w:p><w:pPr>${EXACT}</w:pPr></w:p>`), edit, 1 + twips * 2);
+          if (r.edited !== r.reopened) different.push(twips);
+          const spacers: [number, string][] = JSON.parse(r.reopened).spacers;
+          if (inside) expect(spacers.map((s) => s[1])).toContain("inline");
+          splits.add(JSON.stringify(spacers.map((s) => s[0])));
+        }
+        expect(different).toEqual([]);
+        if (edit === "deleteAbove" || edit === "insertAbove") expect(splits.size, "the sweep crosses the page's end").toBeGreaterThan(1);
+      }, 120_000);
+    }
+  });
+
+  it("paginates inside a scaled element as it does unscaled", async () => {
+    const body = Array.from({ length: 60 }, (_, i) => p(text(i, 60 + ((i * 53) % 90)))).join("");
+    const plain = await render(page, body);
+    const before = await page.evaluate(() => document.getElementById("m")!.style.cssText);
+    await page.evaluate(() => { document.getElementById("m")!.style.cssText += ";transform:scale(0.75);transform-origin:0 0"; });
+    try {
+      const scaled = await render(page, body);
+      expect(plain.pageCount).toBeGreaterThan(2);
+      expect(scaled.pageCount).toBe(plain.pageCount);
+      expect(scaled.lines.map((l) => [l.block, l.page])).toEqual(plain.lines.map((l) => [l.block, l.page]));
+    } finally {
+      await page.evaluate((css) => { document.getElementById("m")!.style.cssText = css; }, before);
+    }
+  });
+
+  it("keeps the scroll position while it measures again", async () => {
+    await render(page, Array.from({ length: 80 }, (_, i) => p(text(i, 90))).join(""));
+    const r = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      const m = document.getElementById("m")!;
+      const css = m.style.cssText;
+      try {
+        m.style.height = "600px";
+        const root = ed.root as HTMLElement;
+        root.scrollTop = root.scrollHeight;
+        const before = root.scrollTop;
+        ed.view.dispatch(ed.view.state.tr.insertText("x", ed.view.state.doc.content.size - 2));
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        return { before, after: root.scrollTop };
+      } finally {
+        m.style.cssText = css;
+      }
+    });
+    expect(r.before).toBeGreaterThan(1000);
+    expect(Math.abs(r.after - r.before)).toBeLessThan(2);
+  });
+
+  // Removing the only page break closes that page's header, which asks for another pass.
+  it("settles only after the pass that closing a removed page's header asks for", async () => {
+    await render(page, p("First") + p("Second", `<w:pageBreakBefore/>`), { header: p("H") });
+    const r = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      ed.editHeaderFooter("header", 1);
+      await ed.layoutSettled();
+      const raf = window.requestAnimationFrame;
+      let pending = 0;
+      window.requestAnimationFrame = (cb) => {
+        pending++;
+        return raf.call(window, (t) => { pending--; cb(t); });
+      };
+      try {
+        const { doc } = ed.view.state;
+        ed.view.dispatch(ed.view.state.tr.delete(doc.child(0).nodeSize, doc.content.size));
+        await ed.layoutSettled();
+        return { pages: ed.pageCount, header: ed.headerFooter, pending };
+      } finally {
+        window.requestAnimationFrame = raf;
+      }
+    });
+    expect(r).toEqual({ pages: 1, header: null, pending: 0 });
+  });
+
+  // Removing the spacers redraws around the caret, which would break an input method's composition.
+  it("leaves the spacers alone while an input method composes", async () => {
+    await render(page, Array.from({ length: 60 }, (_, i) => p(text(i, 90))).join(""));
+    const r = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      const dom = ed.view.dom as HTMLElement;
+      const frames = () => new Promise((resolve) => setTimeout(resolve, 200));
+      const first = () => dom.querySelector(".essman-spacer");
+      const spacer = first();
+      dom.dispatchEvent(new CompositionEvent("compositionstart"));
+      const composing = ed.view.composing;
+      ed.view.dispatch(ed.view.state.tr.insertText("x", ed.view.state.doc.content.size - 2));
+      await frames();
+      const kept = first() === spacer;
+      dom.dispatchEvent(new CompositionEvent("compositionend"));
+      await ed.layoutSettled();
+      return { composing, kept, redrawn: first() !== spacer };
+    });
+    expect(r).toEqual({ composing: true, kept: true, redrawn: true });
+  });
+
+  // Removing the spacers recreates the copies of header rows, whose pictures
+  // load again; that must not start another round of passes.
+  it("settles with a picture in a repeated header row", async () => {
+    const cell = (content: string) => `<w:tc><w:p>${content}</w:p></w:tc>`;
+    const row = (content: string, trPr = "") => `<w:tr>${trPr}${cell(content)}</w:tr>`;
+    const table =
+      `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>` +
+      row(inlineRun(20), `<w:trPr><w:tblHeader/></w:trPr>`) +
+      Array.from({ length: 80 }, (_, i) => row(`<w:r><w:t>Row ${i}</w:t></w:r>`)).join("") +
+      `</w:tbl>`;
+    await render(page, table + p("After"));
+    const r = await page.evaluate(async () => {
+      const ed = (window as any).ed;
+      let dispatched = 0;
+      const quiet = () => new Promise((resolve) => setTimeout(resolve, 500));
+      ed.view.dispatch(ed.view.state.tr.insertText("x", ed.view.state.doc.content.size - 2));
+      await quiet();
+      const dispatch = ed.view.props.dispatchTransaction;
+      ed.view.setProps({ dispatchTransaction(this: any, tr: any) { dispatched++; dispatch.call(this, tr); } });
+      await quiet();
+      return { dispatched, copies: ed.view.dom.querySelectorAll(".essman-repeat-header img").length };
+    });
+    expect(r.copies).toBeGreaterThan(0);
+    expect(r.dispatched).toBe(0);
+  });
+
   it("avoids widows and orphans", async () => {
     const body = Array.from({ length: 60 }, (_, i) => p(text(i, 60 + ((i * 53) % 90)))).join("");
     const r = await render(page, body);
