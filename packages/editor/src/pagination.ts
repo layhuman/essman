@@ -773,11 +773,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     // what is taller than the page itself does not fit: a row is then split.
     return !movable && bottom <= bodyEnd(k) + EPS;
   };
-  /**
-   * Place note `id` on page p, below content that ends at `bottom`. `force`:
-   * keep its first line there even if it does not fit, when p has no notes.
-   */
-  const place = (id: string, p: number, bottom: number, force = true) => {
+  /** Place note `id` on page p, below content that ends at `bottom`. */
+  const place = (id: string, p: number, bottom: number) => {
     if (placed.has(id)) return;
     placed.add(id);
     const list = (pageNotes[p] ??= []);
@@ -791,8 +788,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         list.push({ id, continued: false, h: h / scale });
         return;
       }
-      let part = notes!.fit(id, g, undefined, Math.max(0, room) / scale, false);
-      if (part.height <= 0 && !list.length && force) part = notes!.fit(id, g, undefined, 0, true);
+      const part = room > 0 ? notes!.fit(id, g, undefined, room / scale, false) : { height: 0, next: null };
       if (part.height > 0) {
         list.push({ id, continued: false, h: part.height, ...(part.next && { to: part.next }) });
         if (!part.next) return;
@@ -977,7 +973,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (!fitsAt(top, bottom, own)) {
         if (splitRow(u, top, bottom)) {
           // split in place
-        } else if (top > pageStart(k) + EPS) {
+        } else if (top > pageStart(k) + EPS || hasNotes(k)) {
           moveWhole(i, top);
           // Taller than the page it moved to: split it there.
           const m2 = measure(u);
@@ -1129,7 +1125,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         if (!c.cuts.length) return true;
         return c.cuts[0].pos > (first.para ? first.pos + 1 : first.pos);
       };
-      if (guard === 0 && !atPageTop && top > prevStart + EPS && !cells.some(stays)) {
+      if (guard === 0 && !atPageTop && (top > prevStart + EPS || hasNotes(k0)) && !cells.some(stays)) {
         // Nothing would stay on this page: move the row instead.
         spacers.length = start;
         undo();
@@ -1159,7 +1155,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const { id } = refs[r];
       deferred ||= carry.length > 0 || noteHeight(page, id) > bodyEnd(page) - pageStart(page) - (notesHeight(page) || separatorHeight(page)) + EPS;
       // With no room below the row for a line of it, it starts on the next page.
-      if (deferred) place(id, k, grown, false);
+      if (deferred) place(id, k, grown);
       else place(id, page, pageStart(page));
     }
     splitRefs.add(u);
@@ -1179,7 +1175,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const keeps = (x: number) => !units[x].sectPr && units[x].page === k && units[x].kind === "p" && onOff(units[x].pPr, "w:keepNext") === true && !unitRefs[x].some((r) => unfinished.has(refs[r].id));
     // Word keeps nothing with the next across a section break, not even a continuous one.
     while (j > 0 && keeps(j - 1)) j--;
-    if (j < i && (units[j].top ?? 0) > pageStart(k) + EPS) {
+    if (j < i && ((units[j].top ?? 0) > pageStart(k) + EPS || hasNotes(k))) {
       // A chain from the section's first unit takes the section's start with it.
       if (j === 0 || units[j].startsSection) newSection = true;
       // The chain's notes leave this page with it, except those referenced before it too.
@@ -1198,8 +1194,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const { top: t2, bottom: b2 } = measure(units[i]);
       units[i].top = t2;
       units[i].page = k;
-      // Where a note of the chain continues, nothing more may be forced on.
-      if (units[i].kind === "p" && layoutParagraph(units[i], t2, b2, !carry.length) === "move") moveWhole(i, t2);
+      // Where a note of the chain continues or sits on the page, nothing more may be forced on.
+      if (units[i].kind === "p" && layoutParagraph(units[i], t2, b2, !carry.length && !hasNotes(k)) === "move") moveWhole(i, t2);
       return;
     }
     const u = units[i];
@@ -1227,7 +1223,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       commit(u, start, end, bottom);
       return "ok";
     }
-    if (start === end) return bottom > bodyEnd(k) + EPS && !atPageTop && top > pageStart(k) + EPS ? "move" : "ok";
+    const canMove = !atPageTop && (top > pageStart(k) + EPS || hasNotes(k));
+    if (start === end) return canMove ? "move" : "ok";
 
     // Where the visible content ends: a page break there ends the paragraph.
     let shownEnd = end;
@@ -1250,7 +1247,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
         from = forcedAt;
         continue;
       }
-      if (keepLines && from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
+      if (keepLines && from === start && canMove) return "move";
 
       // First position whose line overflows the page (with the notes referenced up to it).
       let lo = from;
@@ -1266,7 +1263,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       const splitTop = caret(split, 1).top;
       if (split <= from || splitTop <= firstTop + EPS) {
         // Not even one line fits.
-        if (from === start && top > pageStart(k) + EPS && !atPageTop) return "move";
+        if (from === start && canMove) return "move";
         // At the top of a page, the line is taller than the page: keep it (it overflows) and go on after it.
         const next = nextLineStart(from, segEnd);
         if (next >= segEnd) {
@@ -1278,7 +1275,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
       if (widowControl && from === start) {
         const linesBefore = countLines(from, split);
         const linesAfter = countLines(split, segEnd);
-        if (linesBefore < 2 && top > pageStart(k) + EPS && !atPageTop) return "move";
+        if (linesBefore < 2 && canMove) return "move";
         if (linesAfter < 2 && linesBefore >= 3) {
           // Pull one more line to the next page so it is not a widow.
           const prevTop = caret(split, -1).top;
@@ -1290,7 +1287,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
             else a = mid + 1;
           }
           if (a > from) split = a;
-        } else if (linesAfter < 2 && top > pageStart(k) + EPS && !atPageTop) {
+        } else if (linesAfter < 2 && canMove) {
           return "move";
         }
       }

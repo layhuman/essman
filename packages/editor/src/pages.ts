@@ -37,7 +37,7 @@ export class PageFrames {
   private mediaUrls = new Map<string, string>();
   /** Measured height (px) of each header/footer part, excluding floating pictures. */
   private partHeights = new Map<string, number>();
-  /** Measured height (px) of each footnote ("" for the separator), by id and page geometry. */
+  /** Measured height (px) of each footnote (and "#separator" / "#continuationSeparator"), by id and page geometry. */
   private noteHeights = new Map<string, number>();
   private noteCache = new Map<string, PMNode[]>();
   /** What fitNote measured, by page geometry, note and start. */

@@ -2376,6 +2376,25 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
         expect(words(r), `${n} lines`).toEqual(marks(2000));
       }
     });
+
+    it("starts a note on the next page when a tall unsplittable row fills page 1", async () => {
+      const tallRow = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="12700"/></w:trPr><w:tc>${noted("Tall row")}</w:tc></w:tr></w:tbl>`;
+      const r = await pages(buildDocx(tallRow + lines(5), { footnotes: { "1": footnoteXml(marked(400)) } }));
+      expectClear(r);
+      expect(r.pages[0].text).toBe("");
+      expect(r.pages[1].labels).toEqual(["1"]);
+      expect(words(r)).toEqual(marks(400));
+    });
+
+    it("moves empty and kept-with-next paragraphs past a capped footnote page", async () => {
+      const emptyKept = `<w:p><w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="12" w:space="1" w:color="000000"/></w:pBdr></w:pPr></w:p>`;
+      await nearlyFull(noted("Referencing line") + emptyKept + p("After empty", `<w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="exact"/>`) + lines(10));
+    });
+
+    it("moves a paragraph after a top-level bookmark off a nearly-full continuation page", async () => {
+      const bm = `<w:bookmarkStart w:id="1" w:name="bm"/><w:bookmarkEnd w:id="1"/>`;
+      await nearlyFull(noted("Referencing line") + bm + p("After bookmark", `<w:spacing w:before="720" w:after="0"/>`) + lines(10));
+    });
   });
 
   describe("keeps the space a footnote is drawn in, when sections differ in width", () => {
