@@ -71,7 +71,7 @@ Use an item instead (`rickshaw-intake`, then `rickshaw-lead`) for a risky area, 
 
 ## Statuses
 
-**Merged:** on `main`. **Live:** in a published package version. **Staged** is not used: there is no test environment. Until the board's columns are renamed, its `Staged` column means Merged and `Done (not deployed)` means In Review, as `.rickshaw/project.json` says.
+**Merged:** on `main`. **Live:** in a published package version. **Staged** is not used: there is no test environment.
 
 ## Documents
 

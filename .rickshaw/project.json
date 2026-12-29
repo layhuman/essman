@@ -31,10 +31,6 @@
     "type": "github-projects",
     "owner": "layhuman",
     "repo": "layhuman/essman",
-    "project": 2,
-    "columns": {
-      "In Review": "Done (not deployed)",
-      "Merged": "Staged"
-    }
+    "project": 2
   }
 }
