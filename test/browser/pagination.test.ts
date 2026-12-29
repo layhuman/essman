@@ -429,6 +429,12 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       ["a bookmark's end", `<w:bookmarkEnd w:id="5"/>`],
       ["a whole bookmark", `<w:bookmarkStart w:id="5" w:name="here"/><w:bookmarkEnd w:id="5"/>`],
       ["a comment range's end and its reference", `<w:commentRangeEnd w:id="6"/><w:r><w:commentReference w:id="6"/></w:r>`],
+      ["a field's end", `<w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+      ...["Ins", "Del", "MoveFrom", "MoveTo"].map((kind): [string, string] => [
+        `a custom XML ${kind} range`,
+        `<w:customXml${kind}RangeStart w:id="7" w:author="A"/><w:customXml${kind}RangeEnd w:id="7"/>`,
+      ]),
+      ["a soft hyphen", `<w:r><w:softHyphen/></w:r>`],
     ];
     const broken = (after: string, text = "Before", pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r>${pageBreak}${after}</w:p>`;
     /** The block's first line is at the top of the page (0-based) of a document with one page geometry. */
@@ -513,6 +519,44 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
 
     it("counts both of two page breaks with a marker between them", async () => {
       for (const [, xml] of invisible) expectAtTop(await render(page, broken(xml + pageBreak) + p("After")), 1, 2);
+    });
+
+    // A field's end draws nothing, but its result does, and so does hidden
+    // text, which the editor shows (css.ts).
+    for (const [what, xml] of [
+      ["a field with a visible result", `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+      ["hidden text", `<w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden</w:t></w:r>`],
+    ]) {
+      it(`moves ${what} after a page break to the next page`, async () => {
+        const r = await render(page, broken(xml) + p("After"));
+        expect(r.violations).toEqual([]);
+        expect(r.pageCount).toBe(2);
+        const own = r.lines.filter((l) => l.block === 0);
+        expect(own.map((l) => l.page)).toEqual([0, 1]);
+        expect(Math.abs(own[1].top - r.P)).toBeLessThan(2);
+      });
+    }
+
+    it("gives a section-break paragraph that draws nothing no list number", async () => {
+      const numPr = `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>`;
+      const item = (t: string) => p(t, numPr);
+      for (const [what, xml] of invisible) {
+        const body = item("One") + `<w:p><w:pPr>${numPr}${sect()}</w:pPr>${xml}</w:p>` + item("Two");
+        const pkg = OpcPackage.fromZip(buildDocx(body));
+        const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+        const level = `<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>`;
+        pkg.setText("word/numbering.xml", `<w:numbering ${ns}><w:abstractNum w:abstractNumId="0">${level}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`);
+        const numbers = await page.evaluate(async (b64) => {
+          const E = (window as any).essman;
+          const m = document.getElementById("m")!;
+          m.replaceChildren();
+          const ed = new E.EssmanEditor(m, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+          (window as any).ed = ed;
+          await ed.layoutSettled();
+          return [...document.querySelectorAll(".ProseMirror > p")].map((el) => el.querySelector(".essman-num")?.textContent ?? "");
+        }, Buffer.from(pkg.toZip()).toString("base64"));
+        expect(numbers, what).toEqual(["1.", "", "2."]);
+      }
     });
 
     it.skipIf(!hasPdftotext())("prints the pages of a full page whose break is followed by a marker", async () => {
