@@ -10,6 +10,7 @@ import {
   formatInches,
   PAGE_SETUP_REFUSED,
   parseInches,
+  selectMarginPreset,
   setOrientation,
   syncOrientationToSize,
 } from "../src/PageSetup.js";
@@ -80,6 +81,10 @@ describe("PageSetup helpers", () => {
     // Portrait -> landscape: [left, top, right, bottom].
     expect([landscape.marginTop, landscape.marginRight, landscape.marginBottom, landscape.marginLeft]).toEqual(["1.50", "0.50", "0.75", "1.00"]);
     expect(Object.values(landscape.dirty).every((v) => !v)).toBe(true);
+
+    // The list of margins names what the fields show.
+    expect(setOrientation(selectMarginPreset(start, "moderate"), "landscape").marginPreset).toBe("custom");
+    expect(setOrientation(selectMarginPreset(start, "narrow"), "landscape").marginPreset).toBe("narrow");
 
     const back = setOrientation(landscape, "portrait");
     expect(back.orientation).toBe("portrait");
@@ -412,8 +417,10 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
 
   it("keeps each section's orientation when applying a paper size to the whole document", async () => {
     await mount({ body: MIXED_ORIENTATIONS });
-    await placeCursorIn("Portrait");
+    // It is below the window, where a click does not reach it.
+    await page.evaluate(() => { const W = window as any; W.select(W.at("Portrait"), W.at("Portrait")); });
     await pageSetupButton().click();
+    expect((await panelInfo()).portraitPressed).toBe("true");
     await form().getByLabel("Paper size").selectOption("a4");
     await form().getByRole("button", { name: "Apply" }).click();
     await noPanel();
@@ -494,6 +501,62 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
     await page.mouse.click(box.x + box.width + 40, box.y + 40);
     await noPanel();
     expect((await pageSetup()).marginTopPt).toBeCloseTo(108, 0.5);
+  }, 30_000);
+
+  it("closes by keyboard and by its button from the size fields too", async () => {
+    await mount();
+    await placeCursorIn("Intro");
+    for (const field of ["Width (in)", "Height (in)"]) {
+      await pageSetupButton().click();
+      await form().getByLabel(field).focus();
+      await page.keyboard.press("Escape");
+      await noPanel();
+      expect(await documentHasFocus(), field).toBe(true);
+
+      await pageSetupButton().click();
+      await form().getByLabel(field).focus();
+      await pageSetupButton().click();
+      await noPanel();
+
+      await pageSetupButton().click();
+      await form().getByLabel(field).fill("10");
+      await page.keyboard.press("Enter");
+      await noPanel();
+      expect((await pageSetup())[field.startsWith("W") ? "widthPt" : "heightPt"], field).toBe(720);
+    }
+  }, 30_000);
+
+  it("gives the page both sides that are shown when only one is typed", async () => {
+    const sides = async (section?: number) => {
+      const s = await pageSetup(section);
+      return [s.widthPt, s.heightPt, s.orientation];
+    };
+    await mount();
+    await pageSetupButton().click();
+    await form().getByLabel("Width (in)").fill("12");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await sides()).toEqual([864, 792, "landscape"]);
+
+    await page.context().close();
+    await mount({ body: MIXED_ORIENTATIONS });
+    // For the whole document, a landscape section stays landscape. The portrait one is below the window.
+    await page.evaluate(() => { const W = window as any; W.select(W.at("Portrait"), W.at("Portrait")); });
+    expect(await sides()).toEqual([612, 792, "portrait"]);
+    await pageSetupButton().click();
+    await form().getByLabel("Width (in)").fill("8");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await sides(0)).toEqual([792, 576, "landscape"]);
+    expect(await sides(1)).toEqual([576, 792, "portrait"]);
+    // A landscape page of 11 x 8 inches, made 7 inches wide.
+    await placeCursorIn("Landscape");
+    await pageSetupButton().click();
+    await form().getByLabel("Width (in)").fill("7");
+    await form().getByLabel("Apply to").selectOption("section");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await sides(0)).toEqual([504, 576, "portrait"]);
   }, 30_000);
 
   it("is disabled in a read-only editor", async () => {

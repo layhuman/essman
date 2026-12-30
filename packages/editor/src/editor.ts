@@ -1080,10 +1080,10 @@ export class EssmanEditor implements C.CommandHost {
   /**
    * Change the page size, orientation or margins of one section, or of all of
    * them; `"current"` is the one that `pageSetup()` reads: that of the open
-   * header or footer, or else of the cursor. What `change` leaves out stays as it is in each section, except that
-   * a page turned by `orientation` turns its margins too, as in Word. A new
-   * width and height for all sections, without an `orientation`, leaves
-   * landscape sections landscape. Not undone by Undo.
+   * header or footer, or else of the cursor. What `change` leaves out stays as it
+   * is in each section, except that a page turned by `orientation` turns its
+   * margins too, as in Word. A new width and height for all sections, without
+   * an `orientation`, leaves landscape sections landscape. Not undone by Undo.
    *
    * Returns false, and changes nothing, in a read-only editor, if there is no
    * such section, if a side of the page is not between 36 and 1584 pt (Word's
@@ -1102,7 +1102,9 @@ export class EssmanEditor implements C.CommandHost {
       withPageSetup(sectPr, paperOnly ? { ...change, orientation: readPageSetup(sectPr).orientation } : change);
     const results = targets.map(update);
     if (!results.every(hasRoomForText)) return false;
-    if (results.some((next, i) => next !== targets[i])) this.changePageSetting(() => this.updateSectionProps(target, sections.length, update));
+    // For a section without properties, unchanged ones are empty.
+    const changed = results.some((next, i) => next !== targets[i] && (targets[i] || elements(next).length > 0));
+    if (changed) this.changePageSetting(() => this.updateSectionProps(target, sections.length, update));
     return true;
   }
 

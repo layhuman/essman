@@ -913,6 +913,14 @@ describe("page setup", () => {
     ]);
   });
 
+  it("does not turn a negative side margin into an exact top or bottom one", () => {
+    const outside = el("w:sectPr", null, [el("w:pgMar", { "w:top": "1440", "w:right": "1000", "w:bottom": "1200", "w:left": "-300", "w:header": "1", "w:footer": "2", "w:gutter": "0" })]);
+    const margins = (s: XElement) => elements(s).find((e) => e.n === "w:pgMar")!.a;
+    const turned = withPageSetup(outside, { orientation: "landscape" });
+    expect(margins(turned)).toMatchObject({ "w:top": "0", "w:right": "1440", "w:bottom": "1000", "w:left": "1200" });
+    expect(margins(withPageSetup(turned, { orientation: "portrait" }))).toMatchObject({ "w:top": "1440", "w:right": "1000", "w:bottom": "1200", "w:left": "0" });
+  });
+
   it("refuses what leaves no room, sections that are not there and a read-only editor, and then changes nothing", () => {
     let updates = 0;
     const e = open({ onUpdate: () => updates++ });
@@ -920,7 +928,7 @@ describe("page setup", () => {
     updates = 0;
     const bad: [Partial<PageSetup>, (number | "all")?][] = [
       [{ widthPt: 35 }], [{ heightPt: 1585 }], [{ widthPt: NaN }], [{ heightPt: Infinity }], [{ marginTopPt: -1 }], [{ marginLeftPt: NaN }],
-      [{ orientation: "sideways" as never }],
+      [{ orientation: "sideways" as never }], [{ marginTopPt: null as never }], [{ widthPt: "700" as never }],
       // 612 - 400 - 90 - 10 (gutter) leaves 112 pt; 442 leaves 70.
       [{ marginRightPt: 442 }, 0],
       // Enough room in the upright sections, not in the landscape one between them.

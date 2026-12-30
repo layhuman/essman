@@ -373,7 +373,8 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
             editor={editor}
             state={pageSetup}
             multiSection={multiSection}
-            onChange={setPageSetup}
+            // A field that loses the focus because the panel closes must not open it again.
+            onChange={(next) => setPageSetup((cur) => cur && next)}
             onDone={closePageSetup}
             onCancel={closePageSetup}
             firstFocusRef={pageSetupFirst}

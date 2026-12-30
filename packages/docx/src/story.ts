@@ -81,7 +81,8 @@ export interface PageSetup {
  *
  * `orientation` swaps the sides of a page that is not so already, and turns its
  * margins with it, as Word does. A size or margin in the same change is the one
- * of the turned page. The values are not checked.
+ * of the turned page. A negative side margin becomes 0 at the top or bottom,
+ * where a negative one means something else. The values are not checked.
  */
 export function withPageSetup(sectPr: XElement | undefined, change: Partial<PageSetup>): XElement {
   const kids = elements(sectPr);
@@ -117,8 +118,8 @@ export function withPageSetup(sectPr: XElement | undefined, change: Partial<Page
   const [t, r, b, l] = !turned
     ? [Math.abs(top), right, Math.abs(bottom), left]
     : change.orientation === "landscape"
-      ? [left, Math.abs(top), right, Math.abs(bottom)]
-      : [right, Math.abs(bottom), left, Math.abs(top)];
+      ? [Math.max(0, left), Math.abs(top), Math.max(0, right), Math.abs(bottom)]
+      : [Math.max(0, right), Math.abs(bottom), Math.max(0, left), Math.abs(top)];
   // A negative top or bottom margin is an exact one: a tall header does not push the text down.
   const signed = (v: number, old: number) => (old < 0 ? -v : v);
   const margins: [string, number, number][] = [

@@ -46,8 +46,9 @@ export function readPageSetup(sectPr: XElement | undefined): PageSetup {
 /** Whether the values of a change can be used at all, whatever the section. */
 export function isValidChange(c: Partial<PageSetup>): boolean {
   if (c.orientation !== undefined && c.orientation !== "portrait" && c.orientation !== "landscape") return false;
-  const sides = [c.widthPt, c.heightPt].every((v) => v === undefined || (v >= MIN_SIDE && v <= MAX_SIDE));
-  return sides && [c.marginTopPt, c.marginRightPt, c.marginBottomPt, c.marginLeftPt].every((v) => v === undefined || (v >= 0 && v <= MAX_SIDE));
+  const within = (v: unknown, min: number) => v === undefined || (typeof v === "number" && v >= min && v <= MAX_SIDE);
+  return [c.widthPt, c.heightPt].every((v) => within(v, MIN_SIDE)) &&
+    [c.marginTopPt, c.marginRightPt, c.marginBottomPt, c.marginLeftPt].every((v) => within(v, 0));
 }
 
 /** Whether a section leaves room for text between its margins, the gutter included. */

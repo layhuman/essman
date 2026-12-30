@@ -82,7 +82,7 @@ export interface PageSetupState {
   marginRight: string;
   marginBottom: string;
   marginLeft: string;
-  /** Exact points from the last chosen preset, so rounding for display is never applied. */
+  /** Exact points behind the text shown: the sides of the page, and margins from a preset. */
   exact: {
     widthPt?: number;
     heightPt?: number;
@@ -117,7 +117,7 @@ export function createPageSetupState(initial: PageSetup): PageSetupState {
     marginRight: formatInches(initial.marginRightPt),
     marginBottom: formatInches(initial.marginBottomPt),
     marginLeft: formatInches(initial.marginLeftPt),
-    exact: {},
+    exact: { widthPt: initial.widthPt, heightPt: initial.heightPt },
     dirty: {
       width: false,
       height: false,
@@ -138,6 +138,14 @@ function turnTuple<T>(next: "portrait" | "landscape", top: T, right: T, bottom: 
 }
 
 const stripSign = (s: string) => s.replace(/^-/, "");
+/** The text of a side margin that becomes the top or bottom one, where the document's own negative one becomes 0. */
+const upright = (s: string, typed: boolean) => (typed ? s : s.replace(/^-.*/, "0.00"));
+
+/** The preset that the margins shown make up. */
+function shownMarginPreset(top: string, right: string, bottom: string, left: string): MarginPresetKey {
+  const pt = (s: string) => parseInches(s) ?? NaN;
+  return detectMarginPreset(pt(top), pt(right), pt(bottom), pt(left));
+}
 
 /** Return the next state when the user clicks Portrait or Landscape. */
 export function setOrientation(state: PageSetupState, next: "portrait" | "landscape"): PageSetupState {
@@ -145,9 +153,9 @@ export function setOrientation(state: PageSetupState, next: "portrait" | "landsc
   const [marginTop, marginRight, marginBottom, marginLeft] = turnTuple(
     next,
     stripSign(state.marginTop),
-    state.marginRight,
+    upright(state.marginRight, state.dirty.marginRight),
     stripSign(state.marginBottom),
-    state.marginLeft,
+    upright(state.marginLeft, state.dirty.marginLeft),
   );
   const [mTopExact, mRightExact, mBottomExact, mLeftExact] = turnTuple(
     next,
@@ -168,6 +176,7 @@ export function setOrientation(state: PageSetupState, next: "portrait" | "landsc
     orientation: next,
     width: state.height,
     height: state.width,
+    marginPreset: shownMarginPreset(marginTop, marginRight, marginBottom, marginLeft),
     marginTop,
     marginRight,
     marginBottom,
@@ -370,7 +379,9 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
 
     const fields: (keyof PageSetupState["dirty"])[] = ["width", "height", "marginTop", "marginRight", "marginBottom", "marginLeft"];
     for (const field of fields) {
-      if (!next.dirty[field]) continue;
+      // The paper is one setting: with one side typed, the page gets both that are shown.
+      const side = field === "width" || field === "height";
+      if (side ? !next.dirty.width && !next.dirty.height : !next.dirty[field]) continue;
       const exactKey = EXACT_KEYS[field];
       const exact = next.exact[exactKey];
       if (exact !== undefined) {
