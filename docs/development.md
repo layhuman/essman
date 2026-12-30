@@ -25,7 +25,7 @@ The path map is `AREAS` in `scripts/verify.mjs`. Checks are independent and run 
 | `roundtrip` | `pnpm exec vitest run test/roundtrip.test.ts` | Lossless round trip (the sample and `fixtures/private/`), import mapping, export repairs, Yjs round trip, numbering, units. The gate runs the documents in three parts (`ESSMAN_CORPUS_PART=1/3`, …) |
 | `editor` | `pnpm exec vitest run test/editor.test.ts test/anchor.test.ts` | Rendering, commands and collaboration in jsdom; floating picture placement |
 | `layout` | `pnpm exec vitest run test/browser` | Pagination, footnotes, tables, headers and footers, sections, print, in Chromium |
-| `pdf` | `pnpm exec vitest run test/pdf.test.ts` | `@essman/pdf` output, word by word |
+| `pdf` | `pnpm exec vitest run test/pdf.test.ts` | `@essman/pdf` export (word by word) and best-effort PDF import (paragraphs, tables, styles, OCR) |
 | `react` | `pnpm exec vitest run packages/react/test` | The React view and the right-click menu, in Chromium |
 | `playground` | `pnpm --filter playground build` | The demo app bundle |
 | `tooling` | `node --test scripts/__tests__/verify.test.mjs` | The gate itself |

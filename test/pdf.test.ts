@@ -1,9 +1,22 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { inflateSync } from "node:zlib";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
+import { crc32, inflateSync } from "node:zlib";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
 import { buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "./build-docx.js";
-import { PdfRenderer } from "@essman/pdf";
-import { OpcPackage } from "@essman/ooxml";
+import {
+  PdfRenderer,
+  pdfToDocx,
+  importPdf,
+  parsePdftohtmlXml,
+  parseTesseractTsv,
+  reconstructDocxFromPages,
+  tesseractOcr,
+  type ExtractedPage,
+} from "@essman/pdf";
+import { NumberingTracker, OpcPackage, attr, child, elements, parseXml, type XElement } from "@essman/ooxml";
+import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium } from "./browser/harness.js";
 
@@ -216,4 +229,670 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
       expect(note!.yMax).toBeLessThanOrEqual(note!.pageH - 72 + 1);
     }
   }, 90_000);
+
+  it.skipIf(!hasPdftotext())("imports a digital PDF with headings, wrapped paragraphs, inline styles, lists, tables and mixed page sizes", async () => {
+    const filler = "This paragraph wraps across multiple lines so PDF import must merge consecutive body lines into one editable paragraph without splitting every line into its own block.";
+    const cell = (t: string, w: number, bold = false) =>
+      `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr><w:p><w:r>${bold ? "<w:rPr><w:b/></w:rPr>" : ""}<w:t>${t}</w:t></w:r></w:p></w:tc>`;
+    const tbl =
+      `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="9360" w:type="dxa"/></w:tblPr>` +
+      `<w:tblGrid><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/></w:tblGrid>` +
+      `<w:tr>${cell("Item", 3120, true)}${cell("Owner", 3120, true)}${cell("Amount", 3120, true)}</w:tr>` +
+      `<w:tr>${cell("Alpha", 3120)}${cell("Alice", 3120)}${cell("100", 3120)}</w:tr>` +
+      `<w:tr>${cell("Beta", 3120)}${cell("Bob", 3120)}${cell("250", 3120)}</w:tr>` +
+      `</w:tbl>`;
+    const sectPortrait = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const sectLandscape = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Master Overview</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t xml:space="preserve">${filler} Includes </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:t xml:space="preserve">, </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:rPr><w:color w:val="1A5FB4"/></w:rPr><w:t>blue</w:t></w:r><w:r><w:t> words.</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>• Bullet item one</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>• Bullet item two</w:t></w:r></w:p>` +
+      tbl +
+      `<w:p><w:pPr>${sectPortrait}</w:pPr><w:r><w:t>End of portrait page.</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>Landscape Schedule Page</w:t></w:r></w:p>`;
+    const srcPkg = OpcPackage.fromZip(buildDocx(body));
+    srcPkg.setText(
+      "word/document.xml",
+      srcPkg.getText("word/document.xml")!.replace(/<w:sectPr>(?:(?!<w:sectPr>)[\s\S])*?<\/w:sectPr><\/w:body>/, `${sectLandscape}</w:body>`),
+    );
+    const { pdf } = await renderer.render(srcPkg.toZip());
+
+    const imported = await importPdf(pdf, { ocr: "off" });
+    expect(imported.pages).toBe(2);
+    expect(imported.ocrPages).toEqual([]);
+    const xml = imported.pkg.getText("word/document.xml")!;
+    expect(xml).toContain("Master Overview");
+    expect(xml).toContain("Landscape Schedule Page");
+    expect(xml).toMatch(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r><w:t>Master Overview/);
+    expect(xml).toContain("<w:b/>");
+    expect(xml).toContain("<w:i/>");
+    // PDF float RGB conversion may round channel values by ±1 LSB (0x5F -> 0x5E).
+    expect(xml).toMatch(/<w:color w:val="1A5[EF]B4"/i);
+    // Wrapped multi-line filler paragraph merged into a single paragraph node.
+    let mergedParaFound = false;
+    imported.doc.descendants((n) => {
+      if (n.type.name === "paragraph" && n.textContent.includes("This paragraph wraps") && n.textContent.includes("blue words.")) {
+        mergedParaFound = true;
+      }
+      return true;
+    });
+    expect(mergedParaFound).toBe(true);
+    // Bullet list reconstructed in numbering.xml.
+    expect(imported.pkg.getText("word/numbering.xml")).toContain("<w:abstractNum");
+    // Multi-column table reconstructed as a real OOXML table with header row & all cells.
+    let tableCount = 0;
+    let tableText = "";
+    imported.doc.descendants((n) => {
+      if (n.type.name === "table") {
+        tableCount++;
+        tableText += n.textContent;
+      }
+      return true;
+    });
+    expect(tableCount).toBe(1);
+    for (const word of ["Item", "Owner", "Amount", "Alpha", "Alice", "100", "Beta", "Bob", "250"]) {
+      expect(tableText).toContain(word);
+    }
+    expect(xml).toContain('w:orient="landscape"');
+    const roundTripped = importDocx(exportDocx(imported));
+    expect(roundTripped.doc.textContent).toContain("Master Overview");
+    expect(roundTripped.doc.textContent).toContain("Landscape Schedule Page");
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("runs OCR on scanned image-only PDF pages via OcrProvider, supports ocr: always and plain-string OCR, and warns gracefully when unavailable", async () => {
+    const { pdf } = await renderer.render(buildDocx("<w:p/>"));
+    const seenPngs: Uint8Array[] = [];
+    const seenPages: number[] = [];
+    const res = await pdfToDocx(pdf, {
+      ocr: "auto",
+      ocrDpi: 150,
+      ocrProvider: async (png, info) => {
+        seenPngs.push(png);
+        seenPages.push(info.page);
+        return {
+          spans: [
+            { top: 72, left: 72, width: 220, height: 18, runs: [{ text: "Scanned Heading", fontSizePt: 18, bold: true }] },
+            { top: 110, left: 72, width: 400, height: 11, runs: [{ text: "Recognized body text from scan.", fontSizePt: 11 }] },
+          ],
+        };
+      },
+    });
+    expect(res.pages).toBe(1);
+    expect(res.ocrPages).toEqual([1]);
+    expect(seenPages).toEqual([1]);
+    expect(Array.from(seenPngs[0]!.subarray(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const doc = importDocx(res.docx);
+    expect(doc.doc.textContent).toContain("Scanned Heading");
+    expect(doc.doc.textContent).toContain("Recognized body text from scan.");
+
+    // ocr: "always" overrides digital text layer and supports plain-string OcrResult.
+    const { pdf: digitalPdf } = await renderer.render(buildDocx("<w:p><w:r><w:t>Original embedded digital text layer with plenty of characters.</w:t></w:r></w:p>"));
+    const alwaysRes = await pdfToDocx(digitalPdf, {
+      ocr: "always",
+      ocrProvider: () => "OCR Line One\n\nOCR Paragraph Two",
+    });
+    expect(alwaysRes.ocrPages).toEqual([1]);
+    const alwaysDoc = importDocx(alwaysRes.docx);
+    expect(alwaysDoc.doc.textContent).toContain("OCR Line One");
+    expect(alwaysDoc.doc.textContent).toContain("OCR Paragraph Two");
+    expect(alwaysDoc.doc.textContent).not.toContain("Original embedded");
+
+    // ocr: "always" with no provider and missing tesseract throws a clear error.
+    await expect(
+      pdfToDocx(digitalPdf, { ocr: "always", tesseractPath: "__nonexistent_tesseract_bin__" }),
+    ).rejects.toThrow(/OCR requested/);
+
+    let called = false;
+    const off = await pdfToDocx(pdf, { ocr: "off", ocrProvider: () => { called = true; return ""; } });
+    expect(called).toBe(false);
+    expect(off.ocrPages).toEqual([]);
+
+    const warned = await pdfToDocx(pdf, { ocr: "auto", tesseractPath: "__nonexistent_tesseract_bin__" });
+    expect(warned.ocrPages).toEqual([]);
+    expect(warned.warnings.some((w) => w.includes("Skipped OCR"))).toBe(true);
+  }, 90_000);
+});
+
+describe("PDF import unit helpers", () => {
+  it("parses pdftohtml XML preserving inline whitespace, self-closing tags, > in attrs, font names, bold/italic, colors and links", () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pdf2xml SYSTEM "pdf2xml.dtd">
+<pdf2xml>
+<page number="1" position="absolute" top="0" left="0" height="792" width="612">
+  <fontspec id="0" size="11" family="ABCDEF+Calibri-Regular" color="#000000"/>
+  <fontspec id="1" size="11" family="ABCDEF+Calibri-BoldItalic" color="#1a5fb4"/>
+  <text top="72" left="72" width="220" height="12" font="0" title="a>b"><b>Hello</b> <b /><i>world</i> &amp; <a href="https://example.com" /><a href="https://example.com">link</a></text>
+  <text top="90" left="72" width="120" height="12" font="1">Accent text</text>
+</page>
+<page number="2" width="792" height="612" />
+</pdf2xml>`;
+    const pages = parsePdftohtmlXml(xml);
+    expect(pages).toHaveLength(2);
+    expect(pages[0]!.widthPt).toBe(612);
+    expect(pages[1]!.widthPt).toBe(792);
+    expect(pages[1]!.spans).toEqual([]);
+    expect(pages[0]!.spans).toHaveLength(2);
+    expect(pages[0]!.spans[0]!.runs.map((r) => r.text).join("")).toBe("Hello world & link");
+    expect(pages[0]!.spans[0]!.runs[0]!.bold).toBe(true);
+    // Self-closing <b /> must not make subsequent text bold.
+    expect(pages[0]!.spans[0]!.runs[2]!.bold).toBeUndefined();
+    expect(pages[0]!.spans[0]!.runs[2]!.italic).toBe(true);
+    expect(pages[0]!.spans[0]!.runs[4]!.href).toBe("https://example.com");
+    expect(pages[0]!.spans[1]!.runs[0]).toMatchObject({
+      text: "Accent text",
+      fontFamily: "Calibri",
+      bold: true,
+      italic: true,
+      color: "1A5FB4",
+    });
+
+    // Adversarial linear-time ReDoS check on 50 KB attribute and font strings.
+    const t0 = Date.now();
+    const evilXml = `<pdf2xml><page number="1" width="612" height="792" ${"a".repeat(50_000)}><fontspec id="0" size="11" family="${"-".repeat(50_000)}x"/><text top="72" left="72" width="50" height="12" font="0">ok</text></page></pdf2xml>`;
+    expect(parsePdftohtmlXml(evilXml)[0]!.spans[0]!.runs[0]!.text).toBe("ok");
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it("parses Tesseract TSV into positioned spans and splits wide table gaps", () => {
+    const tsv = [
+      "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+      "5\t1\t1\t1\t1\t1\t200\t200\t120\t36\t95\tClause",
+      "5\t1\t1\t1\t1\t2\t340\t200\t100\t36\t96\tOne",
+      "5\t1\t1\t1\t1\t3\t900\t200\t140\t36\t94\tUSD 500",
+    ].join("\n");
+    const spans = parseTesseractTsv(tsv, 200);
+    expect(spans).toHaveLength(2);
+    expect(spans[0]!.runs[0]!.text).toBe("Clause One");
+    expect(spans[1]!.runs[0]!.text).toBe("USD 500");
+    expect(spans[0]!.left).toBeCloseTo(72, 1);
+  });
+
+  it("sanitizes untrusted font names, control-char URLs, #anchor links, headings vs numbered lists, and empty section pages", () => {
+    const craftedFont = `Evil"/><w:b/><x a="y&z\u0007`;
+    const pkg = reconstructDocxFromPages([
+      {
+        number: 1,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [
+          { top: 72, left: 72, width: 220, height: 18, runs: [{ text: "1. Introduction", fontSizePt: 18, bold: true, fontFamily: craftedFont }] },
+          { top: 110, left: 72, width: 300, height: 12, runs: [{ text: "Body paragraph with normal text.", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 140, left: 72, width: 300, height: 12, runs: [{ text: "1. First numbered item", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 158, left: 72, width: 300, height: 12, runs: [{ text: "2. Second numbered item", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 190, left: 72, width: 300, height: 12, runs: [{ text: "• First\u0007 bullet\uFFFE", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 208, left: 72, width: 300, height: 12, runs: [{ text: "• Second bullet", fontSizePt: 11, fontFamily: craftedFont }] },
+          {
+            top: 240,
+            left: 72,
+            width: 300,
+            height: 12,
+            runs: [
+              { text: "Safe", fontSizePt: 11, href: "\u0001https://example.org/\u0007" },
+              { text: " ", fontSizePt: 11 },
+              { text: "Anchor", fontSizePt: 11, href: " #sec1" },
+              { text: " and ", fontSizePt: 11 },
+              { text: "Unsafe", fontSizePt: 11, href: "javascript:alert(1)" },
+            ],
+          },
+        ],
+      },
+      // Empty landscape page between two portrait pages must keep its own section break.
+      { number: 2, widthPt: 792, heightPt: 612, spans: [] },
+      {
+        number: 3,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [{ top: 72, left: 72, width: 140, height: 12, runs: [{ text: "Back to portrait", fontSizePt: 11, fontFamily: craftedFont }] }],
+      },
+    ]);
+
+    const docXml = pkg.getText("word/document.xml")!;
+    const stylesXml = pkg.getText("word/styles.xml")!;
+    const relsXml = pkg.getText("word/_rels/document.xml.rels")!;
+    const numXml = pkg.getText("word/numbering.xml")!;
+
+    // All XML parts parse cleanly with zero injected elements or control chars.
+    expect(() => parseXml(docXml)).not.toThrow();
+    expect(() => parseXml(stylesXml)).not.toThrow();
+    expect(() => parseXml(relsXml)).not.toThrow();
+    expect(stylesXml).not.toContain("<x ");
+    expect(docXml).not.toContain("\u0007");
+    expect(docXml).not.toContain("\uFFFE");
+    expect(relsXml).not.toContain("\u0001");
+    expect(relsXml).not.toContain("\u0007");
+
+    // Standalone numbered heading gets Heading1 (not ListParagraph), while 2-item numbered list gets numPr.
+    expect(docXml).toMatch(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r>.*?1\. Introduction/);
+    expect(numXml).toContain("<w:abstractNum");
+    // External safe link kept cleanly; leading-whitespace #anchor and javascript: are NOT external rels.
+    expect(relsXml).toContain('Target="https://example.org/"');
+    expect(relsXml).not.toContain("#sec1");
+    expect(relsXml).not.toContain("javascript:");
+
+    // All 3 sections preserved: portrait (p1), empty landscape (p2), portrait (p3).
+    const sectMatches = docXml.match(/<w:sectPr>/g) ?? [];
+    expect(sectMatches).toHaveLength(3);
+    expect(docXml).toContain('w:orient="landscape"');
+
+    const doc = importDocx(pkg.toZip());
+    expect(doc.doc.textContent).toContain("1. Introduction");
+    expect(doc.doc.textContent).toContain("First bullet");
+    expect(doc.doc.textContent).toContain("Back to portrait");
+  });
+
+  /** A line of text at `top`; `more` sets its size, weight or place. */
+  const line = (top: number, text: string, more: { left?: number; width?: number; size?: number; bold?: boolean; href?: string } = {}) => ({
+    top, left: more.left ?? 72, width: more.width ?? 300, height: more.size ?? 11,
+    runs: [{ text, fontSizePt: more.size ?? 11, bold: more.bold, href: more.href }],
+  });
+  const page = (spans: ExtractedPage["spans"], number = 1): ExtractedPage => ({ number, widthPt: 612, heightPt: 792, spans });
+  /** One line per paragraph of the result: style, then the number Word would print, then the text. */
+  const outline = (pages: ExtractedPage[]) => {
+    const d = importDocx(reconstructDocxFromPages(pages).toZip());
+    const tracker = new NumberingTracker(loadContext(d).numbering);
+    return elements(child(d.pkg.getXml("word/document.xml")!.root, "w:body"), "w:p").map((p) => {
+      const pPr = child(p, "w:pPr");
+      const numId = attr(child(child(pPr, "w:numPr"), "w:numId"), "w:val");
+      const label = numId ? `${tracker.next(numId, 0)?.text}|` : "";
+      const text = (e: XElement): string => (e.c ?? []).map((c) => (typeof c === "string" ? c : text(c))).join("");
+      return `${attr(child(pPr, "w:pStyle"), "w:val") ?? "Normal"}: ${label}${text(p)}`;
+    });
+  };
+
+  it("keeps every printed number: a start other than 1, an interruption, a page break, a restart and a gap", () => {
+    expect(outline([
+      page([
+        line(72, "5. Payment is due"), line(100, "6. Interest is due"), line(128, "Some other text"), line(156, "7. Notices are sent"),
+        line(184, "1. A restart"), line(212, "2. Its second"),
+        line(240, "1. Directly again"), line(268, "2. And its second"),
+        line(296, "12. Alone"), line(324, "40. Also alone"), line(352, "007. Not a number"),
+      ]),
+      page([line(72, "3. On the next page"), line(100, "2026. A year")], 2),
+    ])).toEqual([
+      "ListParagraph: 5.|Payment is due", "ListParagraph: 6.|Interest is due", "Normal: Some other text", "ListParagraph: 7.|Notices are sent",
+      "ListParagraph: 1.|A restart", "ListParagraph: 2.|Its second",
+      "ListParagraph: 1.|Directly again", "ListParagraph: 2.|And its second",
+      "Normal: 12. Alone", "Normal: 40. Also alone", "Normal: 007. Not a number",
+      "ListParagraph: 3.|On the next page", "Normal: 2026. A year",
+    ]);
+  });
+
+  it("removes exactly the number of a list item that starts with spaces", () => {
+    expect(outline([page([line(72, "  1. Leading"), line(100, " 2.  Second"), line(128, "  • Bullet")])])).toEqual([
+      "ListParagraph: 1.|Leading", "ListParagraph: 2.|Second", expect.stringMatching(/^ListParagraph: .*\|Bullet$/),
+    ]);
+  });
+
+  it("keeps numbered headings headings, and ranks heading levels by size", () => {
+    const body = (top: number) => line(top, "Body text that is long enough to be the most common size in it", { width: 440 });
+    expect(outline([page([
+      line(72, "1. Definitions", { size: 18, bold: true }), line(110, "2. Interpretation", { size: 18, bold: true }), body(150),
+      line(180, "A smaller one", { size: 14 }), body(210), line(240, "The smallest", { size: 12.5 }), body(270),
+    ])]).filter((l) => !l.includes("Body"))).toEqual([
+      "Heading1: 1. Definitions", "Heading1: 2. Interpretation", "Heading2: A smaller one", "Heading3: The smallest",
+    ]);
+    expect(outline([page([line(72, "The Agreement", { size: 28 }), body(130), line(160, "Part", { size: 20 }), body(200)])])[0]).toBe("Title: The Agreement");
+  });
+
+  it("joins lines, and keeps a hyphen unless the document shows that it only divides the word", () => {
+    const wide = { width: 468 };
+    const join = (first: string, second: string, ...others: string[]) =>
+      outline([page([line(72, first, wide), line(85, second, wide), ...others.map((t, i) => line(150 + i * 40, t))])])[0];
+    expect(join("The first line goes on ", "and ends")).toBe("Normal: The first line goes on and ends");
+    expect(join("Notice of thirty-", "day periods")).toBe("Normal: Notice of thirty-day periods");
+    expect(join("Notice of 30-", "day periods")).toBe("Normal: Notice of 30-day periods");
+    expect(join("The Anglo-", "American rule")).toBe("Normal: The Anglo-American rule");
+    expect(join("A pause -", "and more")).toBe("Normal: A pause - and more");
+    expect(join("Keep it up-", "to-date always")).toBe("Normal: Keep it up-to-date always");
+    expect(join("All pre-", "and post-closing steps")).toBe("Normal: All pre- and post-closing steps");
+    expect(join("This agree-", "ment is made", "Another Agreement")).toBe("Normal: This agreement is made");
+    expect(join("This agree\u00AD", "ment is made")).toBe("Normal: This agreement is made");
+    // Both forms are used elsewhere, so nothing tells which one this is.
+    expect(join("A long-", "term plan", "longterm and long-term")).toBe("Normal: A long-term plan");
+  });
+
+  it("keeps a wrapped clause with a number such as 1.1 or (a) in one paragraph, with a hanging indent", () => {
+    const more = { left: 108, width: 432 };
+    const pages = [page([
+      line(72, "1.1 Information that is disclosed by", { width: 468 }), line(85, "either party.", more),
+      line(120, "(a) A second clause that also wraps to", { width: 468 }), line(133, "one more line.", more),
+    ])];
+    expect(outline(pages)).toEqual(["Normal: 1.1 Information that is disclosed by either party.", "Normal: (a) A second clause that also wraps to one more line."]);
+    expect(reconstructDocxFromPages(pages).getText("word/document.xml")).toContain('<w:ind w:left="720" w:hanging="720"/>');
+  });
+
+  it("starts a paragraph at the next number of a clause, but not at a reference in a wrapped line", () => {
+    const wide = { width: 468 };
+    const lines = (...texts: string[]) => outline([page(texts.map((t, i) => line(72 + i * 13, t, wide)))]);
+    for (const [a, b] of [["1.1", "1.2"], ["(a)", "(b)"], ["(iv)", "(v)"], ["(h)", "(i)"], ["2.3.9", "2.3.10"]]) {
+      expect(lines(`${a} The first`, `${b} The second`)).toEqual([`Normal: ${a} The first`, `Normal: ${b} The second`]);
+    }
+    for (const [a, b] of [["1.1", "1.1.1"], ["1.2.3", "1.3"], ["1.9", "2.1"], ["1.1", "(a)"], ["(b)", "(i)"]]) {
+      expect(lines(`${a} The first:`, `${b} The second`)).toEqual([`Normal: ${a} The first:`, `Normal: ${b} The second`]);
+    }
+    // Back to a level above, also when paragraphs lie between.
+    expect(lines("1.1 One;", "(a) two;", "(b) three.", "1.2 Four")).toEqual(["Normal: 1.1 One;", "Normal: (a) two;", "Normal: (b) three.", "Normal: 1.2 Four"]);
+    expect(lines("(a) One;", "(i) two;", "(ii) three;", "(b) four")).toHaveLength(4);
+    expect(lines("1.1 As stated in clause", "2.1 of this deed")).toHaveLength(1);
+    expect(lines("2.1 Subject to clause", "1.1 of this deed")).toEqual(["Normal: 2.1 Subject to clause 1.1 of this deed"]);
+    expect(lines("Notice is given within", "30 days")).toEqual(["Normal: Notice is given within 30 days"]);
+  });
+
+  it("refuses a PDF that would not fit in memory, and does not multiply table cells", () => {
+    const many = Array.from({ length: 50_001 }, () => '<text top="1" left="1" width="1" height="1" font="0">x</text>').join("");
+    expect(() => parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`)).toThrow(/too large to import/);
+    expect(parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`, 60_000)[0]!.spans).toHaveLength(50_001);
+    // One line of millions of pieces is refused while it is read, not after it.
+    const parts = "<b>x</b>y".repeat(3_000_000);
+    const before = process.memoryUsage().heapUsed;
+    expect(() => parsePdftohtmlXml(`<page number="1" width="612" height="792"><text top="1" left="1" width="1" height="1" font="0">${parts}</text></page>`)).toThrow(/too large to import/);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(200 * 1024 * 1024);
+    expect(() => parsePdftohtmlXml('<page number="1" width="612" height="792"/>'.repeat(5001))).toThrow(/too large to import/);
+    expect(() => reconstructDocxFromPages([page([line(72, "x".repeat(5_000_001))])])).toThrow(/too large to import/);
+    // A first row of 63 columns, and thousands of rows with two.
+    const rows = Array.from({ length: 10_000 }, (_, i) => Array.from({ length: i ? 2 : 63 }, (_, c) => line(72 + i * 14, "x", { left: 20 + c * 20, width: 2 }))).flat();
+    const xml = reconstructDocxFromPages([page(rows)]).getText("word/document.xml")!;
+    expect((xml.match(/<w:tc>/g) ?? []).length).toBeLessThanOrEqual(50_000);
+    expect(xml.match(/x<|x x/g)!.length).toBeGreaterThanOrEqual(10_000);
+  }, 60_000);
+
+  it("stays within Word's limits for page sizes and table columns, and keeps tables apart", () => {
+    const huge = reconstructDocxFromPages([{ number: 1, widthPt: 1e300, heightPt: Number.NaN, spans: [line(72, "x")] }]).getText("word/document.xml")!;
+    expect(huge).toContain('<w:pgSz w:w="31680" w:h="15840" w:orient="landscape"/>');
+    const row = (top: number, columns: number, step: number) => Array.from({ length: columns }, (_, i) => line(top, "x", { left: 20 + i * step, width: 2 }));
+    const many = reconstructDocxFromPages([page([...row(72, 70, 20), ...row(90, 70, 20)])]).getText("word/document.xml")!;
+    expect(many).not.toContain("<w:tbl>");
+    expect(many.match(/x/g)!.length).toBeGreaterThanOrEqual(140);
+    const table = [...row(72, 3, 100), ...row(90, 3, 100)];
+    const two = reconstructDocxFromPages([page(table), page(table, 2)]).getText("word/document.xml")!;
+    expect(two.match(/<w:tbl>/g)).toHaveLength(2);
+    expect(two).not.toContain("</w:tbl><w:tbl>");
+    expect(two).not.toContain("</w:tbl><w:sectPr>");
+  });
+
+  it("reconstructs crafted pages in linear time", () => {
+    const n = 30_000;
+    const spans: Record<string, ExtractedPage["spans"]> = {
+      links: Array.from({ length: n }, (_, i) => line(i * 28, "link", { href: `https://example.org/${i}` })),
+      "one line": Array.from({ length: n }, (_, i) => line(72, "xy", { left: i * 3, width: 1 })),
+      "spaces in a link": [line(72, "link", { href: `http:${" ".repeat(400_000)}x` })],
+      "one endless number": [line(0, "1.".repeat(30_000), { width: 460 }), ...Array.from({ length: n / 3 }, (_, i) => line((i + 1) * 12, "1.1 more words", { width: 460 }))],
+      "one paragraph": Array.from({ length: n }, (_, i) => line(i * 12, "some words", { width: 460 })),
+      // Three columns; a last row joins the first two, so that every row before it has one column only.
+      "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
+    };
+    // In processor time, which depends much less on what else the machine is doing; the best of three if one is slow.
+    for (const [name, s] of Object.entries(spans)) {
+      let best = Infinity;
+      for (let i = 0; i < 3 && best >= 5000; i++) {
+        const start = process.cpuUsage();
+        reconstructDocxFromPages([page(s)]);
+        const { user, system } = process.cpuUsage(start);
+        best = Math.min(best, (user + system) / 1000);
+      }
+      expect(best, name).toBeLessThan(5000);
+    }
+  }, 60_000);
+
+  /** A PDF of empty pages of this size. */
+  const emptyPdf = (width: number, height: number, pages = 1) => new TextEncoder().encode(
+    `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[${Array.from({ length: pages }, (_, i) => `${i + 3} 0 R`).join(" ")}]/Count ${pages}>>endobj\n` +
+    Array.from({ length: pages }, (_, i) => `${i + 3} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${width} ${height}]>>endobj\n`).join("") + "trailer<</Root 1 0 R>>\n",
+  );
+  const pngSide = (png: Uint8Array) => new DataView(png.buffer, png.byteOffset).getUint32(16);
+
+  it.skipIf(!hasPdftotext())("limits the size and number of the images made for OCR", async () => {
+    let seen = { side: 0, dpi: 0 };
+    await pdfToDocx(emptyPdf(14400, 14400), { ocr: "auto", ocrProvider: (png, info) => { seen = { side: pngSide(png), dpi: info.dpi }; return "x"; } });
+    expect(seen.side ** 2).toBeLessThanOrEqual(40_000_000);
+    expect(seen.side).toBeGreaterThan(5000);
+    expect(seen.dpi).toBeCloseTo((seen.side / 14400) * 72, 0);
+    const res = await pdfToDocx(emptyPdf(612, 792, 3), { ocr: "auto", maxScannedPages: 2, ocrDpi: 72, ocrProvider: () => "x" });
+    expect(res.ocrPages).toEqual([1, 2]);
+    expect(res.warnings).toEqual([expect.stringContaining("Skipped OCR on 1 page")]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps the other pages when OCR fails on one, but fails with ocr: always", async () => {
+    const pdf = emptyPdf(612, 792, 3);
+    const ocrProvider = (_: Uint8Array, info: { page: number }) => {
+      if (info.page === 1) throw new Error("no language pack");
+      return info.page === 2 ? ({} as never) : "Readable text";
+    };
+    const res = await pdfToDocx(pdf, { ocr: "auto", ocrDpi: 72, ocrProvider });
+    expect(res.ocrPages).toEqual([3]);
+    expect(res.warnings).toEqual(["OCR failed on page 1: no language pack", expect.stringMatching(/^OCR failed on page 2: .*valid spans/)]);
+    expect(importDocx(res.docx).doc.textContent).toBe("Readable text");
+    await expect(pdfToDocx(pdf, { ocr: "always", ocrDpi: 72, ocrProvider })).rejects.toThrow("OCR failed on page 1: no language pack");
+  }, 60_000);
+
+  /** A PDF with one page per entry; `box` is what stands in its page dictionary. */
+  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank" | "outlines" | "stampedOutlines" | "ruled" | "band" | "spaces")[], box = "/MediaBox[0 0 612 792]") => {
+    const text = "BT /F 12 Tf 72 600 Td (Exhibit A) Tj ET";
+    const image = "q 612 0 0 792 0 0 cm /I Do Q";
+    const bars = Array.from({ length: 45 }, (_, i) => `72 ${720 - i * 14} 468 7 re f`).join(" ");
+    const contents = {
+      /** One image over the page. */
+      scan: image,
+      /** The same, with the mark of a signing service. */
+      stamped: `${image} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      /** The same, behind a page of text. */
+      background: `${image} BT /F 10 Tf 72 700 Td 14 TL ${"(A line of the text that this page really has.) Tj T* ".repeat(12)} ET`,
+      /** The same, with the invisible text that scanning software adds. */
+      searchable: `${image} BT 3 Tr /F 10 Tf 72 700 Td (Recognized) Tj ET`,
+      /** A small image and some text. */
+      logo: `q 60 0 0 60 72 700 cm /I Do Q ${text}`,
+      title: text,
+      /** Lines only, such as text that was turned into outlines. */
+      drawing: "72 700 m 300 640 l 400 700 l 2 w S",
+      blank: "",
+      /** Text turned into outlines, with the mark of a signing service. */
+      outlines: `${bars} BT /F 8 Tf 20 780 Td (Page 3) Tj ET`,
+      stampedOutlines: `${bars} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      /** A table of 20 rows, and a page with a band at its top. */
+      ruled: Array.from({ length: 20 }, (_, i) => `72 ${700 - i * 24} 468 24 re S BT /F 10 Tf 80 ${708 - i * 24} Td (Cell ${i}) Tj ET`).join(" "),
+      band: `0.2 0.3 0.6 rg 0 772 612 20 re f 0 g ${text}`,
+      /** Drawings, and no-break spaces apart from each other. */
+      spaces: `72 72 468 648 re f ${Array.from({ length: 8000 }, (_, i) => `BT /F 4 Tf ${(i % 80) * 7} ${700 - Math.floor(i / 80) * 6} Td (\\240) Tj ET`).join(" ")}`,
+    };
+    const obj = (body: string) => `${body}endobj\n`;
+    const stream = (dict: string, data: string) => obj(`<<${dict}/Length ${data.length}>>stream\n${data}\nendstream `);
+    const bodies = [
+      obj("<</Type/Catalog/Pages 2 0 R>>"),
+      obj(`<</Type/Pages/Kids[${kinds.map((_, i) => `${5 + i * 2} 0 R`).join(" ")}]/Count ${kinds.length}>>`),
+      stream("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode", "00FF FF00>"),
+      obj("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+      ...kinds.flatMap((kind, i) => [
+        obj(`<</Type/Page/Parent 2 0 R${box}/Contents ${6 + i * 2} 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>`),
+        stream("", contents[kind]),
+      ]),
+    ];
+    return new TextEncoder().encode(`%PDF-1.4\n${bodies.map((b, i) => `${i + 1} 0 obj${b}`).join("")}trailer<</Root 1 0 R>>\n`);
+  };
+
+  it.skipIf(!hasPdftotext())("shows a scanned page as a picture that fills its page, and keeps the few words of other pages as text", async () => {
+    const pdf = pdfWithImages(["logo", "scan", "scan", "logo"]);
+    const res = await importPdf(pdf);
+    expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [] });
+    expect(res.warnings).toEqual(["Page(s) 1, 4 have little text; if there are pictures or drawings on them, those were left out."]);
+    expect(res.doc.textContent).toBe("Exhibit AExhibit A");
+    const xml = res.pkg.getText("word/document.xml")!;
+    // 612 x 792 pt, from the corner of the page.
+    expect(xml.match(/<wp:positionH relativeFrom="page"><wp:posOffset>0<\/wp:posOffset><\/wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0<\/wp:posOffset><\/wp:positionV><wp:extent cx="7772400" cy="10058400"\/>/g)).toHaveLength(2);
+    // Each page is a section, so nothing shares a page with a picture.
+    expect(xml.match(/<w:sectPr>/g)).toHaveLength(4);
+    for (const n of [2, 3]) expect([...res.pkg.getBytes(`word/media/page${n}.jpeg`)!.slice(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    const again = importDocx(exportDocx(res));
+    expect(again.pkg.has("word/media/page2.jpeg")).toBe(true);
+    if (chromium) {
+      const renderer = await PdfRenderer.launch({ executablePath: chromium });
+      try {
+        expect((await renderer.render(exportDocx(res))).pages).toBe(4);
+      } finally {
+        await renderer.close();
+      }
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("reads a scan with OCR when asked, and shows the picture if OCR fails or finds nothing", async () => {
+    const pdf = pdfWithImages(["scan", "scan", "scan"]);
+    const res = await pdfToDocx(pdf, { ocr: "auto", ocrDpi: 72, ocrProvider: (_, info) => {
+      if (info.page === 1) throw new Error("no language pack");
+      return info.page === 2 ? " " : "Read";
+    } });
+    expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
+    expect(importDocx(res.docx).doc.textContent).toBe("Read");
+    const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out scanned page(s) 2-3:")] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows every page that its text does not stand for as a picture, or says what was left out", async () => {
+    const res = await importPdf(pdfWithImages(["stamped", "background", "searchable", "title", "drawing", "blank"]));
+    expect(res.picturePages).toEqual([1, 3, 5]);
+    expect(res.warnings).toEqual(["Page 1 is shown as a picture; its text cannot be edited.", "Left out the picture behind the text of page(s) 2."]);
+    expect(res.doc.textContent).toMatch(/^(A line of the text that this page really has\.\s*){12}Exhibit A$/);
+    // The stamp is in the picture, and in its description.
+    expect(res.pkg.getText("word/document.xml")).toContain('descr="Page 1: Envelope ID: 1234-5678-ABCD-EF01"');
+    const read = await pdfToDocx(pdfWithImages(["stamped"]), { ocr: "auto", ocrDpi: 72, ocrProvider: () => "All of it" });
+    expect(importDocx(read.docx).doc.textContent).toBe("All of it");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows a page of drawings and hardly any text as a picture, and names one with more text", async () => {
+    const res = await pdfToDocx(pdfWithImages(["outlines", "stampedOutlines", "title"]));
+    expect(res).toMatchObject({ picturePages: [1], warnings: [
+      "Page 1 is shown as a picture; its text cannot be edited.",
+      "Page(s) 2 have little text; if there are pictures or drawings on them, those were left out.",
+    ] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("limits the time for rendering all pages together", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      const slow = join(dir, "pdftoppm");
+      writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n");
+      chmodSync(slow, 0o755);
+      const t0 = performance.now();
+      // Every program but this one is quick; a page takes its whole timeout.
+      const res = await pdfToDocx(pdfWithImages(Array.from({ length: 20 }, () => "scan" as const)), { pdftoppmPath: slow, timeoutMs: 1000 });
+      expect(performance.now() - t0).toBeLessThan(9000);
+      expect(res.picturePages).toEqual([]);
+      expect(res.warnings.at(-1)).toContain("too slow to render");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows pages as pictures when rendering for OCR takes too long, and has no limit with timeoutMs: 0", async () => {
+    // On this clock every page takes 20 s, whatever the machine does. 30 s for one program makes 150 s in total.
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 20_000));
+    try {
+      const pdf = pdfWithImages(Array.from({ length: 10 }, () => "scan" as const));
+      const read = (ocr: "auto" | "always", timeoutMs: number) => pdfToDocx(pdf, { ocr, ocrDpi: 72, ocrProvider: () => "Read", timeoutMs });
+      for (const ocr of ["auto", "always"] as const) {
+        expect(await read(ocr, 30_000)).toMatchObject({
+          ocrPages: [1, 2, 3, 4, 5, 6, 7, 8],
+          picturePages: [9, 10],
+          warnings: ["Skipped OCR on page(s) 9-10: rendering the pages takes too long (timeoutMs)."],
+        });
+      }
+      expect(await read("auto", 0)).toMatchObject({ ocrPages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], picturePages: [], warnings: [] });
+    } finally {
+      clock.mockRestore();
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("does not give OCR an image that pdftoppm did not finish", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      // The last argument is where to write to. Pictures (-jpeg) are made as usual.
+      const broken = join(dir, "pdftoppm");
+      writeFileSync(broken, `#!/bin/sh\ncase "$1" in -jpeg|-gray) exec pdftoppm "$@" ;; esac\nfor out; do :; done\nprintf 'P6\\n2 2\\n255\\n01234567890' > "$out.ppm"\n`);
+      chmodSync(broken, 0o755);
+      let asked = 0;
+      const res = await pdfToDocx(pdfWithImages(["scan"]), { ocr: "auto", ocrProvider: () => (asked++, "Read"), pdftoppmPath: broken });
+      expect(asked).toBe(0);
+      expect(res).toMatchObject({ ocrPages: [], picturePages: [1], warnings: ["OCR failed on page 1: pdftoppm did not produce an image of the page"] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("gives OCR a PNG of the page as it is drawn", async () => {
+    let png: Uint8Array = new Uint8Array();
+    await pdfToDocx(pdfWithImages(["band"]), { ocr: "always", ocrDpi: 72, ocrProvider: (image) => { png = image; return "x"; } });
+    const b = Buffer.from(png);
+    expect([b.readUInt32BE(16), b.readUInt32BE(20)]).toEqual([612, 792]);
+    // One IDAT chunk of rows without a filter; the band is blue, the page below it white.
+    const rows = inflateSync(b.subarray(41, 41 + b.readUInt32BE(33)));
+    // The checksum of each chunk: strict readers refuse an image without it.
+    for (let p = 8; p < b.length; p += b.readUInt32BE(p) + 12) {
+      const end = p + 8 + b.readUInt32BE(p);
+      expect(b.readUInt32BE(end)).toBe(crc32(b.subarray(p + 4, end)));
+    }
+    const at = (x: number, y: number) => [...rows.subarray(y * (612 * 3 + 1) + 1 + x * 3, y * (612 * 3 + 1) + 4 + x * 3)];
+    expect(at(300, 10)).toEqual([51, 77, 153].map((v) => expect.closeTo(v, -1)));
+    expect(at(300, 400)).toEqual([255, 255, 255]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps short pages with a ruled table or a coloured band editable, and shows scans before looking for drawings", async () => {
+    const res = await importPdf(pdfWithImages(["ruled", "band", "scan"]), { maxScannedPages: 1 });
+    expect(res.picturePages).toEqual([3]);
+    expect(res.doc.textContent).toContain("Cell 19");
+    expect(res.doc.textContent).toContain("Exhibit A");
+    expect((await pdfToDocx(pdfWithImages(["ruled", "band"]))).picturePages).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps a page's own text, or its picture, when OCR reads nothing", async () => {
+    const res = await pdfToDocx(pdfWithImages(["title", "scan"]), { ocr: "always", ocrDpi: 72, ocrProvider: () => "" });
+    expect(res).toMatchObject({ ocrPages: [1, 2], picturePages: [2], warnings: ["OCR found no text on page 1; its own text was kept."] });
+    expect(importDocx(res.docx).doc.textContent).toBe("Exhibit A");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("looks for drawings on a page of thousands of blank pieces of text in linear time", async () => {
+    const t0 = performance.now();
+    const res = await pdfToDocx(pdfWithImages(["spaces"]));
+    expect(performance.now() - t0).toBeLessThan(10_000);
+    expect(res.picturePages).toEqual([1]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps the proportions of a scan larger than Word allows, and shows only the part of a page that a viewer shows", async () => {
+    const xmlOf = async (box: string) => (await importPdf(pdfWithImages(["scan"], box))).pkg.getText("word/document.xml")!;
+    const huge = reconstructDocxFromPages([{ number: 1, widthPt: 3168, heightPt: 2112, spans: [], picture: new Uint8Array([1]) }]).getText("word/document.xml")!;
+    expect(huge).toContain('<wp:extent cx="20116800" cy="13411200"/>');
+    expect(huge).toContain('<w:pgSz w:w="31680" w:h="21120" w:orient="landscape"/>');
+    const cropped = await xmlOf("/MediaBox[0 0 612 792]/CropBox[100 100 400 500]");
+    const [w, h] = /<w:pgSz w:w="(\d+)" w:h="(\d+)"/.exec(cropped)!.slice(1).map((n) => Number(n) / 20) as [number, number];
+    // To the pixel, at 150 dpi.
+    expect(Math.abs(w - 300)).toBeLessThan(0.5);
+    expect(Math.abs(h - 400)).toBeLessThan(0.5);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("ignores formatting of the wrong type from an OCR provider, and reads very low pages", async () => {
+    const bad = { text: "Read", fontFamily: 5, fontSizePt: "9", href: {}, color: [] } as never;
+    const ocrProvider = () => ({ spans: [{ top: 10, left: 10, width: 40, height: 10, runs: [bad] }] });
+    const res = await pdfToDocx(emptyPdf(200, 30), { ocr: "always", ocrProvider });
+    expect(importDocx(res.docx).doc.textContent).toBe("Read");
+  }, 60_000);
+
+  it("runs tesseract with the image, language and resolution, and reads its output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      // Stands in for tesseract: prints its arguments and the image as the recognized word.
+      const bin = join(dir, "tesseract");
+      writeFileSync(bin, `#!/bin/sh\nprintf 'header\\n5\\t1\\t1\\t1\\t1\\t1\\t100\\t100\\t50\\t10\\t90\\t%s/%s\\n' "$(cat "$1")" "$2 $3 $4 $5 $6 $7"\n`);
+      chmodSync(bin, 0o755);
+      const res = await tesseractOcr({ tesseractPath: bin, lang: "deu" })(new TextEncoder().encode("IMAGE"), { page: 1, widthPt: 612, heightPt: 792, dpi: 100 });
+      expect(res).toMatchObject({ spans: [{ top: 72, left: 72, runs: [{ text: "IMAGE/stdout -l deu --dpi 100 tsv" }] }] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects non-PDF, invalid maxBytes, or oversized buffers", async () => {
+    await expect(pdfToDocx(new Uint8Array([1, 2, 3]))).rejects.toThrow(/Invalid PDF/);
+    await expect(pdfToDocx(new TextEncoder().encode("<html>not a pdf</html>"))).rejects.toThrow(/%PDF-/);
+    await expect(pdfToDocx(new TextEncoder().encode("%PDF-1.7\n1234567890"), { maxBytes: 10 })).rejects.toThrow(/maximum allowed size/);
+    await expect(pdfToDocx(new TextEncoder().encode("%PDF-1.7\n1234567890"), { maxBytes: Number.NaN })).rejects.toThrow(/Invalid maxBytes/);
+  });
 });

@@ -335,6 +335,44 @@ depend on the editor's object URLs. Chromium's page boundaries drift by a
 fraction of a pixel per page, so print frames are clipped to their paper to
 keep the next page's top edge from leaking onto the previous page.
 
+## PDF import
+
+`@essman/pdf` also provides best-effort PDF → DOCX import (`pdfToDocx` and
+`importPdf`). Poppler's `pdftohtml -xml` extracts positioned text runs,
+font metadata, colors and links; `reconstructDocxFromPages` clusters visual
+lines into headings (`Title`, `Heading1`–`Heading3`), merged paragraphs
+(with alignment, indents and spacing), bullet/numbered lists, multi-column
+tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
+(`safeLinkTarget`) and per-section page sizes, writing a standard lossless
+`.docx` package (`blankDocx` + `setProp`).
+
+- **A page without text of its own looks as it did.** That is a page at least
+  half covered by images (`pdfimages -list`) with no more text than a stamp or
+  fax header, or one of drawings with hardly any text. It becomes a JPEG of what a
+  viewer shows of the page (its crop box), behind the text of a section of its
+  own. Warnings name such pages if they had text, and pages with little text
+  whose pictures or drawings were left out.
+  OCR runs only on request: `ocr` is
+  `"off"` by default. With `"auto"`, pages without text are rendered with
+  `pdftoppm` and go to the caller's `OcrProvider` or to `tesseractOcr()`, and a
+  scan it cannot read becomes a picture. With `"always"`, pages with text are
+  read too, and a failure of OCR ends the import. In both, pages beyond
+  `maxScannedPages` or the time limit are not read, with a warning: they become
+  pictures if they have little text, up to the same limits.
+- **A hyphen at a line's end stays**, unless the document has the word elsewhere
+  in one piece and nowhere with the hyphen. That is still a guess: "re-" and
+  "sign" become "resign" if that word is used elsewhere.
+- **Numbers are never changed.** A numbered paragraph becomes a list item only
+  where the list prints the same number: it continues the last list, or starts
+  one at its own number if the next one follows on. Otherwise the number stays
+  text. Heading levels come from the order of the font sizes used.
+- **A crafted file must not stop the server.** Reconstruction runs in the
+  process, where no timeout applies, so its steps are linear in the input, the
+  vain part of table detection has a budget per page, and what is taken from
+  one PDF is limited (pages, pieces of text, characters, table cells, bytes of
+  pictures, time for rendering). Rendering a page is held under a number of pixels by lowering the
+  resolution, which `OcrPageInfo.dpi` reports.
+
 ## Editing semantics
 
 Commands (in `commands.ts`) edit property lists through `setProp`, which

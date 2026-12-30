@@ -1,6 +1,7 @@
 /**
- * @essman/pdf: turn a .docx into a PDF on a server, using the same layout
- * engine the editor uses on screen (headless Chromium via playwright-core).
+ * @essman/pdf: server-side PDF export (headless Chromium using the editor's
+ * own layout) and best-effort PDF import (paragraphs, styles, lists, tables,
+ * section page sizes, and pluggable / Tesseract OCR for scans).
  *
  * Fonts are resolved on the machine that renders: install the document's
  * fonts (or metric-compatible ones such as Carlito, Caladea and Liberation)
@@ -102,3 +103,22 @@ export async function docxToPdf(docx: Uint8Array, opts: PdfRendererOptions & Ren
     await renderer.close();
   }
 }
+
+export {
+  pdfToDocx,
+  importPdf,
+  tesseractOcr,
+  parsePdftohtmlXml,
+  parseTesseractTsv,
+  reconstructDocxFromPages,
+  type PdfImportOptions,
+  type PdfImportResult,
+  type ImportedPdfDocument,
+  type OcrProvider,
+  type OcrPageInfo,
+  type OcrResult,
+  type TesseractOcrOptions,
+  type ExtractedPage,
+  type ExtractedSpan,
+  type ExtractedRun,
+} from "./import.js";
