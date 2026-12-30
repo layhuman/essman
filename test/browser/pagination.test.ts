@@ -890,13 +890,13 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       });
       const table = document.querySelector(".ProseMirror table") as HTMLElement;
       // Every page the table is on is filled: no page ends with more than a few lines of free space.
-      return { spans, mask: getComputedStyle(table).maskImage || (getComputedStyle(table) as any).webkitMaskImage, rowsInDoc: ed.view.state.doc.child(1).childCount };
+      return { spans, clip: getComputedStyle(table).clipPath, rowsInDoc: ed.view.state.doc.child(1).childCount };
     });
     expect(info.rowsInDoc).toBe(8);
     expect(info.spans.filter((n) => n > 1).length).toBeGreaterThan(1); // some rows split
     expect(Math.max(...info.spans)).toBeGreaterThanOrEqual(2);
     for (const [i, n] of info.spans.entries()) expect(n, `row ${i} spans pages`).toBeGreaterThanOrEqual(2); // every row is taller than a page
-    expect(info.mask).toContain("linear-gradient");
+    expect(info.clip).toContain("polygon(");
     // No row spacers: every break falls inside a row here.
     const rowSpacers = await page.evaluate(() => document.querySelectorAll("tr.essman-spacer").length);
     expect(rowSpacers).toBe(0);
@@ -3239,6 +3239,189 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
       await open(buildDocx(twoPages, { footer: para(pageBottom() + sized(11, "Footer")) }));
       near(await footerPicture(1, false, 0.6), 0, "drawn");
       near(await footerPicture(1, true, 0.6), 0, "edited");
+    });
+  });
+
+  /** Where each paragraph's text begins and ends, its picture, and its drawn border box, in pt from the paper's left edge. */
+  const inks = (where: string) =>
+    page.evaluate((where) => {
+      const pt = 0.75;
+      return [...document.querySelectorAll<HTMLElement>(`${where} p`)].map((el) => {
+        const paper = document.querySelector(".essman-frame")!.getBoundingClientRect();
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const lines: DOMRect[] = [];
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          lines.push(...range.getClientRects());
+        }
+        const pic = el.querySelector(".essman-anchor")?.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        const cs = getComputedStyle(el, "::after");
+        const px = (v: string) => parseFloat(v) || 0;
+        const inner = { left: box.left, right: box.right };
+        return {
+          left: (Math.min(...lines.map((r) => r.left)) - paper.left) * pt,
+          right: (Math.max(...lines.map((r) => r.right)) - paper.left) * pt,
+          height: box.height * pt,
+          pic: pic ? { left: (pic.left - paper.left) * pt, top: (pic.top - box.top) * pt } : null,
+          border: cs.content === "none" ? null : { left: (inner.left + px(cs.left) - paper.left) * pt, right: (inner.right - px(cs.right) - paper.left) * pt, leftWidth: px(cs.borderLeftWidth) * pt },
+        };
+      });
+    }, where);
+
+  describe("draws a paragraph's side borders outside its text", () => {
+    const side = (name: string, space = 4) => `<w:${name} w:val="single" w:sz="48" w:space="${space}" w:color="FF0000"/>`;
+    const LONG = text(3, 60);
+    const pic = (wrap = "<wp:wrapNone/>", hFrom = "page") => anchorRun({ wrap, sizePt: 30, hFrom, h: emu(20), vFrom: "paragraph", v: emu(3) });
+    const SQUARE = `<wp:wrapSquare wrapText="bothSides"/>`;
+    const near = (actual: number, expected: number, what: string) => expect(Math.abs(actual - expected), `${what}: ${actual.toFixed(2)}, expected ${expected.toFixed(2)}`).toBeLessThanOrEqual(0.5);
+    const IND = `<w:ind w:left="720" w:right="360" w:hanging="360"/>`;
+    /** Per case: the borders, and the paragraph's own indents. */
+    const cases: [string, string, string][] = [
+      ["left", side("left"), ""],
+      ["right", side("right"), ""],
+      ["both", side("left") + side("right"), ""],
+      ["both, indented", side("left", 7) + side("right", 9), IND],
+    ];
+    const cell = (xml: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${xml}</w:tc></w:tr></w:tbl>`;
+    const places: [string, string, (xml: string) => Uint8Array][] = [
+      ["the body", ".essman-page > .ProseMirror", (xml) => buildDocx(xml)],
+      ["a header", ".essman-frame .essman-header", (xml) => buildDocx(para(r("Start")), { header: xml })],
+      ["a table cell", ".essman-page > .ProseMirror td", (xml) => buildDocx(cell(xml) + para(r("End")))],
+    ];
+    for (const [place, where, build] of places) {
+      it(`in ${place}`, async () => {
+        for (const [name, borders, ind] of cases) {
+          await open(build([`<w:pBdr>${borders}</w:pBdr>`, ""].map((b) =>
+            para(pic() + r(LONG), b + ind) + para(pic(SQUARE, "column") + r(LONG), b + ind)).join("")));
+          const all = await inks(where);
+          for (const wrapped of [0, 1]) {
+            const [has, plain] = [all[wrapped], all[2 + wrapped]];
+            near(has.left, plain.left, `${name}: left edge of the text`);
+            near(has.right, plain.right, `${name}: right edge of the text`);
+            near(has.height, plain.height, `${name}: height`);
+            near(has.pic!.left, plain.pic!.left, `${name}: picture from the left`);
+            near(has.pic!.top, plain.pic!.top, `${name}: picture from the top`);
+            expect(plain.border).toBeNull();
+            // The border's inner edge is at w:space from the text, whose first line hangs.
+            if (!wrapped && borders.includes("w:left")) near(has.left - has.border!.left, (ind ? 7 : 4) + 6, `${name}: border left of the text`);
+          }
+        }
+      });
+    }
+
+    it("a picture at its paragraph's top is there with a top border too", async () => {
+      await open(buildDocx(para(pic() + r("Top0"), `<w:pBdr>${side("top")}</w:pBdr>`) + para(pic() + r("Top1"))));
+      const [has, plain] = await inks(".essman-page > .ProseMirror");
+      near(has.pic!.top, plain.pic!.top, "picture from the paragraph's top");
+      near(has.height, plain.height + 6, "the border still has its room above the text");
+    });
+
+    it("around a shaded paragraph without a gap, and with borders from its style", async () => {
+      const box = `<w:pBdr>${["top", "left", "bottom", "right"].map((s) => side(s)).join("")}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>`;
+      const styles = `<w:style w:type="paragraph" w:styleId="Boxed"><w:name w:val="Boxed"/><w:pPr>${box}</w:pPr></w:style>`;
+      const pkg = OpcPackage.fromZip(buildDocx(para(r("Gap")) + para(r("Direct"), box) + para(r("Gap")) + para(r("Styled"), `<w:pStyle w:val="Boxed"/><w:ind w:left="720"/>`) + para(r("Gap"))));
+      pkg.setText("word/styles.xml", pkg.getText("word/styles.xml")!.replace("</w:styles>", `${styles}</w:styles>`));
+      await open(pkg.toZip());
+      const shot = await page.screenshot({ fullPage: true });
+      const colours = await page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.width;
+        c.height = img.height;
+        const g = c.getContext("2d")!;
+        g.drawImage(img, 0, 0);
+        return ["Direct", "Styled"].map((mark) => {
+          const el = [...document.querySelectorAll<HTMLElement>(".essman-page > .ProseMirror p")].find((q) => q.textContent === mark)!;
+          const b = el.getBoundingClientRect();
+          const y = b.top + b.height / 2 + scrollY;
+          const indent = parseFloat(getComputedStyle(el).paddingLeft);
+          // Left of the text: the shading reaches the border at 4pt, the border is 6pt wide, and nothing is beyond.
+          return [2, 4 + 3, 4 + 6 + 3].map((pt) => [...g.getImageData(Math.round(b.left + scrollX + indent - pt / 0.75), Math.round(y), 1, 1).data.slice(0, 3)].join());
+        });
+      }, shot.toString("base64"));
+      for (const c of colours) expect(c).toEqual(["0,255,0", "255,0,0", "255,255,255"]);
+    });
+  });
+
+  describe("draws borders and shading as the document's styles and paragraphs combine", () => {
+    const B = (name: string, val = "single") => `<w:${name} w:val="${val}" w:sz="48" w:space="4" w:color="FF0000"/>`;
+    const STYLES =
+      `<w:style w:type="paragraph" w:styleId="RunShade"><w:name w:val="RunShade"/><w:rPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/></w:rPr></w:style>` +
+      `<w:style w:type="paragraph" w:styleId="RunMark"><w:name w:val="RunMark"/><w:rPr><w:highlight w:val="cyan"/></w:rPr></w:style>` +
+      `<w:style w:type="paragraph" w:styleId="RunBox"><w:name w:val="RunBox"/><w:rPr><w:bdr w:val="single" w:sz="48" w:space="0" w:color="0000FF"/></w:rPr></w:style>` +
+      `<w:style w:type="paragraph" w:styleId="LeftBar"><w:name w:val="LeftBar"/><w:pPr><w:pBdr>${B("left")}</w:pBdr></w:pPr></w:style>`;
+    const openStyled = async (body: string) => {
+      const pkg = OpcPackage.fromZip(buildDocx(body));
+      pkg.setText("word/styles.xml", pkg.getText("word/styles.xml")!.replace("</w:styles>", `${STYLES}</w:styles>`));
+      await open(pkg.toZip());
+    };
+    /** The drawn colour in the middle of paragraph `i`'s height, `x` px from its box's left edge. */
+    const colours = async (at: [i: number, x: number, y?: number][]) => {
+      const shot = await page.screenshot({ fullPage: true });
+      return page.evaluate(async ({ b64, at }) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.width;
+        c.height = img.height;
+        const g = c.getContext("2d")!;
+        g.drawImage(img, 0, 0);
+        const paras = document.querySelectorAll(".essman-page > .ProseMirror p");
+        return at.map(([i, x, y = 0]) => {
+          const b = paras[i].getBoundingClientRect();
+          return [...g.getImageData(Math.round(b.left + scrollX + x), Math.round(b.top + scrollY + b.height / 2 + y), 1, 1).data.slice(0, 3)].join();
+        });
+      }, { b64: shot.toString("base64"), at });
+    };
+    const styled = (id: string, pPr = "") => para(r("Text"), `<w:pStyle w:val="${id}"/>${pPr}`);
+
+    it("from a style's run properties", async () => {
+      await openStyled(styled("RunShade") + styled("RunMark") + styled("RunBox"));
+      expect(await colours([[0, 300], [1, 300], [2, -4]])).toEqual(["255,255,0", "0,255,255", "0,0,255"]);
+    });
+
+    it("a paragraph's own none over its style's border", async () => {
+      await openStyled(styled("LeftBar") + styled("LeftBar", `<w:pBdr>${B("left", "none")}</w:pBdr>`));
+      // 4pt of space, then the 6pt border.
+      expect(await colours([[0, -9], [1, -9]])).toEqual(["255,0,0", "255,255,255"]);
+    });
+
+    it("at the text with a negative indent", async () => {
+      await openStyled(para(r("Text"), `<w:pBdr>${B("left")}</w:pBdr><w:ind w:left="-360"/>`));
+      expect(await colours([[0, -9]])).toEqual(["255,0,0"]);
+    });
+
+    for (const space of [10, 31]) it(`whole in a table with a row that is split over pages, and not between them, ${space}pt from the text`, async () => {
+      const boxed = para(r(text(1, 60)), `<w:pBdr><w:left w:val="single" w:sz="48" w:space="${space}" w:color="FF0000"/></w:pBdr>`);
+      await openStyled(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${boxed.repeat(30)}</w:tc></w:tr></w:tbl>` + para(r("End")));
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector("table.essman-table")!).clipPath)).toContain("polygon(");
+      // The space, then the 6pt border, which reaches out of the table.
+      const x = -(space + 3) / 0.75;
+      expect(await colours([[1, x]])).toEqual(["255,0,0"]);
+      const between = await page.evaluate(() => {
+        const [a, b] = [...document.querySelectorAll(".essman-frame")].map((f) => f.getBoundingClientRect());
+        const p = document.querySelectorAll(".essman-page > .ProseMirror p")[1]!.getBoundingClientRect();
+        // In the first page's bottom margin, in the gap, and in the next page's top margin.
+        return [a!.bottom - 30, (a!.bottom + b!.top) / 2, b!.top + 30].map((y) => y - p.top - p.height / 2);
+      });
+      const seen = await colours(between.map((y) => [1, x, y]));
+      for (const c of seen) expect(c).not.toBe("255,0,0");
+    });
+
+    it("beside the bar of a tracked change, not over it", async () => {
+      await openStyled(styled("LeftBar"));
+      const at = await page.evaluate(() => {
+        const el = document.querySelector(".essman-page > .ProseMirror p")!;
+        el.classList.add("essman-has-change");
+        const left = (which: string) => parseFloat(getComputedStyle(el, which).left);
+        return { bar: left("::before") + 2, border: left("::after") };
+      });
+      expect(at.bar).toBeLessThan(at.border);
     });
   });
 

@@ -16,6 +16,25 @@ function rule(selector: string, d: CssDecls): string {
   return body ? `${selector}{${body}}\n` : "";
 }
 
+/**
+ * CSS of a style's paragraphs. Shading and a border of its run properties are
+ * drawn on the whole paragraph, by the variables that pPrCss sets for its own.
+ */
+function paragraphCss(pPr: PropList, rPr: PropList): CssDecls {
+  const run = rPrCss(rPr);
+  const drawn: CssDecls = {};
+  if (run["background-color"]) drawn["--ps"] = run["background-color"];
+  if (run.border) {
+    Object.assign(drawn, { "--pb": '""', "--pb-on": "1", "--pb-top-c": "transparent" });
+    for (const side of ["top", "right", "bottom", "left"]) {
+      drawn[`--pb-${side}`] = run.border;
+      drawn[`--pb-${side}-w`] = `${parseFloat(run.border) || 0}pt`;
+    }
+    drawn["--pb-left-s"] = drawn["--pb-right-s"] = "0pt";
+  }
+  return { ...pPrCss(pPr), ...run, ...drawn };
+}
+
 /** Generate the document stylesheet, scoped under `scope` (e.g. `.essman-doc-3`). */
 export function documentCss(ctx: DocumentContext, scope: string): string {
   const { styles, theme } = ctx;
@@ -39,10 +58,7 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
   // Paragraph styles: each rule is complete (defaults + resolved chain).
   const paraRule = (id: string | undefined): CssDecls => {
     const r = resolveStyle(styles, id);
-    return {
-      ...pPrCss(mergeProps(styles.defaultPPr, r.pPr, PPR_ORDER)),
-      ...rPrCss(mergeProps(styles.defaultRPr, r.rPr, RPR_ORDER)),
-    };
+    return paragraphCss(mergeProps(styles.defaultPPr, r.pPr, PPR_ORDER), mergeProps(styles.defaultRPr, r.rPr, RPR_ORDER));
   };
   const def = styles.defaultParagraphStyle;
   css += rule(`${scope} p:not([data-pstyle])${def ? `,${scope} p[data-pstyle=${q(def)}]` : ""}`, paraRule(def));
@@ -62,7 +78,7 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
   const tableRule = (id: string | undefined, selector: string) => {
     const r = resolveStyle(styles, id);
     css += rule(selector, { ...tableBorderVars(getProp(r.tblPr, "w:tblBorders")), ...cellMarginVars(getProp(r.tblPr, "w:tblCellMar")) });
-    const inner = { ...pPrCss(r.pPr), ...rPrCss(r.rPr) };
+    const inner = paragraphCss(r.pPr, r.rPr);
     const plain = `:where(${selector}) p:not([data-pstyle])${def ? `,:where(${selector}) p[data-pstyle=${q(def)}]` : ""}`;
     css += rule(plain, inner);
   };
@@ -140,7 +156,7 @@ tr.essman-repeat-header{pointer-events:none;user-select:none}
 .essman-table-covers>div{position:absolute;left:-48px;right:-48px;background:#fff}
 .essman-split-headers{position:relative;height:0;z-index:1;pointer-events:none;user-select:none}
 .essman-root .essman-split-headers>table.essman-split-header-table{position:absolute;margin:0!important}
-@media print{.essman-root table{-webkit-mask-image:none!important;mask-image:none!important}.essman-table-covers{display:block}}
+@media print{.essman-root table{clip-path:none!important}.essman-table-covers{display:block}}
 tr.essman-spacer-row>td{border:none!important;padding:0!important;background:transparent!important}
 .essman-root.essman-paged .essman-page-break{display:inline;border:0;margin:0;height:auto}
 .essman-root.essman-paged .essman-page-break::after{display:none}
@@ -151,7 +167,7 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .essman-para-rev{display:inline-block;width:0;overflow:visible;pointer-events:none;user-select:none;font-weight:normal;font-style:normal;opacity:.8}
 .essman-root .essman-para-rev-ins{color:#1a7f37;text-decoration:underline}
 .essman-root .essman-para-rev-del{color:#c62828;text-decoration:line-through}
-.essman-root p.essman-has-change::before{content:"";position:absolute;left:-10px;top:0;bottom:0;width:2px;background:#c62828;pointer-events:none}
+.essman-root p.essman-has-change::before{content:"";position:absolute;left:calc(min(0pt,var(--pb-l,0pt) - var(--pb-left-w,0pt)) - 10px);top:0;bottom:0;width:2px;background:#c62828;pointer-events:none}
 .essman-root .essman-num{display:inline-block;text-indent:0;white-space:pre;user-select:none}
 .essman-root .essman-page-break,.essman-root .essman-column-break{display:block;border-top:1px dashed #9aa3ad;margin:6pt 0;height:0;position:relative}
 .essman-root .essman-page-break::after{content:"Page break";position:absolute;left:50%;transform:translate(-50%,-55%);background:#fff;color:#6b7480;font:9px/1 system-ui,sans-serif;padding:0 6px}
@@ -175,6 +191,11 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .essman-opaque img{vertical-align:baseline;max-width:100%}
 .essman-page .ProseMirror{isolation:isolate}
 .essman-root .ProseMirror p,.essman-root .essman-hf p{position:relative}
+.essman-root .ProseMirror p,.essman-root .essman-hf p{border-left-width:0!important;border-right-width:0!important;border-color:transparent!important;background-color:transparent!important}
+.essman-root .ProseMirror p.essman-pbb,.essman-root .essman-hf p.essman-pbb{border-top-color:var(--pb-top-c,#9aa3ad)!important}
+.essman-root :where(.ProseMirror p,.essman-hf p){--pb-l:calc(var(--pb-on,0)*(var(--pi-left,0pt) - var(--pi-hang,0pt) - var(--pb-left-s,0pt)));--pb-r:calc(var(--pb-on,0)*(var(--pi-right,0pt) - var(--pb-right-s,0pt)));background-image:linear-gradient(var(--ps),var(--ps));background-repeat:no-repeat;background-origin:border-box;background-position:max(0pt,var(--pb-l)) 0;background-size:calc(100% - max(0pt,var(--pb-l)) - max(0pt,var(--pb-r))) 100%;box-shadow:min(0pt,var(--pb-l)) 0 var(--ps),max(0pt,-1*var(--pb-r)) 0 var(--ps)}
+.essman-root :where(.ProseMirror p,.essman-hf p)::after{content:var(--pb,none);position:absolute;box-sizing:border-box;pointer-events:none;top:calc(-1*var(--pb-top-w,0pt));bottom:calc(-1*var(--pb-bottom-w,0pt));left:calc(var(--pb-l) - var(--pb-left-w,0pt));right:calc(var(--pb-r) - var(--pb-right-w,0pt));border-top:var(--pb-top,none);border-bottom:var(--pb-bottom,none);border-left:var(--pb-left,none);border-right:var(--pb-right,none)}
+.essman-root .ProseMirror p.essman-fit-flat::after{display:none}
 .essman-root .essman-anchor img{display:block;width:100%;height:100%;max-width:none}
 .essman-root .essman-anchor-float{display:block;text-indent:0}
 .essman-root .essman-anchor-block{display:block;text-indent:0}

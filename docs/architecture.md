@@ -189,6 +189,11 @@ A page break followed in its paragraph only by content that draws nothing
 counts as the paragraph's end. Hidden text is not in that list: the editor
 shows it, so it takes space.
 
+Paragraph borders are drawn by a box around the text (`p::after`, from the
+`--pb-*` variables of `pPrCss`). As in Word, side borders stand outside the
+indents at their `w:space` and move neither text nor pictures. Only the widths
+of the top and bottom borders take room.
+
 Tables continue across pages the way Word's do:
 
 - Header rows (`w:tblHeader`) repeat: the row spacer where a table continues on
@@ -200,13 +205,13 @@ Tables continue across pages the way Word's do:
   In each cell, the first line below the body gets an inline spacer that moves
   it to the next page's body, repeated for rows taller than a page. If no cell
   would keep a line on the page, the row moves instead.
-- The table is masked where a split row crosses the page edge, so cell borders
-  do not run through the margins and the gap. Chromium paints a mask again on
-  each printed fragment, so print turns the mask off and lays white covers over
+- The table is clipped where a split row crosses the page edge, so cell borders
+  do not run through the margins and the gap. Chromium applies a clip again on
+  each printed fragment, so print turns the clip off and lays white covers over
   those margin bands instead.
 - Header rows also repeat above each continuation of a split row. A row cannot
   hold other rows, so the continued lines start lower by the header's height,
-  the mask and covers hide the split row in that band too, and the copies are
+  the clip and covers hide the split row in that band too, and the copies are
   drawn there as separate, non-editable tables in an out-of-flow box before the
   table. They take their column widths from the header cells as drawn, which
   body rows can widen, so they are filled in after the table is rendered and

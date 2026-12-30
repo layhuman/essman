@@ -101,9 +101,10 @@ export function applyAnchor(box: HTMLElement, x: XElement, frame: AnchorFrame): 
   const { className, css } = anchorCss(placement, frame);
   box.classList.add("essman-anchor", className);
   for (const [k, v] of Object.entries(css)) box.style.setProperty(k, v);
-  if (className === "essman-anchor-abs" && placement.v.relativeFrom !== "paragraph" && placement.v.relativeFrom !== "line") {
-    box.dataset.anchorPage = JSON.stringify(placement);
-  }
+  if (className !== "essman-anchor-abs") return;
+  if (placement.v.relativeFrom !== "paragraph" && placement.v.relativeFrom !== "line") box.dataset.anchorPage = JSON.stringify(placement);
+  // `top` counts from inside the paragraph's top border, which does not move the picture in Word.
+  else box.style.marginTop = "calc(-1*var(--pb-top-w,0pt))";
 }
 
 /** The page a picture is drawn on. */
