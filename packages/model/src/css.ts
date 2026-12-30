@@ -138,7 +138,13 @@ export function rPrCss(rPr: PropList | null | undefined): CssDecls {
   return d;
 }
 
-/** Paragraph properties → CSS. */
+/**
+ * Paragraph properties → CSS. Word draws a paragraph's side borders outside its
+ * text, where they move nothing; a CSS border takes room from the text. So the
+ * editor's stylesheet (BASE_CSS) drops the side borders and draws all four
+ * around the text from the `--pb-*` (border) and `--pi-*` (indent) variables.
+ * The ordinary properties stay, for HTML that is copied to another program.
+ */
 export function pPrCss(pPr: PropList | null | undefined): CssDecls {
   const d: CssDecls = {};
   if (!pPr || pPr.length === 0) return d;
@@ -160,12 +166,20 @@ export function pPrCss(pPr: PropList | null | undefined): CssDecls {
     if (lh) d["line-height"] = lh;
   }
   const shd = hex(attr(getProp(pPr, "w:shd"), "w:fill"));
-  if (shd) d["background-color"] = shd;
+  if (shd) d["background-color"] = d["--ps"] = shd;
   const pBdr = getProp(pPr, "w:pBdr");
   if (pBdr) {
     for (const side of ["top", "bottom", "left", "right"] as const) {
-      const b = borderCss(child(pBdr, `w:${side}`) ?? (side === "left" ? child(pBdr, "w:start") : side === "right" ? child(pBdr, "w:end") : undefined));
-      if (b) d[`border-${side}`] = b;
+      const x = child(pBdr, `w:${side}`) ?? (side === "left" ? child(pBdr, "w:start") : side === "right" ? child(pBdr, "w:end") : undefined);
+      const b = borderCss(x);
+      if (!b) continue;
+      if (b !== "none") Object.assign(d, { "--pb": '""', "--pb-on": "1" }); // the drawn box's content: without it, there is no box
+      d[`border-${side}`] = d[`--pb-${side}`] = b;
+      d[`--pb-${side}-w`] = `${parseFloat(b) || 0}pt`;
+      if (side === "top" && b !== "none") d["--pb-top-c"] = "transparent"; // hides the line of a page break before
+      // Points, up to 31 (17.3.4). Only the sides: the space above and below is not laid out.
+      const space = parseFloat(attr(x, "w:space") ?? "0");
+      if (side === "left" || side === "right") d[`--pb-${side}-s`] = b === "none" || !(space > 0) ? "0pt" : `${Math.min(31, space)}pt`;
     }
   }
   return d;
@@ -180,6 +194,11 @@ export function indCss(ind: XElement | undefined): CssDecls {
   const hanging = attr(ind, "w:hanging");
   if (left !== undefined) d["padding-left"] = `${twipsToPt(left)}pt`;
   if (right !== undefined) d["padding-right"] = `${twipsToPt(right)}pt`;
+  // A negative indent is not laid out: a browser ignores such a padding. The border then stays with the text.
+  if (left !== undefined && twipsToPt(left) >= 0) d["--pi-left"] = `${twipsToPt(left)}pt`;
+  if (right !== undefined && twipsToPt(right) >= 0) d["--pi-right"] = `${twipsToPt(right)}pt`;
+  // Side borders stand left of a hanging first line.
+  if (hanging !== undefined || first !== undefined) d["--pi-hang"] = `${Math.max(0, twipsToPt(hanging ?? 0))}pt`;
   if (hanging !== undefined) d["text-indent"] = `${-twipsToPt(hanging)}pt`;
   else if (first !== undefined) d["text-indent"] = `${twipsToPt(first)}pt`;
   return d;

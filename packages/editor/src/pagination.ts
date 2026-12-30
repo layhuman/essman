@@ -66,8 +66,8 @@ export interface Spacer {
    * "clip" (pos = a table): where a row split across pages crosses a page
    * edge, in CSS px from the table's top, four values per edge: body end
    * (above the notes), next body start, body end below the notes, paper edge.
-   * On screen the table is masked between the first two so cell borders do
-   * not run through the margins and the gap. Chromium paints a mask afresh
+   * On screen the table is clipped between the first two so cell borders do
+   * not run through the margins and the gap. Chromium applies a clip afresh
    * on each printed fragment, so print uses white covers over the margins
    * instead (from the third value to the second, split at the paper edge).
    */
@@ -265,15 +265,20 @@ function spacerDecorations(doc: PMNode, spacers: Spacer[]): DecorationSet {
     if (pos > doc.content.size) continue;
     const node = doc.nodeAt(pos);
     if (node?.type.name !== "table" || !zones.length) continue;
-    const stops = ["#000 0"];
+    // The parts to show, joined along their left edge. What stands beside the
+    // table, such as a paragraph's border or a picture, belongs to them.
+    const [left, right] = ["-3000px", "calc(100% + 3000px)"];
+    const shape: string[] = [];
+    const show = (from: string, to: string) => shape.push(`${left} ${from}`, `${right} ${from}`, `${right} ${to}`, `${left} ${to}`);
+    let from = "-3000px";
     const covers: [number, number][] = [];
     for (let i = 0; i + 3 < zones.length; i += 4) {
-      const [a, b] = [zones[i].toFixed(1), zones[i + 1].toFixed(1)];
-      stops.push(`#000 ${a}px`, `transparent ${a}px`, `transparent ${b}px`, `#000 ${b}px`);
+      show(from, `${zones[i].toFixed(1)}px`);
+      from = `${zones[i + 1].toFixed(1)}px`;
       covers.push([zones[i + 2], zones[i + 3]], [zones[i + 3], zones[i + 1]]);
     }
-    const mask = `linear-gradient(to bottom,${stops.join(",")})`;
-    decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `-webkit-mask-image:${mask};mask-image:${mask}` }));
+    show(from, "calc(100% + 3000px)");
+    decos.push(Decoration.node(pos, pos + node.nodeSize, { style: `clip-path:polygon(${shape.join(",")})` }));
     const key = `clip:${covers.map(([a, b]) => `${a.toFixed(1)}-${b.toFixed(1)}`).join(",")}`;
     decos.push(Decoration.widget(pos, () => {
       const box = document.createElement("div");
@@ -375,7 +380,7 @@ function fillSplitHeaders(view: EditorView, spacers: Spacer[]) {
         spans: cells.map((row) => row.map((r) => Math.max(1, column(r.right) - column(r.left)))),
       };
     });
-    const signature = JSON.stringify([copies, rowsHash(doc, headers.flatMap((h) => h.rows)), table.getAttribute("data-tstyle"), table.getAttribute("style")?.replace(/(-webkit-)?mask-image:[^;]*;?/g, "")]);
+    const signature = JSON.stringify([copies, rowsHash(doc, headers.flatMap((h) => h.rows)), table.getAttribute("data-tstyle"), table.getAttribute("style")?.replace(/clip-path:[^;]*;?/g, "")]);
     if (box.dataset.signature === signature) continue;
     box.dataset.signature = signature;
     box.replaceChildren(...copies.map((c) => splitHeaderTable(view, table, c)));
