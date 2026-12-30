@@ -19,6 +19,13 @@
         "pnpm *"
       ]
     },
+    "helium": {
+      "tool": "agy",
+      "model": "gemini-helium-medium",
+      "commands": [
+        "pnpm *"
+      ]
+    },
     "claude": {
       "tool": "claude",
       "model": "sonnet",
