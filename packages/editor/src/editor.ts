@@ -22,8 +22,9 @@ import {
 } from "@essman/ooxml";
 import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
 import {
-  type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
+  type EssmanDocument, type DocumentContext, type HeaderFooterType, type DocxComment, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders, setTrackRevisions,
+  readComments, addCommentPart, setCommentResolved, deleteCommentPart,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
 import { documentSections, columnFrame, bodyBlocks, anchorFrameOf } from "./sections.js";
@@ -34,12 +35,22 @@ import { PageFrames } from "./pages.js";
 import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } from "./print.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
-import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
+import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo, isContentLockedAt } from "./sdt.js";
 import {
   trackTransaction, bypassTrackChanges, listTrackedChanges, trackedChangeAtSelection,
   navigateTrackedChange, resolveTrackedChange, resolveAllTrackedChanges, trackChangesPlugin,
   type TrackedChange,
 } from "./track-changes.js";
+import {
+  buildCommentThreads, canAnchorComment, allCommentAnchorIds, hasLockedCommentAnchor,
+  insertCommentAnchors, insertReplyReference, removeCommentAnchors, commentsPlugin, REFRESH_COMMENTS,
+  type CommentItem, type CommentThread,
+} from "./comments.js";
+import {
+  listClauses, listCrossReferences, listDefinedTerms,
+  insertCrossReference, updateCrossReferences, moveClause, insertSubClause, brokenRefPlugin,
+  type ClauseInfo, type CrossReference, type DefinedTerm,
+} from "./clauses.js";
 import { opaqueInlineView, placePageAnchors, MediaUrlCache } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
@@ -84,7 +95,7 @@ export interface EditorOptions {
   pageGap?: number;
   /** Record edits as OOXML tracked changes. Defaults to `w:trackRevisions` in settings.xml. */
   trackChanges?: boolean;
-  /** Author name written to tracked changes (`w:author`). Default `"Author"`. */
+  /** Author name written to tracked changes (`w:author`) and comments. Default `"Author"`. */
   author?: string;
 }
 
@@ -112,6 +123,8 @@ export interface FormatState {
   hasTrackedChanges: boolean;
   /** True when the current selection touches a tracked change. */
   onTrackedChange: boolean;
+  /** Number of comment threads in the document. */
+  commentCount: number;
 }
 
 export interface StyleOption {
@@ -146,6 +159,8 @@ export class EssmanEditor implements C.CommandHost {
   private story?: StoryEditor;
   private tracking: boolean;
   private authorName: string;
+  private selectedCommentId: string | null = null;
+  private commentCache?: { pkg: OpcPackage; cBytes?: Uint8Array; extBytes?: Uint8Array; raw: DocxComment[] };
 
   constructor(mount: HTMLElement, opts: EditorOptions = {}) {
     this.opts = opts;
@@ -283,6 +298,8 @@ export class EssmanEditor implements C.CommandHost {
       keymap(baseKeymap),
       sdtPlugin(),
       trackChangesPlugin(),
+      commentsPlugin((doc) => buildCommentThreads(doc, this.readCachedComments()), () => this.selectedCommentId),
+      brokenRefPlugin(() => this.ctx),
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
@@ -658,12 +675,14 @@ export class EssmanEditor implements C.CommandHost {
       this.applyingRemoteParts = false;
       this.refreshContext();
       // Loading replaces the document; it is not an edit of the controls already in it.
+      this.selectedCommentId = null;
       this.tracking = this.ctx.trackRevisions;
       this.view.dispatch(bypassTrackChanges(allowLockedContent(this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content))));
       return;
     }
     this.watchPackage(d.pkg);
     this.documentState = d;
+    this.selectedCommentId = null;
     this.refreshContext();
     this.tracking = this.ctx.trackRevisions;
     this.view.updateState(this.createState(d.doc));
@@ -837,12 +856,12 @@ export class EssmanEditor implements C.CommandHost {
     return true;
   }
 
-  /** Author name written to newly recorded tracked changes (`w:author`). */
+  /** Author name written to newly recorded tracked changes and comments (`w:author`). */
   get author(): string {
     return this.authorName;
   }
 
-  /** Set the author name written to newly recorded tracked changes. */
+  /** Set the author name written to newly recorded tracked changes and comments. */
   setAuthor(name: string) {
     this.authorName = name || "Author";
   }
@@ -855,6 +874,178 @@ export class EssmanEditor implements C.CommandHost {
   /** The tracked change touching the current selection in the active view, if any. */
   trackedChangeAtSelection(): TrackedChange | null {
     return trackedChangeAtSelection(this.activeView.state);
+  }
+
+  // -------------------------------------------------------------------------
+  // Comments
+  // -------------------------------------------------------------------------
+
+  private readCachedComments(): DocxComment[] {
+    const pkg = this.documentState.pkg;
+    const cPart = pkg.relatedPart(this.documentState.mainPart, REL_TYPES.comments);
+    const extPart = pkg.relatedPart(this.documentState.mainPart, REL_TYPES.commentsExtended);
+    const cBytes = cPart ? pkg.getBytes(cPart) : undefined;
+    const extBytes = extPart ? pkg.getBytes(extPart) : undefined;
+    if (this.commentCache && this.commentCache.pkg === pkg && this.commentCache.cBytes === cBytes && this.commentCache.extBytes === extBytes) {
+      return this.commentCache.raw;
+    }
+    const raw = readComments(this.documentState);
+    this.commentCache = { pkg, cBytes, extBytes, raw };
+    return raw;
+  }
+
+  /** All comment threads in the document, ordered by anchor position. */
+  comments(): CommentThread[] {
+    return buildCommentThreads(this.view.state.doc, this.readCachedComments());
+  }
+
+  /** Currently selected/highlighted comment thread id, if any. */
+  get activeCommentId(): string | null {
+    return this.selectedCommentId;
+  }
+
+  /**
+   * Highlight a comment thread and optionally select & scroll its anchored range into view.
+   * Pass `{ selectRange: false }` when highlighting from an in-body click so the caret is not overwritten.
+   */
+  selectComment(id: string | null, opts: { selectRange?: boolean } = {}): boolean {
+    if (id === null) {
+      if (this.selectedCommentId === null) return true;
+      this.selectedCommentId = null;
+      this.view.dispatch(this.view.state.tr.setMeta(REFRESH_COMMENTS, true).setMeta("addToHistory", false));
+      return true;
+    }
+    const thread = this.comments().find((c) => c.id === id);
+    if (!thread) return false;
+    this.selectedCommentId = id;
+    const tr = this.view.state.tr.setMeta(REFRESH_COMMENTS, true).setMeta("addToHistory", false);
+    if (opts.selectRange !== false && thread.from !== undefined && thread.to !== undefined) {
+      const f = Math.min(Math.max(0, thread.from), this.view.state.doc.content.size);
+      const t = Math.min(Math.max(f, thread.to), this.view.state.doc.content.size);
+      tr.setSelection(TextSelection.near(this.view.state.doc.resolve(f))).scrollIntoView();
+      if (t > f) {
+        try {
+          tr.setSelection(TextSelection.create(this.view.state.doc, f, t)).scrollIntoView();
+        } catch {
+          // Keep TextSelection.near fallback when a comment range spans non-text positions.
+        }
+      }
+    }
+    this.view.dispatch(tr);
+    return true;
+  }
+
+  /** Add a new comment anchored to the current selection (or caret). */
+  addComment(text: string): CommentThread | null {
+    if (this.opts.editable === false || this.story) return null;
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    const { doc, selection } = this.view.state;
+    const { from, to } = selection;
+    if (!canAnchorComment(doc, from, to)) return null;
+    const created = addCommentPart(this.documentState, {
+      text: trimmed,
+      author: this.authorName,
+      existingIds: allCommentAnchorIds(doc),
+    });
+    if (!created) return null;
+    this.ctx = loadContext(this.documentState);
+    this.selectedCommentId = created.id;
+    const tr = insertCommentAnchors(this.view.state.tr, from, to, created.id).setMeta(REFRESH_COMMENTS, true);
+    this.view.dispatch(tr);
+    return this.comments().find((c) => c.id === created.id) ?? null;
+  }
+
+  /** Add a reply to an existing comment thread. */
+  replyToComment(parentId: string, text: string): CommentItem | null {
+    if (this.opts.editable === false) return null;
+    const created = addCommentPart(this.documentState, {
+      text,
+      author: this.authorName,
+      parentId,
+      existingIds: allCommentAnchorIds(this.view.state.doc),
+    });
+    if (!created) return null;
+    this.ctx = loadContext(this.documentState);
+    const tr = insertReplyReference(this.view.state.tr, parentId, created.id).setMeta(REFRESH_COMMENTS, true);
+    this.view.dispatch(tr);
+    if (!tr.docChanged) this.opts.onChange?.(this);
+    return { id: created.id, author: created.author, date: created.date, initials: created.initials, text: created.text };
+  }
+
+  /** Mark a comment thread resolved or open (omit `resolved` to toggle). */
+  resolveComment(id: string, resolved?: boolean): boolean {
+    if (this.opts.editable === false) return false;
+    const thread = this.comments().find((c) => c.id === id);
+    if (!thread) return false;
+    const next = resolved ?? !thread.resolved;
+    if (!setCommentResolved(this.documentState, id, next)) return false;
+    this.view.dispatch(this.view.state.tr.setMeta(REFRESH_COMMENTS, true).setMeta("addToHistory", false));
+    this.opts.onChange?.(this);
+    return true;
+  }
+
+  /** Delete a comment thread (and its replies) along with its body anchor markers. */
+  deleteComment(id: string): boolean {
+    if (this.opts.editable === false) return false;
+    const raw = this.readCachedComments();
+    if (!raw.some((c) => c.id === id)) return false;
+    const toDelete = new Set<string>([id]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const c of raw) {
+        if (c.parentId && toDelete.has(c.parentId) && !toDelete.has(c.id)) {
+          toDelete.add(c.id);
+          grew = true;
+        }
+      }
+    }
+    if (hasLockedCommentAnchor(this.view.state.doc, toDelete)) return false;
+    const deleted = deleteCommentPart(this.documentState, id);
+    if (!deleted.length) return false;
+    if (this.selectedCommentId && deleted.includes(this.selectedCommentId)) this.selectedCommentId = null;
+    this.ctx = loadContext(this.documentState);
+    const tr = removeCommentAnchors(this.view.state.tr, new Set(deleted)).setMeta(REFRESH_COMMENTS, true);
+    this.view.dispatch(tr);
+    if (!tr.docChanged) this.opts.onChange?.(this);
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Clauses, cross-references and defined terms
+  // -------------------------------------------------------------------------
+
+  /** Numbered clauses and headings in the body, with live rendered numbers. */
+  clauses(): ClauseInfo[] {
+    return listClauses(this.view.state.doc, this.ctx);
+  }
+
+  /** All simple (`w:fldSimple`) and complex (`w:fldChar`) `REF` cross-references in the body. */
+  crossReferences(): CrossReference[] {
+    return listCrossReferences(this.view.state.doc, this.ctx);
+  }
+
+  /** Defined terms detected in the body together with every usage range. */
+  definedTerms(): DefinedTerm[] {
+    return listDefinedTerms(this.view.state.doc);
+  }
+
+  /** Move the body selection to `[from, to]` and scroll it into view. */
+  goToRange(from: number, to = from): boolean {
+    this.closeHeaderFooter(false);
+    const doc = this.view.state.doc;
+    const f = Math.min(Math.max(0, from), doc.content.size);
+    const t = Math.min(Math.max(f, to), doc.content.size);
+    let sel: Selection;
+    try {
+      sel = TextSelection.create(doc, f, t);
+    } catch {
+      sel = TextSelection.near(doc.resolve(f));
+    }
+    this.view.dispatch(this.view.state.tr.setSelection(sel).scrollIntoView());
+    this.view.focus();
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -1062,6 +1253,28 @@ export class EssmanEditor implements C.CommandHost {
     rejectAllChanges: () => this.exec(resolveAllTrackedChanges("reject")),
     nextChange: () => this.exec(navigateTrackedChange(1)),
     previousChange: () => this.exec(navigateTrackedChange(-1)),
+    addComment: (text: string) => this.addComment(text) !== null,
+    replyToComment: (parentId: string, text: string) => this.replyToComment(parentId, text) !== null,
+    resolveComment: (id: string, resolved?: boolean) => this.resolveComment(id, resolved),
+    deleteComment: (id: string) => this.deleteComment(id),
+    selectComment: (id: string | null) => this.selectComment(id),
+    insertCrossReference: (targetPos: number, mode: "number" | "text" = "number") => {
+      if (this.opts.editable === false || this.story) return false;
+      return this.exec(insertCrossReference(this.ctx, targetPos, mode));
+    },
+    updateCrossReferences: () => {
+      if (this.opts.editable === false || this.story) return false;
+      return this.exec(updateCrossReferences(this.ctx));
+    },
+    moveClause: (clausePos: number, direction: "up" | "down") => {
+      if (this.opts.editable === false || this.story) return false;
+      return this.exec(moveClause(this.ctx, clausePos, direction));
+    },
+    insertSubClause: () => {
+      if (this.opts.editable === false || this.story) return false;
+      return this.exec(insertSubClause(this.ctx));
+    },
+    goToRange: (from: number, to?: number) => this.goToRange(from, to),
   };
 
   /** Formatting at the cursor, for toolbars. */
@@ -1104,6 +1317,7 @@ export class EssmanEditor implements C.CommandHost {
       trackChanges: this.tracking,
       hasTrackedChanges: listTrackedChanges(state.doc).length > 0,
       onTrackedChange: trackedChangeAtSelection(state) !== null,
+      commentCount: this.comments().length,
     };
   }
 

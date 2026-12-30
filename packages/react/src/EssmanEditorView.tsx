@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSP
 import { EssmanEditor, type EssmanDocument, type CollabOptions, type FormatState, type StyleOption } from "@essman/editor";
 import { Toolbar } from "./Toolbar.js";
 import { ContextMenu, useContextMenu } from "./ContextMenu.js";
+import { SidePanel, type SidePanelTab } from "./SidePanel.js";
 
 export interface EssmanEditorViewProps {
   /** Document to edit. Changing it loads the new document. */
@@ -11,7 +12,7 @@ export interface EssmanEditorViewProps {
   editable?: boolean;
   /** Record edits as OOXML tracked changes. Defaults to `w:trackRevisions` in settings.xml; synced when defined. */
   trackChanges?: boolean;
-  /** Author name written to newly recorded tracked changes. Default `"Author"`. */
+  /** Author name written to newly recorded tracked changes and comments. Default `"Author"`. */
   author?: string;
   /** "print" (paginated, the default) or "web" (one continuous page). Read once, at mount. */
   layout?: "print" | "web";
@@ -21,6 +22,8 @@ export interface EssmanEditorViewProps {
   toolbar?: boolean;
   /** Show the built-in right-click menu. Default true. */
   contextMenu?: boolean;
+  /** Show the built-in Comments & Clauses side panel controls. Default true. */
+  sidebar?: boolean;
   onReady?: (editor: EssmanEditor) => void;
   onChange?: (editor: EssmanEditor) => void;
   className?: string;
@@ -33,6 +36,10 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
   const [editor, setEditor] = useState<EssmanEditor | null>(null);
   const [format, setFormat] = useState<FormatState | null>(null);
   const [styles, setStyles] = useState<StyleOption[]>([]);
+  const [panel, setPanel] = useState<SidePanelTab | null>(null);
+  const [composingComment, setComposingComment] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const sidebarEnabled = props.sidebar !== false;
   const menu = useContextMenu(editor, props.contextMenu !== false);
   const callbacks = useRef(props);
   callbacks.current = props;
@@ -53,7 +60,10 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
         setStyles(ed.paragraphStyles());
         callbacks.current.onChange?.(ed);
       },
-      onUpdate: (ed) => setFormat(ed.formatState()),
+      onUpdate: (ed) => {
+        setFormat(ed.formatState());
+        setRevision((n) => n + 1);
+      },
     });
     setEditor(e);
     setFormat(e.formatState());
@@ -83,10 +93,58 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
     editor.setTrackChanges(props.trackChanges);
   }, [editor, props.trackChanges]);
 
+  const openNewComment = () => {
+    setPanel("comments");
+    setComposingComment(true);
+  };
+  const togglePanel = (tab: SidePanelTab) => {
+    setComposingComment(false);
+    setPanel((cur) => (cur === tab ? null : tab));
+  };
+
   return (
     <div className={`essman-react ${props.className ?? ""}`} style={{ display: "flex", flexDirection: "column", minHeight: 0, ...props.style }}>
-      {props.toolbar !== false && editor && format && <Toolbar editor={editor} format={format} styles={styles} />}
-      <div ref={host} style={{ flex: 1, minHeight: 0, overflow: "hidden" }} onContextMenu={menu.onContextMenu} onKeyDown={menu.onKeyDown} />
+      {props.toolbar !== false && editor && format && (
+        <Toolbar
+          editor={editor}
+          format={format}
+          styles={styles}
+          panel={sidebarEnabled ? panel : undefined}
+          onAddComment={sidebarEnabled && props.editable !== false && editor.headerFooter === null ? openNewComment : undefined}
+          onTogglePanel={sidebarEnabled ? togglePanel : undefined}
+        />
+      )}
+      <div style={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
+        <div
+          ref={host}
+          style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
+          onContextMenu={menu.onContextMenu}
+          onKeyDown={menu.onKeyDown}
+          onClick={(e) => {
+            if (!sidebarEnabled || !editor) return;
+            // Do not hijack drag-selections or overwrite the user's caret while editing inside commented text.
+            if (!editor.view.state.selection.empty) return;
+            const target = (e.target as HTMLElement | null)?.closest?.("[data-comment]") as HTMLElement | null;
+            const id = target?.getAttribute("data-comment");
+            if (id) {
+              setComposingComment(false);
+              setPanel("comments");
+              editor.selectComment(id, { selectRange: false });
+            }
+          }}
+        />
+        {sidebarEnabled && editor && panel && (
+          <SidePanel
+            editor={editor}
+            tab={panel}
+            revision={revision}
+            composing={composingComment}
+            onComposingChange={setComposingComment}
+            onTabChange={(t) => { setComposingComment(false); setPanel(t); }}
+            onClose={() => { setComposingComment(false); setPanel(null); editor.focus(); }}
+          />
+        )}
+      </div>
       {editor && menu.open && <ContextMenu editor={editor} open={menu.open} onClose={menu.close} />}
     </div>
   );

@@ -50,6 +50,8 @@ export const CT = {
   app: "application/vnd.openxmlformats-officedocument.extended-properties+xml",
   header: "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
   footer: "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+  comments: "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+  commentsExtended: "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml",
 } as const;
 
 export type PageSize = "letter" | "a4";

@@ -138,6 +138,19 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   and accepted or rejected individually or all at once in a single undoable
   transaction. Zero-width paragraph-break markers, formatting cues, and margin
   change bars are drawn as decorations without affecting pagination.
+- **Comments**: `@essman/docx` (`comments.ts`) reads and writes
+  `word/comments.xml` and Word 2013+ `word/commentsExtended.xml` (threading via
+  `w15:paraIdParent` and resolved flags via `w15:done`), syncing through
+  `OpcPackage` / Yjs parts automatically. `comments.ts` in `@essman/editor`
+  maps threads onto body `w:commentRangeStart` / `w:commentRangeEnd` /
+  `w:commentReference` anchor atoms and draws zero-layout-impact range
+  highlights.
+- **Clauses, cross-references and defined terms**: `clauses.ts` lists numbered
+  clauses and headings with live `NumberingTracker` numbers, moves a clause
+  together with its nested sub-clauses as one undoable edit, lists/inserts/updates
+  both simple (`w:fldSimple`) and complex (`w:fldChar` / `w:instrText`) `REF`
+  cross-references (creating `_Ref_*` bookmarks when needed and flagging broken
+  references), and detects legal defined terms and their usages.
 
 ## Pagination
 

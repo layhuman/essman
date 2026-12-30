@@ -24,6 +24,7 @@ export interface DocumentContext {
   numberingPart?: string;
   footnotesPart?: string;
   endnotesPart?: string;
+  commentsPart?: string;
   /** Footnote numbering (settings.xml, overridden by the final section's w:footnotePr). */
   footnotePr: NotePr;
   endnotePr: NotePr;
@@ -82,6 +83,7 @@ export function loadContext(d: EssmanDocument): DocumentContext {
     numberingPart,
     footnotesPart: pkg.relatedPart(mainPart, REL_TYPES.footnotes),
     endnotesPart: pkg.relatedPart(mainPart, REL_TYPES.endnotes),
+    commentsPart: pkg.relatedPart(mainPart, REL_TYPES.comments),
     footnotePr: notePr({ numFmt: "decimal", numStart: 1, numRestart: "continuous" }, child(settings, "w:footnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:footnotePr")),
     endnotePr: notePr({ numFmt: "lowerRoman", numStart: 1, numRestart: "continuous", pos: "docEnd" }, child(settings, "w:endnotePr"), child(last?.n === "w:sectPr" ? last : undefined, "w:endnotePr")),
   };
