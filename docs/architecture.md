@@ -449,7 +449,10 @@ section properties, and two changes to the same entry.
 
 A server that needs the document, to export it for example, calls
 `readSharedDocument(ydoc)`; `seedSharedDocument(ydoc, document)` starts a
-shared document. Both work without a DOM.
+shared document. Both work without a DOM. `apps/server` does this
+([ADR-0005](adr/0005-reference-server.md)): it speaks the protocol of
+`y-websocket`, creates a document from a file before anybody opens it, and runs
+every conversion in a process of its own.
 
 ## Tests
 

@@ -117,14 +117,16 @@ import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 
 const ydoc = new Y.Doc();
-const provider = new WebsocketProvider("wss://your-server", "doc-id", ydoc);
-const editor = new EssmanEditor(el, {
-  collab: { ydoc, awareness: provider.awareness },
-  // Seeds the shared document only if it is empty. Have one party (ideally the
-  // server) seed it, to avoid two clients seeding at once.
-  document: importDocx(bytes),
+const provider = new WebsocketProvider("wss://your-server/collab", "doc-id", ydoc);
+// Create the editor when the document has arrived: an editor on an empty one fills it.
+provider.once("sync", () => {
+  new EssmanEditor(el, { collab: { ydoc, awareness: provider.awareness } });
 });
 ```
+
+[`apps/server`](apps/server) is a reference server that keeps shared documents
+and converts between Word and PDF. [Embedding essman](docs/embedding.md)
+explains how to use it, or your own.
 
 ### Server-side conversion (Node)
 
@@ -209,7 +211,7 @@ reproduction.
 2. **Pages** *(done)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images, long footnotes, endnotes) and PDF export.
 3. **Legal drafting** *(done)*: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
 4. **PDF import** *(done)*: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
-5. **Integrations** *(next)*: collaboration server, conversion service, embedding guides.
+5. **Integrations** *(done)*: a reference server for [collaboration and conversion](apps/server), and an [embedding guide](docs/embedding.md).
 
 Known gaps in the page layout today:
 
