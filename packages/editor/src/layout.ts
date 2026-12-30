@@ -214,22 +214,23 @@ function numberParagraph(p: PMNode, pos: number, ctx: DocumentContext, tracker: 
   );
 }
 
-/** Translate w:vMerge restart/continue into rowspan + hidden continuation cells. */
-function mergeCells(table: PMNode, tablePos: number, decos: Decoration[]) {
-  // Grid column → { cell position, cell node } for every row.
-  const rows: { col: number; pos: number; node: PMNode; vMerge?: string }[][] = [];
+/** Vertical merges in `table`: row spans for restart cells and hidden continuation cells. */
+export function tableVerticalMerges(table: PMNode): { row: number; cell: number; pos: number; node: PMNode; span?: number; cont?: boolean }[] {
+  const rows: { col: number; cell: number; pos: number; node: PMNode; vMerge?: string }[][] = [];
   table.forEach((row, rowOffset) => {
-    const cells: { col: number; pos: number; node: PMNode; vMerge?: string }[] = [];
+    const cells: { col: number; cell: number; pos: number; node: PMNode; vMerge?: string }[] = [];
     let col = 0;
-    const rowPos = tablePos + 1 + rowOffset;
+    const rowPos = 1 + rowOffset;
+    let idx = 0;
     row.forEach((cell, cellOffset) => {
       const tcPr = cell.attrs.tcPr as PropList | null;
       const vm = getProp(tcPr, "w:vMerge");
-      cells.push({ col, pos: rowPos + 1 + cellOffset, node: cell, vMerge: vm ? attr(vm, "w:val") ?? "continue" : undefined });
+      cells.push({ col, cell: idx++, pos: rowPos + 1 + cellOffset, node: cell, vMerge: vm ? attr(vm, "w:val") ?? "continue" : undefined });
       col += parseInt(getPropVal(tcPr, "w:gridSpan") ?? "1", 10) || 1;
     });
     rows.push(cells);
   });
+  const out: { row: number; cell: number; pos: number; node: PMNode; span?: number; cont?: boolean }[] = [];
   for (let r = 0; r < rows.length; r++) {
     for (const cell of rows[r]) {
       if (cell.vMerge !== "restart") continue;
@@ -238,10 +239,20 @@ function mergeCells(table: PMNode, tablePos: number, decos: Decoration[]) {
         const below = rows[k].find((c) => c.col === cell.col);
         if (!below || below.vMerge !== "continue") break;
         span++;
-        decos.push(Decoration.node(below.pos, below.pos + below.node.nodeSize, { class: "essman-vmerge-cont" }));
+        out.push({ row: k, cell: below.cell, pos: below.pos, node: below.node, cont: true });
       }
-      if (span > 1) decos.push(Decoration.node(cell.pos, cell.pos + cell.node.nodeSize, { rowspan: String(span) }));
+      if (span > 1) out.push({ row: r, cell: cell.cell, pos: cell.pos, node: cell.node, span });
     }
+  }
+  return out;
+}
+
+/** Translate w:vMerge restart/continue into rowspan + hidden continuation cells. */
+function mergeCells(table: PMNode, tablePos: number, decos: Decoration[]) {
+  for (const m of tableVerticalMerges(table)) {
+    const pos = tablePos + m.pos;
+    if (m.cont) decos.push(Decoration.node(pos, pos + m.node.nodeSize, { class: "essman-vmerge-cont" }));
+    else if (m.span) decos.push(Decoration.node(pos, pos + m.node.nodeSize, { rowspan: String(m.span) }));
   }
 }
 
