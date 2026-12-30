@@ -571,6 +571,9 @@ describe("PDF import unit helpers", () => {
     for (const [a, b] of [["1.1", "1.1.1"], ["1.2.3", "1.3"], ["1.9", "2.1"], ["1.1", "(a)"], ["(b)", "(i)"]]) {
       expect(lines(`${a} The first:`, `${b} The second`)).toEqual([`Normal: ${a} The first:`, `Normal: ${b} The second`]);
     }
+    // Back to a level above, also when paragraphs lie between.
+    expect(lines("1.1 One;", "(a) two;", "(b) three.", "1.2 Four")).toEqual(["Normal: 1.1 One;", "Normal: (a) two;", "Normal: (b) three.", "Normal: 1.2 Four"]);
+    expect(lines("(a) One;", "(i) two;", "(ii) three;", "(b) four")).toHaveLength(4);
     expect(lines("1.1 As stated in clause", "2.1 of this deed")).toHaveLength(1);
     expect(lines("2.1 Subject to clause", "1.1 of this deed")).toEqual(["Normal: 2.1 Subject to clause 1.1 of this deed"]);
     expect(lines("Notice is given within", "30 days")).toEqual(["Normal: Notice is given within 30 days"]);
@@ -613,6 +616,7 @@ describe("PDF import unit helpers", () => {
     const spans: Record<string, ExtractedPage["spans"]> = {
       links: Array.from({ length: n }, (_, i) => line(i * 28, "link", { href: `https://example.org/${i}` })),
       "one line": Array.from({ length: n }, (_, i) => line(72, "xy", { left: i * 3, width: 1 })),
+      "one endless number": [line(0, "1.".repeat(30_000), { width: 460 }), ...Array.from({ length: n / 3 }, (_, i) => line((i + 1) * 12, "1.1 more words", { width: 460 }))],
       "one paragraph": Array.from({ length: n }, (_, i) => line(i * 12, "some words", { width: 460 })),
       // Three columns; a last row joins the first two, so that every row before it has one column only.
       "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
@@ -656,9 +660,10 @@ describe("PDF import unit helpers", () => {
   }, 60_000);
 
   /** A PDF with one page per entry; `box` is what stands in its page dictionary. */
-  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank" | "outlines" | "spaces")[], box = "/MediaBox[0 0 612 792]") => {
+  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank" | "outlines" | "stampedOutlines" | "ruled" | "band" | "spaces")[], box = "/MediaBox[0 0 612 792]") => {
     const text = "BT /F 12 Tf 72 600 Td (Exhibit A) Tj ET";
     const image = "q 612 0 0 792 0 0 cm /I Do Q";
+    const bars = Array.from({ length: 45 }, (_, i) => `72 ${720 - i * 14} 468 7 re f`).join(" ");
     const contents = {
       /** One image over the page. */
       scan: image,
@@ -675,7 +680,11 @@ describe("PDF import unit helpers", () => {
       drawing: "72 700 m 300 640 l 400 700 l 2 w S",
       blank: "",
       /** Text turned into outlines, with the mark of a signing service. */
-      outlines: `${Array.from({ length: 45 }, (_, i) => `72 ${720 - i * 14} 468 7 re f`).join(" ")} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      outlines: `${bars} BT /F 8 Tf 20 780 Td (Page 3) Tj ET`,
+      stampedOutlines: `${bars} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      /** A table of 20 rows, and a page with a band at its top. */
+      ruled: Array.from({ length: 20 }, (_, i) => `72 ${700 - i * 24} 468 24 re S BT /F 10 Tf 80 ${708 - i * 24} Td (Cell ${i}) Tj ET`).join(" "),
+      band: `0.2 0.3 0.6 rg 0 772 612 20 re f 0 g ${text}`,
       /** Drawings, and no-break spaces apart from each other. */
       spaces: `72 72 468 648 re f ${Array.from({ length: 8000 }, (_, i) => `BT /F 4 Tf ${(i % 80) * 7} ${700 - Math.floor(i / 80) * 6} Td (\\240) Tj ET`).join(" ")}`,
     };
@@ -698,7 +707,7 @@ describe("PDF import unit helpers", () => {
     const pdf = pdfWithImages(["logo", "scan", "scan", "logo"]);
     const res = await importPdf(pdf);
     expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [] });
-    expect(res.warnings).toEqual([1, 4].map((n) => `Page ${n} has little text; if it has pictures or drawings, they were left out.`));
+    expect(res.warnings).toEqual(["Page(s) 1, 4 have little text; if there are pictures or drawings on them, those were left out."]);
     expect(res.doc.textContent).toBe("Exhibit AExhibit A");
     const xml = res.pkg.getText("word/document.xml")!;
     // 612 x 792 pt, from the corner of the page.
@@ -727,7 +736,7 @@ describe("PDF import unit helpers", () => {
     expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
     expect(importDocx(res.docx).doc.textContent).toBe("Read");
     const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
-    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Did not look for scans and drawings on 2 page(s) with little text, from page 2")] });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out scanned page(s) 2, 3:")] });
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("shows every page that its text does not stand for as a picture, or says what was left out", async () => {
@@ -741,9 +750,20 @@ describe("PDF import unit helpers", () => {
     expect(importDocx(read.docx).doc.textContent).toBe("All of it");
   }, 60_000);
 
-  it.skipIf(!hasPdftotext())("shows a page full of drawings as a picture also with a stamp on it", async () => {
-    const res = await pdfToDocx(pdfWithImages(["outlines", "title"]));
-    expect(res).toMatchObject({ picturePages: [1], warnings: ["Page 1 is shown as a picture; its text cannot be edited."] });
+  it.skipIf(!hasPdftotext())("shows a page of drawings and hardly any text as a picture, and names one with more text", async () => {
+    const res = await pdfToDocx(pdfWithImages(["outlines", "stampedOutlines", "title"]));
+    expect(res).toMatchObject({ picturePages: [1], warnings: [
+      "Page 1 is shown as a picture; its text cannot be edited.",
+      "Page(s) 2 have little text; if there are pictures or drawings on them, those were left out.",
+    ] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps short pages with a ruled table or a coloured band editable, and shows scans before looking for drawings", async () => {
+    const res = await importPdf(pdfWithImages(["ruled", "band", "scan"]), { maxScannedPages: 1 });
+    expect(res.picturePages).toEqual([3]);
+    expect(res.doc.textContent).toContain("Cell 19");
+    expect(res.doc.textContent).toContain("Exhibit A");
+    expect((await pdfToDocx(pdfWithImages(["ruled", "band"]))).picturePages).toEqual([]);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("keeps a page's own text, or its picture, when OCR reads nothing", async () => {

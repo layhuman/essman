@@ -348,7 +348,7 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
 
 - **A page without text of its own looks as it did.** That is a page at least
   half covered by images (`pdfimages -list`) with no more text than a stamp or
-  fax header, or one mostly of drawings with as little text. It becomes a JPEG of what a
+  fax header, or one of drawings with hardly any text. It becomes a JPEG of what a
   viewer shows of the page (its crop box), behind the text of a section of its
   own. Warnings name such pages if they had text, and pages with little text
   whose pictures or drawings were left out.

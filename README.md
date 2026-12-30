@@ -161,7 +161,7 @@ New), or lines will break differently from Word.
 
 `@essman/pdf` also provides best-effort PDF → DOCX import using Poppler
 (`poppler-utils`). A scanned page becomes a picture of the page, so that it
-looks as it did; so does a page of drawings with little text. To get its text instead, ask for OCR, by a custom
+looks as it did; so does a page of drawings with hardly any text. To get its text instead, ask for OCR, by a custom
 `OcrProvider` or an installed `tesseract`:
 
 ```ts

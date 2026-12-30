@@ -53,7 +53,7 @@ const SCAN_DPI = 150;
 const MAX_SCAN_PIXELS = 10_000_000;
 /** Below this, the text of a page may be only a stamp or a fax header on a scan or a drawing. */
 const STAMP_CHARS = 300;
-/** Such a page is shown as a picture if drawings take more of it than this. */
+/** A page with drawings and hardly any text is shown as a picture if they take more of it than this. */
 const DRAWN_PAGE = 0.35;
 /** Most bytes of such pictures in one document. */
 const MAX_SCAN_BYTES = 100 * 1024 * 1024;
@@ -748,13 +748,18 @@ async function drawnPart(pdfPath: string, page: ExtractedPage, pdftoppmPath: str
   const boxes = new Int32Array((width + 1) * (height + 1));
   const at = (pt: number, max: number) => Math.max(0, Math.min(max, Math.round((pt * dpi) / 72)));
   for (const s of page.spans) {
-    const [l, r] = [at(s.left - 4, width), at(s.left + s.width + 4, width)];
-    const [t, b] = [at(s.top - 4, height), at(s.top + s.height + 4, height)];
+    // Turned text has no width here: leave out as much as it may take, to either side.
+    const pad = 4 + (s.width > 0 ? 0 : spanText(s).length * s.height * 0.7);
+    const [l, r] = [at(s.left - pad, width), at(s.left + s.width + pad, width)];
+    const [t, b] = [at(s.top - pad, height), at(s.top + s.height + pad, height)];
     boxes[t * (width + 1) + l]! += 1;
     boxes[t * (width + 1) + r]! -= 1;
     boxes[b * (width + 1) + l]! -= 1;
     boxes[b * (width + 1) + r]! += 1;
   }
+  const counts = new Uint32Array(256);
+  for (const v of pixels) counts[v]! += 1;
+  const background = counts.indexOf(counts.reduce((a, b) => Math.max(a, b)));
   const SQUARE = 14;
   const columns = Math.ceil(width / SQUARE);
   const drawn = new Uint8Array(columns * Math.ceil(height / SQUARE));
@@ -765,7 +770,7 @@ async function drawnPart(pdfPath: string, page: ExtractedPage, pdftoppmPath: str
       const covered = row + (y ? boxes[i - width - 1]! : 0);
       // `row` is this line's own changes; above it, the sums are complete.
       boxes[i] = covered;
-      if (!covered && pixels[y * width + x] !== pixels[0]) drawn[Math.floor(y / SQUARE) * columns + Math.floor(x / SQUARE)] = 1;
+      if (!covered && pixels[y * width + x] !== background) drawn[Math.floor(y / SQUARE) * columns + Math.floor(x / SQUARE)] = 1;
     }
   }
   return drawn.reduce((n, v) => n + v, 0) / drawn.length;
@@ -1377,10 +1382,14 @@ const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi"
  * Whether the line `next` starts with a number that comes after the one its
  * paragraph starts with: "1.2" after "1.1", "(b)" after "(a)". A step to
  * another level ("1.1.1", "2.1" or "(a)" after "1.1") counts only after the end
- * of a sentence or part, as a wrapped line may refer to such a number too.
+ * of a sentence or part, as a wrapped line may refer to such a number too; so
+ * does any step from an `earlier` paragraph, such as back from "(b)" to "1.2".
  */
-function numberFollows(paragraph: string, before: string, next: string): boolean {
-  const parse = (s: string) => /^(\(?)((?:\d+\.)*)(\d{1,4}|[a-z]{1,5}|[A-Z])([.)]?)\s/.exec(s);
+function numberFollows(paragraph: string, before: string, next: string, earlier = false): boolean {
+  const partEnds = /(?:[.;:,]|\b(?:and|or))\s?$/.test(before.slice(-8));
+  if (earlier && !partEnds) return false;
+  // Bounded, as this runs for every line and a crafted one can be a single endless number.
+  const parse = (s: string) => /^(\(?)((?:\d{1,4}\.){0,8})(\d{1,4}|[a-z]{1,5}|[A-Z])([.)]?)\s/.exec(s.slice(0, 64));
   const [a, b] = [parse(paragraph), parse(next)];
   if (!a || !b || !(a[1] || a[2] || a[4]) || !(b[1] || b[2] || b[4])) return false;
   const [from, to] = [a[3]!, b[3]!];
@@ -1389,7 +1398,7 @@ function numberFollows(paragraph: string, before: string, next: string): boolean
       : (ROMAN.includes(from) && ROMAN.indexOf(to) === ROMAN.indexOf(from) + 1) ||
         (from.length === 1 && to.length === 1 && to.charCodeAt(0) === from.charCodeAt(0) + 1)) return true;
   }
-  if (!/(?:[.;:,]|\b(?:and|or))\s*$/.test(before)) return false;
+  if (!partEnds) return false;
   if (/^\((?:a|i|1)\)\s/.test(next)) return !paragraph.startsWith(b[0].trim());
   const [old, now] = [(a[2]! + from).split("."), (b[2]! + to).split(".")];
   if (a[1] || b[1] || [...old, ...now].some((n) => !/^\d+$/.test(n))) return false;
@@ -1413,6 +1422,8 @@ function reconstructPageBlocks(
   const bodyWidth = bodyRight - bodyLeft;
 
   const blocks: PageBlock[] = [];
+  /** The starts of the last paragraphs that begin with a number. */
+  const numbered: string[] = [];
   let i = 0;
   let prevBottom = margins.topPt;
 
@@ -1431,6 +1442,8 @@ function reconstructPageBlocks(
     const first = lines[i]!;
     const gapBefore = i === 0 ? 0 : Math.max(0, first.top - prevBottom);
     const paraLines: VisualLine[] = [first];
+    if (/^\(?\w{1,5}[.)]/.test(first.text)) numbered.push(first.text.slice(0, 64));
+    if (numbered.length > 8) numbered.shift();
     const firstList = detectListPrefix(first.text);
     // Also numbers that stay text, such as "1.1" and "(a)".
     const hangs = Boolean(firstList) || /^(?:\d+(?:\.\d+)*\.?|\([a-zA-Z0-9]{1,5}\)|[a-zA-Z]\.)\s/.test(first.text);
@@ -1452,7 +1465,7 @@ function reconstructPageBlocks(
       // New list item -> new paragraph.
       if (detectListPrefix(cur.text)) break;
       // Also one whose number stays text: "1.2" after "1.1", "(b)" after "(a)".
-      if (Math.abs(cur.left - first.left) <= 2 && numberFollows(first.text, prev.text, cur.text)) break;
+      if (Math.abs(cur.left - first.left) <= 2 && (numberFollows(first.text, prev.text, cur.text) || numbered.some((t) => numberFollows(t, prev.text, cur.text, true)))) break;
       // Heading lines only merge if both are same heading size & centered/short (at most 2 lines).
       if (firstHeading && paraLines.length >= 2) break;
       // Short previous line indicates intentional line/paragraph break (unless heading).
@@ -2019,24 +2032,13 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     // 2. What is still without text is shown as it is: scans, and pages with
     // nothing but drawings, such as text turned into outlines.
     const picturePages: number[] = [];
+    const named = (list: ExtractedPage[]) => `${list.slice(0, 20).map((p) => p.number).join(", ")}${list.length > 20 ? ", ..." : ""}`;
     const unread = littleText.filter((p) => !read.has(p));
+    const known = unread.filter((p) => scans.has(p));
     let bytes = 0;
-    for (const [i, page] of unread.entries()) {
-      if (i >= maxScannedPages || bytes > MAX_SCAN_BYTES) {
-        const left = unread.slice(i).map((p) => p.number);
-        warnings.push(`Did not look for scans and drawings on ${left.length} page(s) with little text, from page ${left[0]} on: too many or too large (maxScannedPages).`);
-        break;
-      }
+    const show = async (page: ExtractedPage) => {
+      const own = chars(page) > 0;
       try {
-        const own = chars(page) > 0;
-        if (!scans.has(page)) {
-          const drawn = await drawnPart(pdfPath, page, pdftoppmPath, timeout);
-          if (!drawn) continue; // blank, or only its text
-          if (own && drawn < DRAWN_PAGE) {
-            warnings.push(`Page ${page.number} has little text; if it has pictures or drawings, they were left out.`);
-            continue;
-          }
-        }
         const { image, ...size } = await rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout);
         Object.assign(page, size, { picture: new Uint8Array(image) });
         bytes += image.length;
@@ -2045,9 +2047,37 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
       } catch (e) {
         warnings.push(`Page ${page.number} could not be shown as a picture: ${reasonOf(e)}`);
       }
+    };
+    const full = () => picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES;
+    // Scans come first: they are known to need it.
+    for (const [i, page] of known.entries()) {
+      if (full()) {
+        warnings.push(`Left out scanned page(s) ${named(known.slice(i))}: too many or too large (maxScannedPages).`);
+        break;
+      }
+      await show(page);
     }
-    const behindText = pages.filter((p) => covered.has(p.number) && !scans.has(p) && !read.has(p)).map((p) => p.number);
-    if (behindText.length) warnings.push(`Left out the picture behind the text of page(s) ${behindText.slice(0, 20).join(", ")}${behindText.length > 20 ? ", ..." : ""}.`);
+    const others = unread.filter((p) => !scans.has(p));
+    const leftOut: ExtractedPage[] = [];
+    for (const [i, page] of others.entries()) {
+      if (known.length + i >= maxScannedPages || full()) {
+        warnings.push(`Did not look for drawings on page(s) ${named(others.slice(i))}, which have little text (maxScannedPages).`);
+        break;
+      }
+      try {
+        const drawn = await drawnPart(pdfPath, page, pdftoppmPath, timeout);
+        if (!drawn) continue; // blank, or only its text
+        // A page with text of its own stays editable: what is drawn may be the lines of a table.
+        if (!chars(page) || (chars(page) < ocrMinChars && drawn >= DRAWN_PAGE)) await show(page);
+        else leftOut.push(page);
+      } catch (e) {
+        warnings.push(`Page ${page.number} was not checked for drawings: ${reasonOf(e)}`);
+      }
+    }
+    picturePages.sort((a, b) => a - b);
+    if (leftOut.length) warnings.push(`Page(s) ${named(leftOut)} have little text; if there are pictures or drawings on them, those were left out.`);
+    const behindText = pages.filter((p) => covered.has(p.number) && !scans.has(p) && !read.has(p));
+    if (behindText.length) warnings.push(`Left out the picture behind the text of page(s) ${named(behindText)}.`);
 
     const pkg = reconstructDocxFromPages(pages, opts.maxTextPieces);
     return { docx: pkg.toZip(), pages: pages.length, ocrPages, picturePages, warnings };
