@@ -116,7 +116,8 @@ export function getMedia(d: EssmanDocument, rId: string, sourcePart: string = d.
 export function addMedia(d: EssmanDocument, bytes: Uint8Array, ext: string, sourcePart: string = d.mainPart): string {
   const e = ext.toLowerCase().replace(/^\./, "");
   let i = 1;
-  while (d.pkg.has(`word/media/image${i}.${e}`)) i++;
+  if (d.pkg.ids) i = d.pkg.ids.next((n) => d.pkg.has(`word/media/image${n}.${e}`));
+  else while (d.pkg.has(`word/media/image${i}.${e}`)) i++;
   const part = `word/media/image${i}.${e}`;
   d.pkg.setBytes(part, bytes);
   d.pkg.ensureDefaultContentType(e, MIME[e] ?? "application/octet-stream");

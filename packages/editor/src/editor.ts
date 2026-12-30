@@ -13,8 +13,8 @@ import { history, undo as pmUndo, redo as pmRedo, undoDepth, redoDepth } from "p
 import { baseKeymap, chainCommands } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
-import * as Y from "yjs";
-import { ySyncPlugin, yCursorPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, yUndoPluginKey, prosemirrorToYXmlFragment } from "y-prosemirror";
+import type * as Y from "yjs";
+import { ySyncPlugin, yCursorPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, yUndoPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
@@ -56,6 +56,7 @@ import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
+import { SharedPackage, seedSharedDocument } from "./shared.js";
 import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
 
 /** Undo and redo are not edits: they may remove or restore controls that were accepted when they were made (sdt.ts), and are never recorded as tracked changes. */
@@ -146,8 +147,8 @@ export class EssmanEditor implements C.CommandHost {
   private readonly scopeClass: string;
   private readonly media = new MediaUrlCache(() => this.documentState, () => this.documentState.mainPart);
   private readonly opts: EditorOptions;
-  private yparts?: Y.Map<Uint8Array>;
-  private applyingRemoteParts = false;
+  /** The package of a shared document. */
+  private shared?: SharedPackage;
   /** False while the view is being constructed (plugins may dispatch then). */
   private ready = false;
   private readonly paged: boolean;
@@ -207,6 +208,8 @@ export class EssmanEditor implements C.CommandHost {
       clipboardSerializer: clipboardSerializer({ document: () => this.documentState, part: () => this.documentState.mainPart }),
       clipboardParser: clipboardParser({ document: () => this.documentState, part: () => this.documentState.mainPart }),
       dispatchTransaction(this: EditorView, tr) {
+        // The plugin for shared cursors dispatches with a delay, when the editor may be destroyed.
+        if (this.isDestroyed) return;
         // `this` is the view: plugins may dispatch while it is being constructed.
         const nextTr = self.ready && self.tracking ? trackTransaction(this.state, tr, { author: self.authorName }) : tr;
         this.updateState(this.state.apply(nextTr));
@@ -232,52 +235,28 @@ export class EssmanEditor implements C.CommandHost {
 
   private setupDocument(opts: EditorOptions): EssmanDocument {
     const seed = opts.document ?? createDocument();
-    if (!opts.collab) {
-      this.watchPackage(seed.pkg);
-      return seed;
-    }
+    if (!opts.collab) return seed;
     const { ydoc } = opts.collab;
-    const fragment = ydoc.getXmlFragment(opts.collab.fragment ?? "body");
-    const parts = ydoc.getMap<Uint8Array>(opts.collab.parts ?? "parts");
-    this.yparts = parts;
-    if (parts.size === 0) {
-      ydoc.transact(() => {
-        // Share every part; the body lives in the fragment, so strip it from document.xml.
-        for (const [name, bytes] of seed.pkg.parts) {
-          parts.set(name, toYBytes(name === seed.mainPart ? shellOnly(seed.pkg, name) : bytes));
-        }
-        if (fragment.length === 0) prosemirrorToYXmlFragment(seed.doc, fragment);
-      });
-    }
-    const pkg = new OpcPackage();
-    parts.forEach((bytes, name) => pkg.parts.set(name, bytes));
-    const d = fromPackage(pkg);
-    this.watchPackage(pkg);
-    parts.observe((ev) => {
-      if (ev.transaction.local) return;
-      this.applyingRemoteParts = true;
-      try {
-        for (const key of ev.keysChanged) {
-          const v = parts.get(key);
-          if (v) pkg.parts.set(key, v);
-          else pkg.parts.delete(key);
-        }
-      } finally {
-        this.applyingRemoteParts = false;
-      }
-      this.refreshContext();
-      if (this.opts.trackChanges === undefined) this.tracking = this.ctx.trackRevisions;
-      this.opts.onUpdate?.(this);
-    });
-    return d;
+    seedSharedDocument(ydoc, seed, opts.collab);
+    const shared = new SharedPackage(ydoc, opts.collab.parts);
+    this.shared = shared;
+    shared.onChange = (parts) => this.partsChanged(parts);
+    return fromPackage(shared.pkg);
   }
 
-  private watchPackage(pkg: OpcPackage) {
-    pkg.onChange = (name, data) => {
-      if (this.applyingRemoteParts || !this.yparts) return;
-      if (data) this.yparts.set(name, toYBytes(data));
-      else this.yparts.delete(name);
-    };
+  /** Parts were changed by a collaborator, or by an edit of a shared header or footer here. */
+  private partsChanged(parts: string[]) {
+    if (!this.ready) return;
+    const story = this.story;
+    if (story && !this.shared!.isCurrent(story.target.part, story.fragment)) this.closeHeaderFooter(false);
+    if (parts.every((p) => this.shared!.isStory(p))) {
+      for (const p of parts) this.frames?.invalidatePart(p);
+      this.relayout();
+    } else {
+      this.refreshContext();
+      if (this.opts.trackChanges === undefined) this.tracking = this.ctx.trackRevisions;
+    }
+    this.opts.onUpdate?.(this);
   }
 
   private createState(doc: PMNode): EditorState {
@@ -287,9 +266,7 @@ export class EssmanEditor implements C.CommandHost {
     const plugins: Plugin[] = [];
     if (collab) {
       const fragment = collab.ydoc.getXmlFragment(collab.fragment ?? "body");
-      plugins.push(ySyncPlugin(fragment));
-      if (collab.awareness) plugins.push(yCursorPlugin(collab.awareness));
-      plugins.push(yUndoPlugin());
+      plugins.push(...this.sharingPlugins(fragment));
     } else {
       plugins.push(history());
     }
@@ -308,6 +285,12 @@ export class EssmanEditor implements C.CommandHost {
       ...(this.opts.plugins ?? []),
     );
     return EditorState.create({ schema, doc: collab ? undefined : doc, plugins });
+  }
+
+  /** Editing `fragment` together: its content, everybody's cursors, and undo of one's own changes. */
+  private sharingPlugins(fragment: Y.XmlFragment): Plugin[] {
+    const awareness = this.opts.collab?.awareness;
+    return [ySyncPlugin(fragment), ...(awareness ? [yCursorPlugin(awareness)] : []), yUndoPlugin()];
   }
 
   /** Word's editing shortcuts (shared by the body and header/footer editors). */
@@ -612,7 +595,7 @@ export class EssmanEditor implements C.CommandHost {
       d.pkg.ensureContentType(part, CT.numbering);
       d.pkg.addRelationship(d.mainPart, REL_TYPES.numbering, "numbering.xml");
     }
-    const numId = addListXml(xml.root, kind);
+    const numId = addListXml(xml.root, kind, 1, d.pkg.ids);
     d.pkg.setXml(part, xml);
     this.ctx = loadContext(d);
     return numId;
@@ -663,16 +646,8 @@ export class EssmanEditor implements C.CommandHost {
   load(document: EssmanDocument | Uint8Array | ArrayBuffer) {
     this.closeHeaderFooter(false);
     const d = document instanceof Uint8Array || document instanceof ArrayBuffer ? importDocx(document) : document;
-    if (this.opts.collab && this.yparts) {
-      const ydoc = this.opts.collab.ydoc;
-      ydoc.transact(() => {
-        this.yparts!.clear();
-        for (const [name, bytes] of d.pkg.parts) this.yparts!.set(name, toYBytes(name === d.mainPart ? shellOnly(d.pkg, name) : bytes));
-      });
-      this.applyingRemoteParts = true;
-      this.documentState.pkg.parts.clear();
-      for (const [k, v] of d.pkg.parts) this.documentState.pkg.parts.set(k, v);
-      this.applyingRemoteParts = false;
+    if (this.shared) {
+      this.shared.replace(d);
       this.refreshContext();
       // Loading replaces the document; it is not an edit of the controls already in it.
       this.selectedCommentId = null;
@@ -680,7 +655,6 @@ export class EssmanEditor implements C.CommandHost {
       this.view.dispatch(bypassTrackChanges(allowLockedContent(this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content))));
       return;
     }
-    this.watchPackage(d.pkg);
     this.documentState = d;
     this.selectedCommentId = null;
     this.refreshContext();
@@ -728,6 +702,9 @@ export class EssmanEditor implements C.CommandHost {
     }
     this.closeHeaderFooter(false);
     const part = slot.part ?? this.createHeaderFooter(kind, slot.type, slot.section, layout);
+    const fragment = this.shared?.story(part);
+    // Shared content that this version cannot read stays as it is.
+    if (this.shared && !fragment) return false;
     const frames = this.frames;
     frames.hold({ page, kind });
     this.story = new StoryEditor(this.storyLayer, { kind, page, part }, {
@@ -736,7 +713,8 @@ export class EssmanEditor implements C.CommandHost {
       distancePt: () => (this.lastLayout ? frames.distanceAt(this.lastLayout, page, kind) : 36),
       pageTopPx: () => this.lastLayout?.pages[page]?.top ?? 0,
       fields: () => ({ page: slot.number, numPages: String(layout.pages.length) }),
-      plugins: () => this.storyPlugins(),
+      fragment,
+      plugins: (fragment) => this.storyPlugins(fragment),
       tabSheet: () => this.tabSheet(),
       tabScope: `${this.scopeClass}-story`,
       transformTransaction: (state, tr) => (this.tracking ? trackTransaction(state, tr, { author: this.authorName }) : tr),
@@ -770,11 +748,11 @@ export class EssmanEditor implements C.CommandHost {
     this.opts.onUpdate?.(this);
   }
 
-  private storyPlugins(): Plugin[] {
+  private storyPlugins(fragment?: Y.XmlFragment): Plugin[] {
     return [
-      history(),
+      ...(fragment ? this.sharingPlugins(fragment) : [history()]),
       keymap({ Escape: () => (this.closeHeaderFooter(), true) }),
-      this.editingKeymap(pmUndoFree, pmRedoFree),
+      fragment ? this.editingKeymap(yUndo, yRedo) : this.editingKeymap(pmUndoFree, pmRedoFree),
       keymap(baseKeymap),
       sdtPlugin(),
       trackChangesPlugin(),
@@ -1214,8 +1192,8 @@ export class EssmanEditor implements C.CommandHost {
 
   /** Convenience wrappers for toolbar buttons. */
   readonly commands = {
-    undo: () => this.exec(this.opts.collab && !this.story ? yUndo : pmUndoFree),
-    redo: () => this.exec(this.opts.collab && !this.story ? yRedo : pmRedoFree),
+    undo: () => this.exec(this.opts.collab ? yUndo : pmUndoFree),
+    redo: () => this.exec(this.opts.collab ? yRedo : pmRedoFree),
     bold: () => this.exec(C.toggleRunFlag(this, "w:b")),
     italic: () => this.exec(C.toggleRunFlag(this, "w:i")),
     underline: () => this.exec(C.toggleUnderline(this)),
@@ -1296,7 +1274,7 @@ export class EssmanEditor implements C.CommandHost {
     const jc = getPropVal(pPr, "w:jc");
     const link = marks.find((m) => m.type.name === "link");
     const color = getPropVal(rPr, "w:color");
-    const undoManager = this.opts.collab && !this.story ? (yUndoPluginKey.getState(state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined)?.undoManager : undefined;
+    const undoManager = this.opts.collab ? (yUndoPluginKey.getState(state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined)?.undoManager : undefined;
     return {
       bold: onOff(rPr, "w:b") === true,
       italic: onOff(rPr, "w:i") === true,
@@ -1340,6 +1318,7 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   destroy() {
+    this.shared?.destroy();
     this.story?.destroy();
     this.story = undefined;
     this.page.removeEventListener("dblclick", this.onDoubleClick, true);
@@ -1350,25 +1329,6 @@ export class EssmanEditor implements C.CommandHost {
     this.media.destroy();
     this.root.remove();
   }
-}
-
-/** Yjs type-checks binary content against this realm's Uint8Array. */
-function toYBytes(b: Uint8Array): Uint8Array {
-  return b.constructor === Uint8Array ? b : new Uint8Array(b);
-}
-
-/** document.xml with an empty body (keeping the final w:sectPr). */
-function shellOnly(pkg: OpcPackage, part: string): Uint8Array {
-  const xml = pkg.getXml(part)!;
-  const body = child(xml.root, "w:body");
-  if (body) {
-    const kids = elements(body);
-    const last = kids[kids.length - 1];
-    body.c = last?.n === "w:sectPr" ? [last] : [];
-  }
-  const p = new OpcPackage();
-  p.setXml(part, xml);
-  return p.getBytes(part)!;
 }
 
 function displayStyleName(name: string): string {

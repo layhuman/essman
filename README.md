@@ -52,7 +52,7 @@ essman takes a different approach:
 | Headers and footers | Edited in place: double-click a header or footer (or call `editHeaderFooter`) to edit it on every page that shows it, Esc or a double-click on the body to return; a page without one gets a new one. Default, first-page and even-page headers/footers with inheritance between sections; pictures (inline, in front of and behind text); tall headers and footers push the body as in Word; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
 | PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
 | PDF import | Best-effort server-side PDF → DOCX import in [`@essman/pdf`](packages/pdf) (`pdfToDocx` / `importPdf`): paragraphs, headings, inline styles, lists, tables, mixed page sizes. Scanned pages are shown as pictures, or read with OCR (pluggable, or Tesseract) on request |
-| Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
+| Collaboration | Yjs binding (`y-prosemirror`). Edits to the body, headers and footers merge as people type; lists, comments, pictures, links, styles and settings made at the same moment are all kept. Remote cursors, and undo of one's own changes only |
 
 ## Packages
 
@@ -216,7 +216,7 @@ Known gaps in the page layout today:
 - Floating pictures positioned relative to the page edge, and new tables and pictures sized to the text width, use the last section's page size and margins, even in sections with another size.
 - Table rows split across pages between lines, and header rows repeat on each page a table continues to. Vertically merged rows are never split, and widow/orphan control does not apply inside cells.
 - Footnotes are laid out at the bottom of the page that references them, numbered with the document's format and restart setting, and a note too long for that page continues on the following ones (cut between lines and blocks, not inside a table), but per-page numbering restart is not applied. Endnotes are laid out at the end of the document, or of each section when the document asks for that, and continue on further pages in the same way. Notes are displayed, not yet editable.
-- Headers and footers are edited as a whole part in collaboration: edits sync when typed, but two people editing the same header at once overwrite each other rather than merge. There is no option yet to switch "different first page" or "different odd and even pages" on or off (existing ones are editable).
+- In collaboration, page numbers in a header or footer that is open for editing show as stored, not as on the page. Two people who each add the first header at the same moment keep one of the two.
 - Multiple text columns are not laid out.
 - Content controls bound to data (`w:dataBinding`) are read-only: Word refills them from the bound data when it opens the file. Editing their content waits until essman can update that data too.
 - Floating tables (`w:tblpPr`) are laid out in the text flow, so a page that has one can break differently from Word.

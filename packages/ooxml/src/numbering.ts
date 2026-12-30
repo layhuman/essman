@@ -2,6 +2,7 @@
  * word/numbering.xml: list definitions and the counter engine that turns
  * (numId, ilvl) pairs into labels such as "1.", "(a)", "iv." or "3.2.1".
  */
+import type { IdSource } from "./opc.js";
 import { type XElement, child, attr, elements, el } from "./xml.js";
 import { type PropList, getProp } from "./props.js";
 import { mapSymbolText } from "./symbols.js";
@@ -327,13 +328,14 @@ function levelXml(ilvl: number, kind: ListKind, start: number): XElement {
 /**
  * Add a new abstractNum + num to a numbering.xml root (mutates `root`) and
  * return the new numId. The first level counts from `start`.
+ * `ids` is the package's id source, if it has one.
  */
-export function addList(root: XElement, kind: ListKind, start = 1): string {
+export function addList(root: XElement, kind: ListKind, start = 1, ids?: IdSource): string {
   const kids = root.c ?? [];
   const absIds = elements(root, "w:abstractNum").map((a) => parseInt(attr(a, "w:abstractNumId") ?? "0", 10));
   const numIds = elements(root, "w:num").map((n) => parseInt(attr(n, "w:numId") ?? "0", 10));
-  const absId = String(Math.max(-1, ...absIds) + 1);
-  const numId = String(Math.max(0, ...numIds) + 1);
+  const absId = String(ids ? ids.next((i) => absIds.includes(i)) : Math.max(-1, ...absIds) + 1);
+  const numId = String(ids ? ids.next((i) => numIds.includes(i)) : Math.max(0, ...numIds) + 1);
   const abs = el("w:abstractNum", { "w:abstractNumId": absId }, [
     el("w:multiLevelType", { "w:val": kind === "bullet" ? "hybridMultilevel" : "multilevel" }),
     ...Array.from({ length: 9 }, (_, i) => levelXml(i, kind, start)),

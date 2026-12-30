@@ -3,8 +3,9 @@ import { EssmanEditor, importDocx, createDocument, bodyBlocks } from "@essman/ed
 import { buildDocx, anchorRun, inlineRun, footnoteRefRun, footnoteXml } from "../build-docx";
 import { legalAgreementDocx } from "../../fixtures/samples";
 import * as Y from "yjs";
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 
-(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, anchorRun, inlineRun, footnoteRefRun, footnoteXml, legalAgreementDocx, bodyBlocks, Y };
+(window as unknown as Record<string, unknown>).essman = { EssmanEditor, importDocx, createDocument, buildDocx, anchorRun, inlineRun, footnoteRefRun, footnoteXml, legalAgreementDocx, bodyBlocks, Y, Awareness, applyAwarenessUpdate, encodeAwarenessUpdate };
 
 interface Line { top: number; bottom: number; block: number; page: number }
 

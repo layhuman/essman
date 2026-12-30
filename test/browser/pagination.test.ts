@@ -1316,6 +1316,62 @@ describe.skipIf(!chromium)("print layout (Chromium)", () => {
       expect(saved.body).toBeGreaterThan(1000);
     });
 
+    it("shows two people who type in one header each other's text and cursor, and undoes only one's own", async () => {
+      const at = () => page.evaluate(() => (window as any).pair.map((ed: any) => ({
+        editing: ed.root.querySelector(".essman-hf-editing")?.querySelector(".ProseMirror")?.textContent.replace(/\u2060/g, ""),
+        page2: ed.root.querySelectorAll(".essman-frame")[1]?.querySelector(".essman-header")?.textContent,
+        cursors: ed.root.querySelectorAll(".essman-hf-editing .ProseMirror-yjs-cursor").length,
+      })));
+      await page.evaluate(async (body) => {
+        const E = (window as any).essman;
+        const m = document.getElementById("m")!;
+        m.replaceChildren();
+        const docs = [new E.Y.Doc(), new E.Y.Doc()];
+        const states = docs.map((d) => new E.Awareness(d));
+        docs.forEach((d, i) => d.on("update", (u: Uint8Array, origin: unknown) => origin !== "peer" && E.Y.applyUpdate(docs[1 - i], u, "peer")));
+        states.forEach((s, i) => s.on("update", (c: any, origin: unknown) => origin !== "peer" && E.applyAwarenessUpdate(states[1 - i], E.encodeAwarenessUpdate(s, [...c.added, ...c.updated, ...c.removed]), "peer")));
+        (window as any).pair = [];
+        for (const [i, ydoc] of docs.entries()) {
+          const el = document.createElement("div");
+          el.style.height = "450px";
+          m.append(el);
+          states[i].setLocalStateField("user", { name: `Person ${i}`, color: "#1a73e8" });
+          const ed = new E.EssmanEditor(el, { document: i ? undefined : E.importDocx(E.buildDocx(body, { header: `<w:p><w:r><w:t>Header</w:t></w:r></w:p>` })), collab: { ydoc, awareness: states[i] } });
+          (window as any).pair.push(ed);
+          await ed.layoutSettled();
+          await ed.layoutSettled();
+        }
+        for (const ed of (window as any).pair) ed.editHeaderFooter("header", 0);
+      }, body);
+      const typeIn = async (i: number, text: string) => {
+        await page.evaluate((i) => (window as any).pair[i].activeView.focus(), i);
+        await page.keyboard.type(text);
+        await page.evaluate(async () => {
+          for (const ed of (window as any).pair) await ed.layoutSettled();
+        });
+      };
+      await typeIn(0, "First ");
+      await typeIn(1, "Second ");
+      const both = await at();
+      expect(both[0].editing).toContain("First ");
+      expect(both[0].editing).toContain("Second ");
+      expect(both[0].page2).toMatch(/^(First Second |Second First )Header$/);
+      expect(both[1].page2).toBe(both[0].page2);
+      expect(both.map((s: { cursors: number }) => s.cursors), "the cursor of the one who has the focus, for the other").toEqual([1, 0]);
+      await page.evaluate(() => (window as any).pair[0].commands.undo());
+      await page.evaluate(async () => {
+        for (const ed of (window as any).pair) await ed.layoutSettled();
+      });
+      for (const s of await at()) expect(s.page2).toBe("Second Header");
+      // Closing one removes its cursor from the other, which hears of it after it is closed too.
+      await page.evaluate(() => {
+        (window as any).pair.forEach((ed: any) => ed.closeHeaderFooter());
+        (window as any).pair.forEach((ed: any) => ed.destroy());
+        return new Promise((r) => setTimeout(r, 50));
+      });
+      expect((page as Page & { errors: string[] }).errors).toEqual([]);
+    });
+
     /** Top of the first body line box on each page, in pt from the page's top (the text rect sits half-leading lower; that varies by font). */
     const firstLineTops = () =>
       page.evaluate(() => {

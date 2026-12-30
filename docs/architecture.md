@@ -425,14 +425,31 @@ Editing can duplicate ids that must be unique. The exporter:
 With `collab: { ydoc }`:
 
 - the body lives in a `Y.XmlFragment` (`"body"`), synced by `ySyncPlugin`;
-- package parts live in a `Y.Map<Uint8Array>` (`"parts"`). The main part is
-  stored as a shell without body content.
+- package parts live in a `Y.Map<Uint8Array>` (`"parts"`), as complete bytes.
+  The main part is stored as a shell without body content;
+- changes that people make to one part at the same moment are merged through
+  three more shared types ([ADR-0004](adr/0004-shared-parts-merge.md)),
+  which `SharedPackage` (`packages/editor/src/shared.ts`) keeps in step with
+  the package:
 
-Part updates are last-writer-wins per part. That is fine for occasional
-changes such as adding a list or an image, but concurrent edits to the same
-part (for example, two people creating lists at the same instant) can drop
-one of them. Moving styles and numbering into finer-grained Yjs structures is
-planned.
+| Shared type | Holds | Merges |
+| :--- | :--- | :--- |
+| `parts.entries` | Changed entries of numbering, comments, replies, relationships, content types, styles and settings (`packages/docx/src/entries.ts`) | Entry by entry |
+| `parts.stories` | A `Y.XmlFragment` for each header or footer opened for editing | Character by character |
+| `parts.stamps` | Hash of the bytes last written, and the fragment they came from | Tells the writes of an older essman apart |
+
+The package in the editor is always derived from these, so every peer has the
+same bytes. A part that nobody edited keeps the bytes it was shared with. In a
+shared document `pkg.ids` chooses ids, so that two people who create a list, a
+comment or a picture at once do not give them the same one; code that creates
+such things must take its ids from there.
+
+The rest is last-writer-wins: other parts, such as the main part's final
+section properties, and two changes to the same entry.
+
+A server that needs the document, to export it for example, calls
+`readSharedDocument(ydoc)`; `seedSharedDocument(ydoc, document)` starts a
+shared document. Both work without a DOM.
 
 ## Tests
 

@@ -3,10 +3,10 @@
  * and `word/commentsExtended.xml` (Word 2013+ w15 replies and resolved flags).
  *
  * Reading never mutates the package; writes go through `OpcPackage.setXml` so
- * collaborative sessions sync them via `yparts` automatically.
+ * collaborative sessions share them automatically.
  */
 import {
-  type ParsedXml, type XElement, CT, REL_TYPES, ROOT_NS_ATTRS,
+  type IdSource, type ParsedXml, type XElement, CT, REL_TYPES, ROOT_NS_ATTRS,
   attr, el, elements, parseXml, textContent,
 } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
@@ -169,7 +169,14 @@ function usedParaIds(commentsXml: ParsedXml, extXml?: ParsedXml): Set<string> {
   return used;
 }
 
-function allocParaId(used: Set<string>): string {
+const paraIdHex = (n: number) => n.toString(16).toUpperCase().padStart(8, "0");
+
+function allocParaId(used: Set<string>, id?: (taken: (n: number) => boolean) => number): string {
+  if (id) {
+    const hex = paraIdHex(id((n) => used.has(paraIdHex(n))));
+    used.add(hex);
+    return hex;
+  }
   // Deterministic progression starting above 0x10000001 avoids collisions without relying on crypto.
   let n = 0x10000001 + used.size * 0x0101;
   while (used.has(n.toString(16).toUpperCase().padStart(8, "0"))) n++;
@@ -178,17 +185,19 @@ function allocParaId(used: Set<string>): string {
   return hex;
 }
 
-function ensureCommentParaId(c: XElement, used: Set<string>): string {
+function ensureCommentParaId(c: XElement, used: Set<string>, ids?: IdSource): string {
+  // Two people who answer or resolve one comment must give it the same id.
+  const own = ids && ((taken: (n: number) => boolean) => ids.stable(`comment ${attr(c, "w:id")}`, taken));
   const ps = elements(c, "w:p");
   if (!ps.length) {
-    const pid = allocParaId(used);
+    const pid = allocParaId(used, own);
     c.c = [...(c.c ?? []), el("w:p", { "w14:paraId": pid })];
     return pid;
   }
   const last = ps[ps.length - 1]!;
   const existing = attr(last, "w14:paraId");
   if (existing) return existing;
-  const pid = allocParaId(used);
+  const pid = allocParaId(used, own);
   last.a = { ...(last.a ?? {}), "w14:paraId": pid };
   return pid;
 }
@@ -232,11 +241,13 @@ export function addCommentPart(d: EssmanDocument, opts: AddCommentOptions): Docx
   if (opts.parentId !== undefined) {
     const parentEl = elements(cXml.root, "w:comment").find((c) => attr(c, "w:id") === opts.parentId);
     if (!parentEl) return null;
-    parentParaId = ensureCommentParaId(parentEl, used);
+    parentParaId = ensureCommentParaId(parentEl, used, d.pkg.ids);
   }
 
+  const usedIds = new Set(opts.existingIds);
   let maxId = -1;
   for (const c of elements(cXml.root, "w:comment")) {
+    usedIds.add(attr(c, "w:id") ?? "");
     const n = parseInt(attr(c, "w:id") ?? "", 10);
     if (Number.isFinite(n)) maxId = Math.max(maxId, n);
   }
@@ -244,7 +255,7 @@ export function addCommentPart(d: EssmanDocument, opts: AddCommentOptions): Docx
     const n = parseInt(rawId, 10);
     if (Number.isFinite(n)) maxId = Math.max(maxId, n);
   }
-  const id = String(maxId + 1);
+  const id = String(d.pkg.ids ? d.pkg.ids.next((n) => usedIds.has(String(n))) : maxId + 1);
   const author = opts.author.trim() || "Author";
   const date = opts.date ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   const initials = opts.initials ?? defaultInitials(author);
@@ -252,7 +263,7 @@ export function addCommentPart(d: EssmanDocument, opts: AddCommentOptions): Docx
   const lines = text.split(/\r?\n/);
   let lastParaId = "";
   const paraEls = lines.map((line) => {
-    lastParaId = allocParaId(used);
+    lastParaId = allocParaId(used, d.pkg.ids && ((taken) => d.pkg.ids!.next(taken)));
     const tAttrs = /^\s|\s$|\s\s/.test(line) ? { "xml:space": "preserve" } : null;
     const run = line ? [el("w:r", null, [el("w:t", tAttrs, [line])])] : [];
     return el("w:p", { "w14:paraId": lastParaId }, run);
@@ -296,7 +307,7 @@ export function setCommentResolved(d: EssmanDocument, id: string, resolved: bool
   const { part: extPart, xml: extXml } = ensureCommentsExPart(d);
   const used = usedParaIds(cXml, extXml);
   const hadParaId = !!commentParaId(target);
-  const paraId = ensureCommentParaId(target, used);
+  const paraId = ensureCommentParaId(target, used, d.pkg.ids);
   if (!hadParaId) {
     ensureNamespaces(cXml.root);
     d.pkg.setXml(cPart, cXml);
