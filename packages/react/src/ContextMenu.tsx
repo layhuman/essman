@@ -79,7 +79,8 @@ function inTable(editor: EssmanEditor): boolean {
 function groupsAt(editor: EssmanEditor, x: number, y: number): ContextMenuState {
   const editable = editor.activeView.editable;
   const empty = editor.activeView.state.selection.empty;
-  const onLink = editor.formatState().link;
+  const format = editor.formatState();
+  const onLink = format.link;
   const editing = editor.headerFooter !== null;
   const zone = editing ? null : editor.zoneAt({ clientY: y });
   const groups: ContextMenuItem[][] = [
@@ -92,6 +93,12 @@ function groupsAt(editor: EssmanEditor, x: number, y: number): ContextMenuState 
       : [{ id: "copy", label: "Copy", icon: "copy", disabled: empty }],
   ];
   if (editable) {
+    if (format.onTrackedChange) {
+      groups.push([
+        { id: "accept-change", label: "Accept change", icon: "accept" },
+        { id: "reject-change", label: "Reject change", icon: "reject" },
+      ]);
+    }
     const link: ContextMenuItem[] = [];
     if (onLink) link.push({ id: "edit-link", label: "Edit link\u2026", icon: "link" }, { id: "remove-link", label: "Remove link" });
     else if (!empty) link.push({ id: "add-link", label: "Add link\u2026", icon: "link" });
@@ -268,6 +275,14 @@ export function ContextMenu({ editor, open, onClose }: ContextMenuProps) {
       case "remove-link":
         onClose(false);
         editor.commands.link(null);
+        return;
+      case "accept-change":
+        onClose(false);
+        editor.commands.acceptChange();
+        return;
+      case "reject-change":
+        onClose(false);
+        editor.commands.rejectChange();
         return;
       case "edit-header":
         onClose(false);

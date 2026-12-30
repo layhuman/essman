@@ -66,7 +66,7 @@ class ExportContext {
   private relsByTarget = new Map<string, string>();
   private relTargets = new Map<string, string>();
   private seenParaIds = new Set<string>();
-  private changeIds = new Map<string, Mark>();
+  private seenChangeIds = new Set<string>();
   private nextChangeId: number;
   /** Every w:id of every content control in the document, so fresh ids cannot collide. */
   private usedSdtIds = new Set<string>();
@@ -83,15 +83,35 @@ class ExportContext {
     }
     let max = 0;
     let maxSdt = 0;
+    const REV_TAGS = new Set([
+      "w:ins", "w:del", "w:moveFrom", "w:moveTo",
+      "w:rPrChange", "w:pPrChange", "w:tblPrChange", "w:trPrChange", "w:tcPrChange", "w:sectPrChange",
+      "w:cellIns", "w:cellDel", "w:cellMerge",
+    ]);
+    const noteRevId = (raw: string | undefined) => {
+      const id = parseInt(raw ?? "", 10);
+      if (Number.isFinite(id)) max = Math.max(max, id);
+    };
+    const scanRevIds = (x: XNode | undefined) => {
+      if (!x || typeof x === "string") return;
+      if (REV_TAGS.has(x.n)) noteRevId(x.a?.["w:id"]);
+      for (const c of x.c ?? []) scanRevIds(c);
+    };
     doc.descendants((n) => {
       for (const m of n.marks) {
-        const id = parseInt((m.attrs.a as Record<string, string> | null)?.["w:id"] ?? "", 10);
-        if (Number.isFinite(id)) max = Math.max(max, id);
+        noteRevId((m.attrs.a as Record<string, string> | null)?.["w:id"]);
+        if (m.type.name === "run") {
+          for (const p of (m.attrs.rPr as XElement[] | null) ?? []) scanRevIds(p);
+        }
       }
-      // Every w:id of every content control in the document, so fresh ids cannot collide.
+      for (const listName of ["pPr", "tblPr", "trPr", "tcPr"] as const) {
+        const list = n.attrs[listName];
+        if (Array.isArray(list)) for (const p of list as XElement[]) scanRevIds(p);
+      }
       for (const name of ["x", "sdtPr"] as const) {
         const v = n.attrs[name];
         if (!v || typeof v !== "object") continue;
+        scanRevIds(v as XNode);
         for (const id of sdtIdsIn(v as XNode)) {
           this.usedSdtIds.add(id);
           const num = Number(id);
@@ -129,17 +149,68 @@ class ExportContext {
 
   /** Revision attributes, renumbering ids that now appear on separate spans. */
   changeAttrs(mark: Mark): Record<string, string> | null {
-    const a = mark.attrs.a as Record<string, string> | null;
+    return this.claimChangeId(mark.attrs.a as Record<string, string> | null);
+  }
+
+  /** Claim a revision w:id or allocate a fresh one when an earlier element already used it. */
+  claimChangeId(a: Record<string, string> | null | undefined): Record<string, string> | null {
     const id = a?.["w:id"];
-    if (!a || id === undefined) return a;
-    const owner = this.changeIds.get(id);
-    if (!owner) {
-      this.changeIds.set(id, mark);
+    if (!a || id === undefined) return a ?? null;
+    if (!this.seenChangeIds.has(id)) {
+      this.seenChangeIds.add(id);
       return a;
     }
     const fresh = String(this.nextChangeId++);
-    this.changeIds.set(fresh, mark);
+    this.seenChangeIds.add(fresh);
     return { ...a, "w:id": fresh };
+  }
+
+  /** Paragraph properties with duplicate revision w:ids on w:pPrChange and w:rPr/(w:ins|w:del) repaired. */
+  paragraphProps(pPr: XElement[]): XElement[] {
+    let changed = false;
+    const out = pPr.map((p) => {
+      if (p.n === "w:pPrChange") {
+        const nextA = this.claimChangeId(p.a);
+        if (nextA !== (p.a ?? null)) {
+          changed = true;
+          return { ...p, ...(nextA ? { a: nextA } : {}) };
+        }
+      } else if (p.n === "w:rPr" && p.c) {
+        let rChanged = false;
+        const rKids = p.c.map((k) => {
+          if (typeof k !== "string" && (k.n === "w:ins" || k.n === "w:del" || k.n === "w:moveFrom" || k.n === "w:moveTo")) {
+            const nextA = this.claimChangeId(k.a);
+            if (nextA !== (k.a ?? null)) {
+              rChanged = true;
+              return { ...k, ...(nextA ? { a: nextA } : {}) };
+            }
+          }
+          return k;
+        });
+        if (rChanged) {
+          changed = true;
+          return { ...p, c: rKids };
+        }
+      }
+      return p;
+    });
+    return changed ? out : pPr;
+  }
+
+  /** Run properties with duplicate revision w:ids on w:rPrChange repaired. */
+  runProps(rPr: XElement[]): XElement[] {
+    let changed = false;
+    const out = rPr.map((p) => {
+      if (p.n === "w:rPrChange") {
+        const nextA = this.claimChangeId(p.a);
+        if (nextA !== (p.a ?? null)) {
+          changed = true;
+          return { ...p, ...(nextA ? { a: nextA } : {}) };
+        }
+      }
+      return p;
+    });
+    return changed ? out : rPr;
   }
 
   /** Note the control ids inside verbatim content: inline and opaque controls are users of an id but are not rewritten. */
@@ -225,7 +296,7 @@ interface Item {
 export function writeParagraph(node: PMNode, ctx: ExportContext): XElement {
   const pPr = node.attrs.pPr as XElement[] | null;
   const kids: XNode[] = [];
-  if (pPr) kids.push({ n: "w:pPr", ...(pPr.length ? { c: pPr } : {}) });
+  if (pPr) kids.push({ n: "w:pPr", ...(pPr.length ? { c: ctx.paragraphProps(pPr) } : {}) });
   const items: Item[] = [];
   node.forEach((c) => items.push({ node: c, marks: c.marks }));
   kids.push(...writeLevel(items, 0, ctx, false));
@@ -300,7 +371,7 @@ function writeRuns(items: Item[], deleted: boolean, ctx: ExportContext): XElemen
     }
     const rm = markOf(item, "run");
     if (!run || !sameMark(rm, runMark)) {
-      const rPr = rm ? (rm.attrs.rPr as XElement[]) : [];
+      const rPr = rm ? ctx.runProps(rm.attrs.rPr as XElement[]) : [];
       run = el("w:r", null, rPr.length ? [el("w:rPr", null, rPr)] : []);
       runMark = rm;
       out.push(run);

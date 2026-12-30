@@ -147,6 +147,11 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .essman-tab{display:inline-block;white-space:pre}
 .essman-root ins.essman-ins{text-decoration:underline;color:#1a7f37;text-decoration-color:#1a7f37}
 .essman-root del.essman-del{text-decoration:line-through;color:#c62828}
+.essman-root .essman-fmt-change{box-shadow:inset 0 -1.5px 0 rgba(26,115,232,.55)}
+.essman-root .essman-para-rev{display:inline-block;width:0;overflow:visible;pointer-events:none;user-select:none;font-weight:normal;font-style:normal;opacity:.8}
+.essman-root .essman-para-rev-ins{color:#1a7f37;text-decoration:underline}
+.essman-root .essman-para-rev-del{color:#c62828;text-decoration:line-through}
+.essman-root p.essman-has-change::before{content:"";position:absolute;left:-10px;top:0;bottom:0;width:2px;background:#c62828;pointer-events:none}
 .essman-root .essman-num{display:inline-block;text-indent:0;white-space:pre;user-select:none}
 .essman-root .essman-page-break,.essman-root .essman-column-break{display:block;border-top:1px dashed #9aa3ad;margin:6pt 0;height:0;position:relative}
 .essman-root .essman-page-break::after{content:"Page break";position:absolute;left:50%;transform:translate(-50%,-55%);background:#fff;color:#6b7480;font:9px/1 system-ui,sans-serif;padding:0 6px}

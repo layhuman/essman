@@ -9,14 +9,14 @@ import { buildDocx } from "../../../test/build-docx.js";
 declare global {
   interface Window {
     /** Mount a fresh `EssmanEditorView` and resolve once its editor exists (on `window.ed`). */
-    mountView(opts: { body: string; header?: string; editable?: boolean; contextMenu?: boolean }): Promise<void>;
+    mountView(opts: { body: string; header?: string; editable?: boolean; contextMenu?: boolean; trackChanges?: boolean; author?: string }): Promise<void>;
     /** The mounted editor, once mountView resolves. */
     ed: unknown;
   }
 }
 
 let root: Root | null = null;
-window.mountView = ({ body, header, editable, contextMenu }) => {
+window.mountView = ({ body, header, editable, contextMenu, trackChanges, author }) => {
   const host = document.getElementById("m")!;
   host.replaceChildren();
   root?.unmount();
@@ -31,6 +31,8 @@ window.mountView = ({ body, header, editable, contextMenu }) => {
         document: importDocx(bytes),
         editable,
         contextMenu,
+        trackChanges,
+        author,
         style: { height: "100%" },
       }),
     );

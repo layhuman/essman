@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
-import { TextSelection } from "prosemirror-state";
+import { AllSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import { OpcPackage, el, child, attr, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
 import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
-import { exportDocx, loadContext, withTitlePg, setEvenAndOddHeaders } from "@essman/docx";
+import { exportDocx, loadContext, withTitlePg, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -789,5 +789,400 @@ describe("different first page and odd/even pages", () => {
     expect(e2.evenAndOddHeaders).toBe(true);
     e1.destroy();
     e2.destroy();
+  });
+});
+
+describe("tracked changes (GH-13 / GH-14)", () => {
+  const settingsOf = (bytes: Uint8Array) => OpcPackage.fromZip(bytes).getXml("word/settings.xml")?.root;
+  const bodyPara = (text: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const cursorAt = (editor: EssmanEditor, pos: number) =>
+    editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, pos)));
+  const posOf = (editor: EssmanEditor, text: string) => {
+    let found = -1;
+    editor.view.state.doc.descendants((n, pos) => {
+      if (found < 0 && n.isText && n.text!.includes(text)) found = pos + n.text!.indexOf(text);
+      return found < 0;
+    });
+    if (found < 0) throw new Error(`not found: ${text}`);
+    return found;
+  };
+  const typeText = (editor: EssmanEditor, text: string) => {
+    const { from, to } = editor.view.state.selection;
+    editor.view.dispatch(editor.view.state.tr.insertText(text, from, to));
+  };
+  const pressDelete = (editor: EssmanEditor, dir: "back" | "forward") => {
+    const { from, to, empty } = editor.view.state.selection;
+    if (!empty) editor.view.dispatch(editor.view.state.tr.delete(from, to));
+    else if (dir === "back" && from > 1) editor.view.dispatch(editor.view.state.tr.delete(from - 1, from));
+    else if (dir === "forward" && to < editor.view.state.doc.content.size - 1) editor.view.dispatch(editor.view.state.tr.delete(to, to + 1));
+  };
+
+  it("reads and persists w:trackRevisions in settings.xml and syncs across Yjs peers", async () => {
+    const doc = importDocx(buildDocx(bodyPara("Hello world")));
+    expect(loadContext(doc).trackRevisions).toBe(false);
+    setTrackRevisions(doc, true);
+    expect(loadContext(doc).trackRevisions).toBe(true);
+
+    const reopened = importDocx(exportDocx(doc));
+    expect(loadContext(reopened).trackRevisions).toBe(true);
+    const editor = new EssmanEditor(mount(), { document: reopened, author: "Alice" });
+    expect(editor.trackChanges).toBe(true);
+    expect(editor.formatState().trackChanges).toBe(true);
+
+    expect(editor.setTrackChanges(false)).toBe(true);
+    expect(editor.trackChanges).toBe(false);
+    expect(child(settingsOf(editor.exportDocx()), "w:trackRevisions")).toBeUndefined();
+
+    expect(editor.setTrackChanges(true)).toBe(true);
+    expect(child(settingsOf(editor.exportDocx()), "w:trackRevisions")).toBeDefined();
+    editor.destroy();
+
+    // Read-only editor refuses toggling.
+    const ro = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Locked"))), editable: false });
+    expect(ro.setTrackChanges(true)).toBe(false);
+    expect(ro.trackChanges).toBe(false);
+    ro.destroy();
+
+    // Syncs settings.xml flag across Yjs peers.
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(b, u, "remote"));
+    b.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(a, u, "remote"));
+    const e1 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Peer"))), collab: { ydoc: a } });
+    const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
+    await tick();
+    expect(e2.trackChanges).toBe(false);
+    e1.setTrackChanges(true);
+    await tick();
+    expect(e2.trackChanges).toBe(true);
+    e1.destroy();
+    e2.destroy();
+  });
+
+  it("records insertions, coalesces same-author typing, and handles deletions like Word", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Hello world"))), trackChanges: true, author: "Alice" });
+    // Type at end of "Hello " -> coalesced into one w:ins by Alice.
+    cursorAt(editor, posOf(editor, "world"));
+    typeText(editor, "big ");
+    typeText(editor, "wide ");
+    const afterIns = editor.trackedChanges();
+    expect(afterIns).toHaveLength(1);
+    expect(afterIns[0]).toMatchObject({ kind: "insertion", tag: "w:ins", author: "Alice", text: "big wide" });
+
+    // Deleting own insertion removes it outright rather than nesting w:del inside w:ins.
+    selectText(editor, "wide ");
+    pressDelete(editor, "back");
+    expect(editor.view.state.doc.textContent).toBe("Hello big world");
+    expect(editor.trackedChanges()).toHaveLength(1);
+    expect(editor.trackedChanges()[0].text).toBe("big");
+
+    // Backspacing plain text marks it w:del and moves caret left so repeated Backspace walks backward.
+    cursorAt(editor, posOf(editor, "world") + 5);
+    pressDelete(editor, "back"); // 'd'
+    pressDelete(editor, "back"); // 'l'
+    const dels = editor.trackedChanges().filter((c) => c.kind === "deletion");
+    expect(dels).toHaveLength(1);
+    expect(dels[0]).toMatchObject({ kind: "deletion", tag: "w:del", author: "Alice", text: "ld" });
+    expect(editor.view.state.selection.from).toBe(dels[0].from);
+
+    // Forward Delete marks plain text w:del and moves caret right past it.
+    cursorAt(editor, posOf(editor, "Hello"));
+    pressDelete(editor, "forward"); // 'H'
+    const firstDel = editor.trackedChanges().find((c) => c.text === "H")!;
+    expect(firstDel).toMatchObject({ kind: "deletion", author: "Alice" });
+    expect(editor.view.state.selection.from).toBe(firstDel.to);
+
+    // Another author deleting Alice's insertion nests w:del inside w:ins.
+    editor.setAuthor("Bob");
+    selectText(editor, "big ");
+    pressDelete(editor, "back");
+    const bobDel = editor.trackedChanges().find((c) => c.kind === "deletion" && c.author === "Bob");
+    expect(bobDel).toMatchObject({ text: "big" });
+
+    // Typing inside deleted text inserts w:ins without inheriting deletion mark.
+    cursorAt(editor, firstDel.from + 1);
+    typeText(editor, "X");
+    const bobIns = editor.trackedChanges().find((c) => c.kind === "insertion" && c.author === "Bob");
+    expect(bobIns).toMatchObject({ text: "X" });
+
+    // Export writes valid OOXML w:ins / w:del with w:delText and round-trips cleanly.
+    const xml = docXml(editor);
+    expect(xml).toContain("<w:ins ");
+    expect(xml).toContain("<w:del ");
+    expect(xml).toContain("<w:delText");
+    const reopened = importDocx(editor.exportDocx());
+    expect(reopened.doc.textContent).toBe(editor.view.state.doc.textContent);
+    editor.destroy();
+  });
+
+  it("records selection replacement, paragraph splits/joins, and run/paragraph formatting revisions", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Alpha beta") + bodyPara("Gamma"))), trackChanges: true, author: "Alice" });
+
+    // Replace selection: old marked deleted, new marked inserted.
+    selectText(editor, "beta");
+    typeText(editor, "omega");
+    expect(editor.view.state.doc.textContent).toContain("Alpha betaomega");
+    expect(editor.trackedChanges().some((c) => c.kind === "deletion" && c.text === "beta")).toBe(true);
+    expect(editor.trackedChanges().some((c) => c.kind === "insertion" && c.text === "omega")).toBe(true);
+
+    // Run formatting records w:rPrChange on non-own text, and skips it on own insertion.
+    selectText(editor, "Alpha");
+    editor.commands.bold();
+    const fmt = editor.trackedChanges().find((c) => c.kind === "format");
+    expect(fmt).toMatchObject({ kind: "format", tag: "w:rPrChange", author: "Alice", text: "Alpha" });
+    // Toggling bold back off reverts to original rPr and clears w:rPrChange.
+    selectText(editor, "Alpha");
+    editor.commands.bold();
+    expect(editor.trackedChanges().find((c) => c.kind === "format")).toBeUndefined();
+    // Apply bold again so we can test accept/reject below.
+    selectText(editor, "Alpha");
+    editor.commands.bold();
+
+    // Paragraph formatting records w:pPrChange.
+    cursorAt(editor, posOf(editor, "Alpha"));
+    editor.commands.align("center");
+    const pFmt = editor.trackedChanges().find((c) => c.kind === "paragraphFormat");
+    expect(pFmt).toMatchObject({ kind: "paragraphFormat", tag: "w:pPrChange", author: "Alice" });
+
+    // Enter records an inserted paragraph break (w:pPr/w:rPr/w:ins).
+    cursorAt(editor, posOf(editor, "Gamma") + 2);
+    editor.exec(commands.splitParagraph(editor));
+    expect(editor.view.state.doc.childCount).toBe(3);
+    const insBreak = editor.trackedChanges().find((c) => c.kind === "paragraphBreak" && c.tag === "w:ins");
+    expect(insBreak).toBeDefined();
+
+    // Deleting across the first paragraph boundary marks w:pPr/w:rPr/w:del without joining.
+    const p1End = editor.view.state.doc.child(0).nodeSize - 1;
+    editor.view.dispatch(editor.view.state.tr.delete(p1End, p1End + 2));
+    expect(editor.view.state.doc.childCount).toBe(3);
+    const delBreak = editor.trackedChanges().find((c) => c.kind === "paragraphBreak" && c.tag === "w:del");
+    expect(delBreak).toBeDefined();
+
+    // Export preserves rPrChange, pPrChange, and paragraph-mark ins/del.
+    const xml = docXml(editor);
+    expect(xml).toContain("<w:rPrChange ");
+    expect(xml).toContain("<w:pPrChange ");
+
+    // Undo works cleanly while Track Changes is on without recording extra revisions.
+    const beforeUndo = editor.trackedChanges().length;
+    editor.commands.undo();
+    expect(editor.trackedChanges().length).toBeLessThan(beforeUndo);
+    editor.destroy();
+  });
+
+  it("navigates, accepts, and rejects individual changes of every kind and undoes cleanly", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Alpha beta") + bodyPara("Gamma"))), trackChanges: true, author: "Alice" });
+    selectText(editor, "beta");
+    typeText(editor, "omega");
+    selectText(editor, "Alpha");
+    editor.commands.bold();
+    cursorAt(editor, posOf(editor, "Gamma"));
+    editor.commands.align("right");
+    cursorAt(editor, posOf(editor, "Gamma") + 5);
+    editor.exec(commands.splitParagraph(editor));
+    // Also mark first paragraph break as deleted.
+    const p1End = editor.view.state.doc.child(0).nodeSize - 1;
+    editor.view.dispatch(editor.view.state.tr.delete(p1End, p1End + 2));
+
+    const all = editor.trackedChanges();
+    expect(all.length).toBeGreaterThanOrEqual(6);
+
+    // Navigate forward and backward (wrapping cleanly).
+    cursorAt(editor, 1);
+    expect(editor.commands.nextChange()).toBe(true);
+    const firstId = editor.trackedChangeAtSelection()?.id;
+    expect(firstId).toBeDefined();
+    expect(editor.commands.nextChange()).toBe(true);
+    expect(editor.trackedChangeAtSelection()?.id).not.toBe(firstId);
+    expect(editor.commands.previousChange()).toBe(true);
+    expect(editor.trackedChangeAtSelection()?.id).toBe(firstId);
+
+    // Reject the run formatting change -> Alpha is no longer bold.
+    const fmt = editor.trackedChanges().find((c) => c.kind === "format")!;
+    expect(editor.commands.rejectChange(fmt.id)).toBe(true);
+    selectText(editor, "Alpha");
+    expect(editor.formatState().bold).toBe(false);
+
+    // Reject the paragraph formatting change -> Gamma is back to left align.
+    const pFmt = editor.trackedChanges().find((c) => c.kind === "paragraphFormat")!;
+    expect(editor.commands.rejectChange(pFmt.id)).toBe(true);
+    cursorAt(editor, posOf(editor, "Gamma"));
+    expect(editor.formatState().align).toBe("left");
+
+    // Accept the insertion ("omega") and accept the deletion ("beta").
+    const ins = editor.trackedChanges().find((c) => c.kind === "insertion")!;
+    expect(editor.commands.acceptChange(ins.id)).toBe(true);
+    const del = editor.trackedChanges().find((c) => c.kind === "deletion")!;
+    expect(editor.commands.acceptChange(del.id)).toBe(true);
+    expect(editor.view.state.doc.child(0).textContent).toBe("Alpha omega");
+
+    // Undo restores the accepted deletion without re-tracking it.
+    editor.commands.undo();
+    expect(editor.trackedChanges().some((c) => c.kind === "deletion" && c.text === "beta")).toBe(true);
+    editor.commands.redo();
+    expect(editor.view.state.doc.child(0).textContent).toBe("Alpha omega");
+
+    // Accept deleted paragraph break -> joins paragraphs 0 and 1.
+    const delBrk = editor.trackedChanges().find((c) => c.kind === "paragraphBreak" && c.tag === "w:del")!;
+    expect(editor.commands.acceptChange(delBrk.id)).toBe(true);
+    expect(editor.view.state.doc.child(0).textContent).toBe("Alpha omegaGamma");
+
+    // Reject inserted paragraph break -> joins the empty trailing paragraph back in.
+    const insBrk = editor.trackedChanges().find((c) => c.kind === "paragraphBreak" && c.tag === "w:ins")!;
+    expect(editor.commands.rejectChange(insBrk.id)).toBe(true);
+    expect(editor.view.state.doc.childCount).toBe(1);
+    expect(editor.trackedChanges()).toEqual([]);
+    editor.destroy();
+  });
+
+  it("acceptAllChanges and rejectAllChanges resolve legalAgreementDocx cleanly in one undo step", () => {
+    const eAccept = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()) });
+    expect(eAccept.trackedChanges().length).toBe(2);
+    expect(eAccept.commands.acceptAllChanges()).toBe(true);
+    expect(eAccept.trackedChanges()).toEqual([]);
+    expect(eAccept.view.state.doc.textContent).toContain("means all non-public  information");
+    expect(eAccept.view.state.doc.textContent).not.toContain("any information");
+    // Exported docx has zero w:ins / w:del elements.
+    const acceptXml = docXml(eAccept);
+    expect(acceptXml).not.toMatch(/<w:ins[\s/>]/);
+    expect(acceptXml).not.toMatch(/<w:del[\s/>]/);
+    // Single undo restores both changes.
+    eAccept.commands.undo();
+    expect(eAccept.trackedChanges().length).toBe(2);
+    eAccept.destroy();
+
+    const eReject = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()) });
+    expect(eReject.commands.rejectAllChanges()).toBe(true);
+    expect(eReject.trackedChanges()).toEqual([]);
+    expect(eReject.view.state.doc.textContent).toContain("means any information");
+    expect(eReject.view.state.doc.textContent).not.toContain("all non-public");
+    const rejectXml = docXml(eReject);
+    expect(rejectXml).not.toMatch(/<w:ins[\s/>]/);
+    expect(rejectXml).not.toMatch(/<w:del[\s/>]/);
+    eReject.destroy();
+  });
+
+  it("respects locked content controls while tracking changes and skips them in acceptAllChanges", () => {
+    const locked = `<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:ins w:id="1" w:author="Other" w:date="2026-12-01T10:00:00Z"><w:r><w:t>Locked ins</w:t></w:r></w:ins></w:p></w:sdtContent></w:sdt>`;
+    const unlocked = `<w:p><w:ins w:id="2" w:author="Other" w:date="2026-12-01T10:00:00Z"><w:r><w:t>Open ins</w:t></w:r></w:ins></w:p>`;
+    const editor = new EssmanEditor(mount(), { document: importDocx(buildDocx(locked + unlocked)), trackChanges: true, author: "Alice" });
+    cursorAt(editor, posOf(editor, "Locked"));
+    typeText(editor, "Nope");
+    expect(editor.view.state.doc.textContent).toContain("Locked ins");
+    expect(editor.view.state.doc.textContent).not.toContain("Nope");
+
+    // Accepting a change inside a locked SDT returns false.
+    const lockedChange = editor.trackedChanges().find((c) => c.text.includes("Locked"))!;
+    expect(editor.commands.acceptChange(lockedChange.id)).toBe(false);
+
+    // acceptAllChanges resolves unlocked changes while leaving the locked change intact.
+    expect(editor.commands.acceptAllChanges()).toBe(true);
+    expect(editor.trackedChanges().map((c) => c.text)).toEqual(["Locked ins"]);
+    editor.destroy();
+  });
+
+  it("handles Enter with selection, Ctrl+A delete, typing inside w:rPrChange, overlapping navigation, nested revisions, atoms, sectPr, and Yjs remote edits", async () => {
+    // 1. Enter with a non-empty selection does not throw and splits cleanly.
+    const e1 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Hello world!"))), trackChanges: true, author: "Alice" });
+    selectText(e1, "world");
+    expect(e1.exec(commands.splitParagraph(e1))).toBe(true);
+    expect(e1.view.state.doc.childCount).toBe(2);
+    expect(e1.trackedChanges().some((c) => c.kind === "deletion" && c.text === "world")).toBe(true);
+    expect(e1.trackedChanges().some((c) => c.kind === "paragraphBreak" && c.tag === "w:ins")).toBe(true);
+    e1.destroy();
+
+    // 2. AllSelection (Ctrl+A) + deleteSelection marks text deleted without appending an extra empty paragraph or bogus trailing w:del break.
+    const e2 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("First") + bodyPara("Second"))), trackChanges: true, author: "Alice" });
+    e2.view.dispatch(e2.view.state.tr.setSelection(new AllSelection(e2.view.state.doc)));
+    e2.view.dispatch(e2.view.state.tr.deleteSelection());
+    expect(e2.view.state.doc.childCount).toBe(2);
+    expect(e2.trackedChanges().filter((c) => c.kind === "paragraphBreak")).toHaveLength(1);
+    expect(e2.commands.rejectAllChanges()).toBe(true);
+    expect(e2.view.state.doc.childCount).toBe(2);
+    expect(e2.view.state.doc.textContent).toBe("FirstSecond");
+    e2.destroy();
+
+    // 3. Typing inside/after a run with w:rPrChange does not leak w:rPrChange onto newly inserted text.
+    const e3 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Hello world"))), trackChanges: true, author: "Alice" });
+    selectText(e3, "Hello");
+    e3.commands.bold();
+    cursorAt(e3, posOf(e3, "Hello") + 3);
+    typeText(e3, "XYZ");
+    const fmt = e3.trackedChanges().filter((c) => c.kind === "format");
+    expect(fmt.every((c) => !c.text.includes("XYZ"))).toBe(true);
+    e3.destroy();
+
+    // 4. Overlapping changes (paragraphFormat + inline insertion + nested deletion + touching paragraphBreak) navigate through every change without looping.
+    const e4 = new EssmanEditor(mount(), {
+      document: importDocx(buildDocx(
+        `<w:p><w:pPr><w:jc w:val="center"/><w:rPr><w:ins w:id="50" w:author="A" w:date="2026-12-01T10:00:00Z"/></w:rPr><w:pPrChange w:id="51" w:author="A" w:date="2026-12-01T10:00:00Z"><w:pPr/></w:pPrChange></w:pPr>` +
+        `<w:ins w:id="52" w:author="A" w:date="2026-12-01T10:00:00Z"><w:r><w:t>keep </w:t></w:r><w:del w:id="53" w:author="B" w:date="2026-12-01T10:01:00Z"><w:r><w:delText>drop</w:delText></w:r></w:del></w:ins></w:p>` +
+        bodyPara("Next"),
+      )),
+    });
+    const expectedIds = e4.trackedChanges().map((c) => c.id);
+    expect(expectedIds).toHaveLength(4);
+    cursorAt(e4, 1);
+    const visited: string[] = [];
+    for (let i = 0; i < expectedIds.length; i++) {
+      expect(e4.commands.nextChange()).toBe(true);
+      visited.push(e4.trackedChangeAtSelection()!.id);
+    }
+    expect(new Set(visited)).toEqual(new Set(expectedIds));
+    // Accept nested w:del individually -> removes "drop", keeps "keep " insertion.
+    const nestedDel = e4.trackedChanges().find((c) => c.kind === "deletion")!;
+    expect(e4.commands.acceptChange(nestedDel.id)).toBe(true);
+    expect(e4.view.state.doc.child(0).textContent).toBe("keep ");
+    expect(e4.trackedChanges().some((c) => c.kind === "insertion")).toBe(true);
+    e4.destroy();
+
+    // 5. Inline atom (page break) preserves mirrored `m` marks across tracked insert, accept, and reject.
+    const e5 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("AB"))), trackChanges: true, author: "Alice" });
+    cursorAt(e5, posOf(e5, "B"));
+    e5.commands.pageBreak();
+    const brkNode = e5.view.state.doc.child(0).child(1);
+    expect(brkNode.type.name).toBe("break");
+    expect(brkNode.marks.some((m) => m.type.name === "insertion")).toBe(true);
+    expect(JSON.stringify(brkNode.attrs.m)).toContain("insertion");
+    expect(e5.commands.acceptAllChanges()).toBe(true);
+    const acceptedBrk = e5.view.state.doc.child(0).child(1);
+    expect(acceptedBrk.marks.some((m) => m.type.name === "insertion")).toBe(false);
+    expect(acceptedBrk.attrs.m).toBeNull();
+    e5.destroy();
+
+    // 6. Rejecting w:pPrChange and rejecting w:ins paragraph break both preserve w:sectPr.
+    const sectXml = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>`;
+    const e6 = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Sec1", sectXml) + bodyPara("Sec2"))), trackChanges: true, author: "Alice" });
+    cursorAt(e6, posOf(e6, "Sec1"));
+    e6.commands.align("center");
+    expect(e6.commands.rejectAllChanges()).toBe(true);
+    expect(docXml(e6)).toContain('w:orient="landscape"');
+    e6.destroy();
+
+    // 7. Remote Yjs edits bypass local trackChanges: true.
+    const ya = new Y.Doc();
+    const yb = new Y.Doc();
+    ya.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(yb, u, "remote"));
+    yb.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(ya, u, "remote"));
+    const ea = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Shared"))), collab: { ydoc: ya }, trackChanges: false });
+    const eb = new EssmanEditor(mount(), { collab: { ydoc: yb }, trackChanges: true, author: "Bob" });
+    await tick();
+    cursorAt(ea, posOf(ea, "Shared") + 6);
+    typeText(ea, " remote");
+    await tick();
+    expect(eb.view.state.doc.textContent).toBe("Shared remote");
+    expect(eb.trackedChanges()).toEqual([]);
+    ea.destroy();
+    eb.destroy();
+
+    // 8. Export renumbers duplicate w:rPrChange / w:pPrChange w:ids cleanly.
+    const dupDoc = importDocx(buildDocx(
+      `<w:p><w:pPr><w:pPrChange w:id="7" w:author="A" w:date="2026-12-01T10:00:00Z"><w:pPr/></w:pPrChange></w:pPr><w:r><w:t>One</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:pPrChange w:id="7" w:author="A" w:date="2026-12-01T10:00:00Z"><w:pPr/></w:pPrChange></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>`,
+    ));
+    const dupXml = OpcPackage.fromZip(exportDocx(dupDoc)).getText("word/document.xml")!;
+    const ids = [...dupXml.matchAll(/<w:pPrChange[^>]*w:id="(\d+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
   });
 });

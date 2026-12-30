@@ -126,6 +126,18 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   the page. Such a link keeps its class and title, the model keeps the
   original target, and export writes it back unchanged; `setLink` refuses
   one.
+- **Tracked changes**: `track-changes.ts` records local edits while tracking
+  is on (persisting `w:trackRevisions` in `settings.xml`, `Ctrl+Shift+E` to
+  toggle): inline insertions (`w:ins`, coalescing same-author typing),
+  deletions (`w:del`, removing the same author's own insertions directly and
+  moving the cursor past already-deleted text), paragraph-break revisions
+  (`w:pPr/w:rPr/w:ins` and `w:del`), run formatting revisions (`w:rPrChange`),
+  and paragraph formatting revisions (`w:pPrChange`). Remote Yjs sync,
+  undo/redo, document loads, and accept/reject bypass recording. Changes can
+  be listed (`trackedChanges()`), navigated (`nextChange`, `previousChange`),
+  and accepted or rejected individually or all at once in a single undoable
+  transaction. Zero-width paragraph-break markers, formatting cues, and margin
+  change bars are drawn as decorations without affecting pagination.
 
 ## Pagination
 

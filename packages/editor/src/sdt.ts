@@ -66,6 +66,16 @@ interface RestrictedControl {
   rules: SdtRules;
 }
 
+/** True when position `pos` lies inside a content-locked or data-bound content control. */
+export function isContentLockedAt(doc: PMNode, pos: number): boolean {
+  const $pos = doc.resolve(Math.min(Math.max(0, pos), doc.content.size));
+  for (let d = $pos.depth; d > 0; d--) {
+    const n = $pos.node(d);
+    if (n.type.name === SDT && sdtRules(n.attrs.sdtPr).contentLocked) return true;
+  }
+  return false;
+}
+
 /** The controls that restrict editing, with their positions. No control is inside a textblock. */
 function restrictedControls(doc: PMNode): RestrictedControl[] {
   const out: RestrictedControl[] = [];
