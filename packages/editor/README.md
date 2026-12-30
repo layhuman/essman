@@ -22,7 +22,11 @@ editor.commands.bold();
 const docx: Uint8Array = editor.exportDocx();
 ```
 
-For real-time collaboration, pass a `Y.Doc` and awareness from your provider:
+For real-time collaboration, install `yjs` and a provider (for example `y-websocket`), then pass a `Y.Doc` and awareness:
+
+```bash
+npm install yjs y-websocket
+```
 
 ```ts
 import * as Y from "yjs";
