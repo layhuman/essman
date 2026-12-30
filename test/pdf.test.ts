@@ -544,6 +544,7 @@ describe("PDF import unit helpers", () => {
     expect(join("Notice of 30-", "day periods")).toBe("Normal: Notice of 30-day periods");
     expect(join("The Anglo-", "American rule")).toBe("Normal: The Anglo-American rule");
     expect(join("A pause -", "and more")).toBe("Normal: A pause - and more");
+    expect(join("Keep it up-", "to-date always")).toBe("Normal: Keep it up-to-date always");
     expect(join("All pre-", "and post-closing steps")).toBe("Normal: All pre- and post-closing steps");
     expect(join("This agree-", "ment is made", "Another Agreement")).toBe("Normal: This agreement is made");
     expect(join("This agree\u00AD", "ment is made")).toBe("Normal: This agreement is made");
@@ -567,6 +568,10 @@ describe("PDF import unit helpers", () => {
     for (const [a, b] of [["1.1", "1.2"], ["(a)", "(b)"], ["(iv)", "(v)"], ["(h)", "(i)"], ["2.3.9", "2.3.10"]]) {
       expect(lines(`${a} The first`, `${b} The second`)).toEqual([`Normal: ${a} The first`, `Normal: ${b} The second`]);
     }
+    for (const [a, b] of [["1.1", "1.1.1"], ["1.2.3", "1.3"], ["1.9", "2.1"], ["1.1", "(a)"], ["(b)", "(i)"]]) {
+      expect(lines(`${a} The first:`, `${b} The second`)).toEqual([`Normal: ${a} The first:`, `Normal: ${b} The second`]);
+    }
+    expect(lines("1.1 As stated in clause", "2.1 of this deed")).toHaveLength(1);
     expect(lines("2.1 Subject to clause", "1.1 of this deed")).toEqual(["Normal: 2.1 Subject to clause 1.1 of this deed"]);
     expect(lines("Notice is given within", "30 days")).toEqual(["Normal: Notice is given within 30 days"]);
   });
@@ -651,7 +656,7 @@ describe("PDF import unit helpers", () => {
   }, 60_000);
 
   /** A PDF with one page per entry; `box` is what stands in its page dictionary. */
-  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank")[], box = "/MediaBox[0 0 612 792]") => {
+  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank" | "outlines" | "spaces")[], box = "/MediaBox[0 0 612 792]") => {
     const text = "BT /F 12 Tf 72 600 Td (Exhibit A) Tj ET";
     const image = "q 612 0 0 792 0 0 cm /I Do Q";
     const contents = {
@@ -669,6 +674,10 @@ describe("PDF import unit helpers", () => {
       /** Lines only, such as text that was turned into outlines. */
       drawing: "72 700 m 300 640 l 400 700 l 2 w S",
       blank: "",
+      /** Text turned into outlines, with the mark of a signing service. */
+      outlines: `${Array.from({ length: 45 }, (_, i) => `72 ${720 - i * 14} 468 7 re f`).join(" ")} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      /** Drawings, and no-break spaces apart from each other. */
+      spaces: `72 72 468 648 re f ${Array.from({ length: 8000 }, (_, i) => `BT /F 4 Tf ${(i % 80) * 7} ${700 - Math.floor(i / 80) * 6} Td (\\240) Tj ET`).join(" ")}`,
     };
     const obj = (body: string) => `${body}endobj\n`;
     const stream = (dict: string, data: string) => obj(`<<${dict}/Length ${data.length}>>stream\n${data}\nendstream `);
@@ -689,7 +698,7 @@ describe("PDF import unit helpers", () => {
     const pdf = pdfWithImages(["logo", "scan", "scan", "logo"]);
     const res = await importPdf(pdf);
     expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [] });
-    expect(res.warnings).toEqual([1, 4].map((n) => `Page ${n} has little text; its pictures and drawings were left out.`));
+    expect(res.warnings).toEqual([1, 4].map((n) => `Page ${n} has little text; if it has pictures or drawings, they were left out.`));
     expect(res.doc.textContent).toBe("Exhibit AExhibit A");
     const xml = res.pkg.getText("word/document.xml")!;
     // 612 x 792 pt, from the corner of the page.
@@ -718,18 +727,36 @@ describe("PDF import unit helpers", () => {
     expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
     expect(importDocx(res.docx).doc.textContent).toBe("Read");
     const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
-    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Did not render 2 page(s) without text, from page 2")] });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Did not look for scans and drawings on 2 page(s) with little text, from page 2")] });
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("shows every page that its text does not stand for as a picture, or says what was left out", async () => {
     const res = await importPdf(pdfWithImages(["stamped", "background", "searchable", "title", "drawing", "blank"]));
     expect(res.picturePages).toEqual([1, 3, 5]);
-    expect(res.warnings).toEqual(["Left out the picture behind the text of page(s) 2."]);
+    expect(res.warnings).toEqual(["Page 1 is shown as a picture; its text cannot be edited.", "Left out the picture behind the text of page(s) 2."]);
     expect(res.doc.textContent).toMatch(/^(A line of the text that this page really has\.\s*){12}Exhibit A$/);
     // The stamp is in the picture, and in its description.
     expect(res.pkg.getText("word/document.xml")).toContain('descr="Page 1: Envelope ID: 1234-5678-ABCD-EF01"');
     const read = await pdfToDocx(pdfWithImages(["stamped"]), { ocr: "auto", ocrDpi: 72, ocrProvider: () => "All of it" });
     expect(importDocx(read.docx).doc.textContent).toBe("All of it");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows a page full of drawings as a picture also with a stamp on it", async () => {
+    const res = await pdfToDocx(pdfWithImages(["outlines", "title"]));
+    expect(res).toMatchObject({ picturePages: [1], warnings: ["Page 1 is shown as a picture; its text cannot be edited."] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps a page's own text, or its picture, when OCR reads nothing", async () => {
+    const res = await pdfToDocx(pdfWithImages(["title", "scan"]), { ocr: "always", ocrDpi: 72, ocrProvider: () => "" });
+    expect(res).toMatchObject({ ocrPages: [1, 2], picturePages: [2], warnings: ["OCR found no text on page 1; its own text was kept."] });
+    expect(importDocx(res.docx).doc.textContent).toBe("Exhibit A");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("looks for drawings on a page of thousands of blank pieces of text in linear time", async () => {
+    const t0 = performance.now();
+    const res = await pdfToDocx(pdfWithImages(["spaces"]));
+    expect(performance.now() - t0).toBeLessThan(10_000);
+    expect(res.picturePages).toEqual([1]);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("keeps the proportions of a scan larger than Word allows, and shows only the part of a page that a viewer shows", async () => {
