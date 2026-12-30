@@ -79,7 +79,7 @@ Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The 
 
 The six packages under `packages/` are published together under the `@essman` scope (ESM only, dual-licensed MIT or Apache-2.0):
 
-1. Bump the `version` field in all six `packages/*/package.json` files together (pnpm skips versions already on npm without failing; the first release is `0.1.0` as it stands).
+1. Bump the `version` field in all six `packages/*/package.json` files together (pnpm skips versions already on npm without failing). While the version is `0.x`, bug fixes alone raise the patch number, and new features or breaking changes raise the minor number (PD-22). A patch release breaks nothing, including documents that are already shared.
 2. From a clean `main`, run `pnpm verify --all` and confirm it passes with no `NOT RUN` lines.
 3. Nothing builds on publish, so build right before publishing:
 
@@ -96,7 +96,7 @@ The six packages under `packages/` are published together under the `@essman` sc
    ```bash
    pnpm -r --filter "./packages/**" publish
    ```
-6. Check afterwards that all six packages are listed on npm at the new version (for example, `npm view @essman/<name> version` for each of `ooxml`, `model`, `docx`, `editor`, `react` and `pdf`).
+6. Check afterwards that all six packages are listed on npm at the new version (for example, `npm view @essman/<name> version` for each of `ooxml`, `model`, `docx`, `editor`, `react` and `pdf`). A new version, and above all a new package, can take a few minutes to appear: wait before publishing again.
 7. Tag the released commit with `v<version>` (for example, `v0.1.0`) and push the tag:
 
    ```bash
