@@ -38,19 +38,19 @@ export const AREAS = [
     id: "core",
     paths: ["packages/ooxml/**", "packages/model/**", "packages/docx/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground", "server"],
   },
   {
     id: "engine",
     paths: ["packages/editor/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground", "server"],
   },
   {
     id: "test-support",
     paths: ["fixtures/**", "test/build-docx.ts", "test/canonical.ts", "test/pdf-words.ts", "test/browser/**"],
     checks: [],
-    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground"],
+    dependents: ["typecheck", "roundtrip", "editor", "layout", "pdf", "react", "playground", "server"],
   },
   {
     id: "typecheck",
@@ -90,7 +90,7 @@ export const AREAS = [
     id: "pdf",
     paths: ["packages/pdf/**", "test/pdf.test.ts", "test/pdf-words.ts"],
     checks: [{ id: "vitest", ...vitest("test/pdf.test.ts") }],
-    dependents: [],
+    dependents: ["server"],
   },
   {
     id: "react",
@@ -102,6 +102,12 @@ export const AREAS = [
     id: "playground",
     paths: ["apps/playground/**"],
     checks: [{ id: "build", ...pnpm("--filter", "playground", "build") }],
+    dependents: [],
+  },
+  {
+    id: "server",
+    paths: ["apps/server/**"],
+    checks: [{ id: "vitest", ...vitest("apps/server/test") }],
     dependents: [],
   },
   { id: "tooling", paths: ["scripts/**"], checks: [], dependents: [] },
@@ -139,6 +145,7 @@ const SENSITIVE_FILE_RULES = [
     reason: "document file (build test documents in code, see test/build-docx.ts)",
     test: (file) => /\.(docx?|dotx|pdf)$/i.test(file),
   },
+  { reason: "shared document of the reference server", test: (file) => file.endsWith(".yjs") },
   {
     reason: "compiled output next to its source",
     test: (file) => /^(packages|apps)\/[^/]+\/src\/.+\.(js|jsx|d\.ts)(\.map)?$/.test(file),

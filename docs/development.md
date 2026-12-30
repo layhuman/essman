@@ -2,7 +2,7 @@
 
 ## Local setup
 
-Node 22 and pnpm. `pnpm install`, then `pnpm dev` starts the playground at `http://localhost:5173`.
+Node 22 and pnpm. `pnpm install`, then `pnpm dev` starts the playground at `http://localhost:5173`. `pnpm --filter server start` starts the reference server ([embedding.md](embedding.md)), which the playground needs for editing a PDF.
 
 The `rickshaw` command reaches the board through the `gh` CLI, under your own login with the scopes `repo` and `project`. `rickshaw doctor` checks this.
 
@@ -28,15 +28,16 @@ The path map is `AREAS` in `scripts/verify.mjs`. Checks are independent and run 
 | `pdf` | `pnpm exec vitest run test/pdf.test.ts` | `@essman/pdf` export (word by word) and best-effort PDF import (paragraphs, tables, styles, OCR) |
 | `react` | `pnpm exec vitest run packages/react/test` | The React view and the right-click menu, in Chromium |
 | `playground` | `pnpm --filter playground build` | The demo app bundle |
+| `server` | `pnpm exec vitest run apps/server/test` | The reference server: shared documents through a real `y-websocket` client, conversions, limits and access |
 | `tooling` | `node --test scripts/__tests__/verify.test.mjs` | The gate itself |
 | `agent-config` | built in | Links in the agent files, and a wrapper for every skill |
 
 Two checks do not depend on an area. `hygiene` rejects private documents, document files, compiled output in `src/`, and environment or secrets files. A line starting `NOT RUN` means tests were skipped: the result is green, but that part was not checked. The `build` check reads `dist/` only inside its own check, right after the build: nothing else in the gate may read `dist/`, because the build cleans it first.
 
-## 2. Requirements for the layout and PDF tests
+## 2. Requirements for the layout, PDF and server tests
 
 - **Chromium:** `npx playwright-core install chromium-headless-shell`, or set `ESSMAN_CHROMIUM` to a Chrome or Chromium binary. Without it these tests are skipped. CI and the gate use the build playwright-core pins (`chromium_headless_shell-<revision>` in `~/.cache/ms-playwright`); another build may paginate or print differently.
-- **`pdftotext`** (poppler-utils): without it the word-position checks are skipped.
+- **Poppler** (`poppler-utils`): without it the word-position checks and the PDF import tests are skipped.
 - **Fonts change line breaks, and the layout tests run with whatever is installed.** The test documents take the theme's default font stack (`Aptos, Calibri, Carlito, Segoe UI, Helvetica Neue, Arial, sans-serif`), so the font they get is the first one a machine has:
   - **CI** (`.github/workflows/ci.yml`, ubuntu-24.04) installs `fonts-liberation`, `fonts-crosextra-carlito` and `fonts-crosextra-caladea`, so the tests run in **Carlito** (Calibri's widths), with Liberation (Times New Roman's and Arial's widths) for anything that names those.
   - **A machine with only DejaVu** falls back to DejaVu Sans, which is much wider: the same text takes about 70% more lines.

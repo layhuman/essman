@@ -24,7 +24,7 @@ import {
 const planFor = (changed, extra = {}) => buildPlan({ changed, testFiles: [], ...extra });
 const checksOf = (plan, area) => plan.checks.filter((check) => check.area === area).map((check) => check.id);
 const checkedAreas = (plan) => [...new Set(plan.checks.map((check) => check.area))];
-const CODE_AREAS = ["typecheck", "build", "roundtrip", "editor", "layout", "pdf", "react", "playground"];
+const CODE_AREAS = ["typecheck", "build", "roundtrip", "editor", "layout", "pdf", "react", "playground", "server"];
 
 test("glob patterns match like pathspecs", () => {
   assert.equal(globToRegExp("*.md").test("README.md"), true);
@@ -67,8 +67,12 @@ test("a react test file runs the typecheck, the build, itself and the playground
   assert.deepEqual(plan.checks[2].commands, [["pnpm", "exec", "vitest", "run", "packages/react/test"]]);
 });
 
-test("a PDF package change runs the typecheck, the build and the PDF tests", () => {
-  assert.deepEqual(planFor(["packages/pdf/src/renderer.ts"]).areas, ["typecheck", "build", "pdf"]);
+test("a PDF package change runs the typecheck, the build, the PDF tests and the server's", () => {
+  assert.deepEqual(planFor(["packages/pdf/src/renderer.ts"]).areas, ["typecheck", "build", "pdf", "server"]);
+});
+
+test("a server change runs the typecheck and the server's tests", () => {
+  assert.deepEqual(planFor(["apps/server/src/rooms.ts"]).areas, ["typecheck", "server"]);
 });
 
 test("a single test file runs the typecheck and itself", () => {
@@ -84,9 +88,11 @@ test("a single test file runs the typecheck and itself", () => {
 
 test("every test file belongs to the area that runs it", () => {
   const roots = [["test", readdirSync(new URL("../../test", import.meta.url), { recursive: true }).map(String)]];
-  for (const pkg of readdirSync(new URL("../../packages", import.meta.url))) {
-    const dir = new URL(`../../packages/${pkg}/test`, import.meta.url);
-    if (existsSync(dir)) roots.push([`packages/${pkg}/test`, readdirSync(dir, { recursive: true }).map(String)]);
+  for (const parent of ["packages", "apps"]) {
+    for (const name of readdirSync(new URL(`../../${parent}`, import.meta.url))) {
+      const dir = new URL(`../../${parent}/${name}/test`, import.meta.url);
+      if (existsSync(dir)) roots.push([`${parent}/${name}/test`, readdirSync(dir, { recursive: true }).map(String)]);
+    }
   }
   for (const [root, files] of roots) {
     for (const file of files.filter((name) => name.endsWith(".test.ts"))) {
@@ -158,6 +164,7 @@ test("hygiene flags private documents, document files, stray output and secrets"
     "packages/docx/src/import.d.ts",
     ".env",
     "cert.pem",
+    "apps/server/data/contract.yjs",
     "config/secrets.yaml",
   ];
   assert.deepEqual(hygieneViolations(bad).map((violation) => violation.file), bad);
