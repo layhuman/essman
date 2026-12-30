@@ -7,7 +7,9 @@ import {
   AREAS,
   agentConfigProblems,
   buildPlan,
+  buildProblems,
   builtProblems,
+  bundledPackages,
   expandDependents,
   frontmatterName,
   globToRegExp,
@@ -250,6 +252,51 @@ test("the built packages must have their output and import shared packages, neve
       "packages/bad: dist/index.js does not import @essman/dep, so its code is bundled",
       "packages/pdf: dist/renderer.global.js was not built",
     ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bundledPackages lists scoped and unscoped dependencies from node_modules", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "verify-bundled-"));
+  const write = (relative, content) => {
+    const absolute = path.join(root, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, content);
+  };
+  try {
+    write("node_modules/alpha/package.json", JSON.stringify({ name: "alpha", main: "index.js" }));
+    write("node_modules/alpha/index.js", "export const alpha = 1;\n");
+    write("node_modules/@scope/beta/package.json", JSON.stringify({ name: "@scope/beta", main: "index.js" }));
+    write("node_modules/@scope/beta/index.js", "export const beta = 2;\n");
+    write("src/local.ts", "export const local = 3;\n");
+    write(
+      "src/entry.ts",
+      "import { alpha } from 'alpha';\nimport { beta } from '@scope/beta';\nimport { local } from './local';\nconsole.log(alpha, beta, local);\n",
+    );
+    assert.deepEqual(await bundledPackages(path.join(root, "src/entry.ts")), ["@scope/beta", "alpha"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildProblems reports a missing src/renderer.ts", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "verify-missing-renderer-"));
+  const write = (relative, content) => {
+    const absolute = path.join(root, relative);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, content);
+  };
+  try {
+    write(
+      "packages/pdf/package.json",
+      JSON.stringify({ name: "@essman/pdf", scripts: { build: "tsup src/index.ts --format esm --dts --clean" } }),
+    );
+    write("packages/pdf/src/index.ts", "export const pdf = 1;\n");
+    write("packages/pdf/dist/index.js", "export const pdf = 1;\n");
+    write("packages/pdf/dist/index.d.ts", "export declare const pdf: number;\n");
+    write("packages/pdf/dist/renderer.global.js", "(() => {})();\n");
+    assert.deepEqual(await buildProblems(root, { pack: () => [] }), ["packages/pdf: src/renderer.ts is missing"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

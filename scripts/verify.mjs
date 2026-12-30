@@ -404,18 +404,23 @@ export function publishedProblems(packed, { root = ROOT, bundled = {} } = {}) {
   return problems;
 }
 
-export async function buildProblems(root = ROOT) {
+export async function buildProblems(root = ROOT, { pack = packedPackages } = {}) {
   const bundled = {};
+  const problems = [];
   for (const [name, outputs] of Object.entries(BROWSER_OUTPUTS)) {
     const manifest = path.join(root, "packages", name, "package.json");
     if (!existsSync(manifest)) continue;
     const pkg = JSON.parse(readFileSync(manifest, "utf8"));
     const entry = path.join(root, "packages", name, "src/renderer.ts");
-    if (outputs.includes("dist/renderer.global.js") && existsSync(entry)) {
-      bundled[pkg.name] = await bundledPackages(entry);
+    if (outputs.includes("dist/renderer.global.js")) {
+      if (existsSync(entry)) {
+        bundled[pkg.name] = await bundledPackages(entry);
+      } else {
+        problems.push(`packages/${name}: src/renderer.ts is missing`);
+      }
     }
   }
-  return [...(await builtProblems(root)), ...publishedProblems(packedPackages(root), { root, bundled })];
+  return [...problems, ...(await builtProblems(root)), ...publishedProblems(pack(root), { root, bundled })];
 }
 
 function walkFiles(directory, ignored = IGNORED_DIRECTORIES) {
