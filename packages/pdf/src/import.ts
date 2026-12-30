@@ -943,7 +943,7 @@ interface VisualLine {
 type PageBlock =
   | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; /** Negative for a hanging indent. */ firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; listNumber?: number; stripPrefixLen?: number }
   | { kind: "table"; colWidthsPt: number[]; headerRow: boolean; rows: VisualLine[][][] }
-  | { kind: "image"; picture: EmbeddedPicture; align: "left" | "center" | "right"; leftIndentPt: number; spaceBeforePt: number };
+  | { kind: "image"; picture: EmbeddedPicture; align: "left" | "center" | "right"; leftIndentPt: number; spaceBeforePt: number; spaceAfterPt: number };
 
 function spanText(s: ExtractedSpan): string {
   return s.runs.map((r) => r.text).join("");
@@ -1593,7 +1593,7 @@ function reconstructPageBlocks(
   /** The starts of the last paragraphs that begin with a number. */
   const numbered: string[] = [];
 
-  // Group inline pictures that share a vertical band: the tallest stays inline
+  // Group inline pictures that share a vertical band or touch: the tallest stays inline
   // and the others float anchored to that same paragraph, keeping side-by-side
   // pictures (or stripped/tiled images) in place.
   const inlineBands: { primary: EmbeddedPicture; siblings: EmbeddedPicture[]; bandTop: number; bandBottom: number }[] = [];
@@ -1601,7 +1601,8 @@ function reconstructPageBlocks(
     const picTop = pic.top;
     const picBottom = pic.top + pic.height;
     const last = inlineBands.at(-1);
-    if (last && picTop + 1 < last.bandBottom && picBottom - 1 > last.bandTop) {
+    // Sorted by top, so a picture can only overlap or touch the band's end.
+    if (last && picTop <= last.bandBottom + 1) {
       if (pic.height > last.primary.height) {
         last.siblings.push(last.primary);
         last.primary = pic;
@@ -1638,7 +1639,12 @@ function reconstructPageBlocks(
       if (ind > 6) leftIndentPt = ind;
     }
     const blockIndex = blocks.length;
-    blocks.push({ kind: "image", picture: pic, align, leftIndentPt, spaceBeforePt });
+    blocks.push({
+      kind: "image", picture: pic, align, leftIndentPt,
+      // The paragraph also takes the height that the floating pictures need above and below.
+      spaceBeforePt: spaceBeforePt + pic.top - band.bandTop,
+      spaceAfterPt: 6 + band.bandBottom - pic.top - pic.height,
+    });
     blockBounds.push({ top: band.bandTop, bottom: band.bandBottom });
     if (band.siblings.length) {
       // Anchor sibling pictures vertically relative to the primary picture's paragraph top.
@@ -2192,9 +2198,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       const blk = blocks[bi]!;
       if (blk.kind === "image") {
         let pPr: PropList = [];
-        if (blk.spaceBeforePt > 0) {
-          pPr = setProp(pPr, el("w:spacing", { "w:before": String(ptToTwips(blk.spaceBeforePt)), "w:after": "120" }), PPR_ORDER);
-        }
+        pPr = setProp(pPr, el("w:spacing", { "w:before": String(ptToTwips(blk.spaceBeforePt)), "w:after": String(ptToTwips(blk.spaceAfterPt)) }), PPR_ORDER);
         if (blk.leftIndentPt > 0) {
           pPr = setProp(pPr, el("w:ind", { "w:left": String(ptToTwips(blk.leftIndentPt)) }), PPR_ORDER);
         }
@@ -2532,10 +2536,11 @@ export async function pdfToDocxWithLimits(
     const picturePageSet = new Set(picturePages);
 
     // 3. Extract embedded pictures on pages that keep their text (skipping
-    // whole-page pictures and OCR pages). Pages at least half covered by
+    // whole-page pictures, scans and OCR pages). Pages at least half covered by
     // pictures are checked in step 5 below (left out only if most text lies on them).
     const embeddedCandidates = pages.filter((p) => {
-      if (picturePageSet.has(p.number) || read.has(p)) return false;
+      // A scan that was left out has its own warning.
+      if (picturePageSet.has(p.number) || scans.has(p) || read.has(p)) return false;
       const list = entriesByPage.get(p.number);
       return Boolean(list?.some((e) => e.type === "image" || e.type === "stencil"));
     });
@@ -2818,8 +2823,10 @@ export async function pdfToDocxWithLimits(
 
         if (extracted.length) page.pictures = extracted;
       } catch (e) {
-        const reason = reasonOf(e);
-        warnEmbedded(`error:${reason}`, page.number, (p) => `Could not extract embedded picture(s) on page(s) ${p}: ${reason}`);
+        // Without the command, whose temporary paths differ from page to page.
+        const stderr = String((e as { stderr?: unknown }).stderr ?? "").trim();
+        const reason = stderr ? reasonOf(stderr) : reasonOf(e);
+        warnEmbedded("error", page.number, (p) => `Could not extract embedded picture(s) on page(s) ${p}: ${reason}`);
       } finally {
         await rm(pageDir, { recursive: true, force: true });
       }

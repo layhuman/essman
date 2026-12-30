@@ -20,6 +20,7 @@ import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium, launch as launchBrowser, openPage } from "./browser/harness.js";
 import { pdfToDocxWithLimits } from "../packages/pdf/src/import.js";
+import { encodePng } from "../packages/pdf/src/pictures.js";
 
 const chromium = findChromium();
 
@@ -1535,6 +1536,66 @@ describe("PDF import unit helpers", () => {
       expect(slowRes.warnings.length).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("does not take the picture of a scan that is left out", async () => {
+    const res = await pdfToDocx(pdfWithImages(["scan", "scan", "logo"]), { maxScannedPages: 1 });
+    expect(res.picturePages).toEqual([1]);
+    expect(res.warnings).toEqual(expect.arrayContaining([expect.stringContaining("Left out scanned page(s) 2:")]));
+    // The first scan and the logo.
+    expect(OpcPackage.fromZip(res.docx).getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(2);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("names the pages of a program that fails on each of them in one warning, without its command", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      const fake = join(dir, "pdfimages");
+      writeFileSync(fake, `#!/bin/sh\nif [ "$1" = "-list" ]; then exec pdfimages "$@"; fi\necho boom >&2\nexit 1\n`);
+      chmodSync(fake, 0o755);
+      const { warnings } = await pdfToDocx(pdfWithImages(["logo", "logo", "logo"]), { pdfimagesPath: fake });
+      const failed = warnings.filter((w) => w.includes("boom"));
+      expect(failed).toEqual(["Could not extract embedded picture(s) on page(s) 1-3: boom"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!chromium)("keeps a picture cut into strips whole, staggered pictures in place, and both off the text around them", async () => {
+    const png = await encodePng(1, 1, new Uint8Array([9, 9, 9]), 2);
+    const pic = (top: number, left: number, width: number, height: number) => ({ top, left, width, height, data: new Uint8Array(png), format: "png" as const });
+    const boxes = [
+      // Four strips of one picture, then two pictures of which the lower one is the smaller.
+      ...[0, 1, 2, 3].map((i) => pic(150 + i * 25, 72, 200, 25)),
+      pic(330, 72, 100, 60), pic(360, 300, 100, 50),
+    ];
+    const pkg = reconstructDocxFromPages([{ number: 1, widthPt: 612, heightPt: 792, spans: [line(120, "Above"), line(280, "Between"), line(430, "Below")], pictures: boxes }]);
+    const browser = await launchBrowser();
+    try {
+      const page = await openPage(browser);
+      const r = await page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const ed = new E.EssmanEditor(document.getElementById("m")!, { document: E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))) });
+        await ed.layoutSettled();
+        await ed.layoutSettled();
+        const paper = ed.root.querySelector(".essman-frame").getBoundingClientRect();
+        const pt = (el: Element) => { const b = el.getBoundingClientRect(); return { top: (b.top - paper.top) * 0.75, bottom: (b.bottom - paper.top) * 0.75, left: (b.left - paper.left) * 0.75 }; };
+        const text = (t: string) => { const range = document.createRange(); range.selectNodeContents([...ed.view.dom.querySelectorAll("p")].find((p: any) => p.textContent.includes(t)) as Node); return pt(range as unknown as Element); };
+        return { pics: [...ed.view.dom.querySelectorAll("img[src]")].map(pt).sort((a, b) => a.top - b.top || a.left - b.left), between: text("Between"), below: text("Below") };
+      }, Buffer.from(pkg.toZip()).toString("base64"));
+      expect(r.pics).toHaveLength(6);
+      const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1);
+      for (const i of [0, 1, 2, 3]) {
+        near(r.pics[i]!.top - r.pics[0]!.top, i * 25);
+        near(r.pics[i]!.left, 72);
+      }
+      near(r.pics[5]!.top - r.pics[4]!.top, 30);
+      near(r.pics[5]!.left, 300);
+      expect(r.pics[3]!.bottom).toBeLessThanOrEqual(r.between.top + 1);
+      expect(r.between.bottom).toBeLessThanOrEqual(r.pics[4]!.top + 1);
+      expect(r.pics[5]!.bottom).toBeLessThanOrEqual(r.below.top + 1);
+    } finally {
+      await browser.close();
     }
   }, 60_000);
 
