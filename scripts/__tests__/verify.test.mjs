@@ -256,27 +256,104 @@ test("the built packages must have their output and import shared packages, neve
 });
 
 test("a published manifest keeps no workspace range and points nowhere at src", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "verify-published-"));
+  const mit = Buffer.from("MIT license text\n");
+  const apache = Buffer.from("Apache license text\n");
+  const baseFiles = [
+    "package/package.json",
+    "package/dist/index.js",
+    "package/dist/index.d.ts",
+    "package/README.md",
+    "package/LICENSE-MIT",
+    "package/LICENSE-APACHE",
+  ];
+  const baseContents = {
+    "package/LICENSE-MIT": mit,
+    "package/LICENSE-APACHE": apache,
+  };
   const good = {
     name: "@essman/good",
     main: "./dist/index.js",
     types: "./dist/index.d.ts",
-    exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js" } },
+    exports: { ".": { types: "./dist/index.d.ts", import: "./dist/index.js", default: "./dist/index.js" } },
     files: ["dist"],
     dependencies: { "@essman/dep": "1.0.0", react: "^19.0.0" },
   };
-  assert.deepEqual(
-    publishedProblems([{ name: "@essman/good", manifest: good, files: ["package/package.json", "package/dist/index.js", "package/dist/index.d.ts"] }]),
-    [],
-  );
-  const leaked = { ...good, main: "./src/index.ts", dependencies: { "@essman/dep": "workspace:*" }, files: ["dist", "src"] };
-  assert.deepEqual(
-    publishedProblems([{ name: "@essman/leak", manifest: leaked, files: ["package/package.json", "package/src/index.ts"] }]),
-    [
-      "@essman/leak: its published manifest keeps a workspace: range",
-      "@essman/leak: its published manifest points at src/",
-      "@essman/leak: its tarball contains src/",
-    ],
-  );
+  try {
+    writeFileSync(path.join(root, "LICENSE-MIT"), mit);
+    writeFileSync(path.join(root, "LICENSE-APACHE"), apache);
+    assert.deepEqual(
+      publishedProblems([{ name: "@essman/good", manifest: good, files: baseFiles, contents: baseContents }], { root }),
+      [],
+    );
+    const leaked = { ...good, main: "./src/index.ts", dependencies: { "@essman/dep": "workspace:*" }, files: ["dist", "src"] };
+    assert.deepEqual(
+      publishedProblems([{ name: "@essman/leak", manifest: leaked, files: ["package/package.json", "package/src/index.ts"] }], { root }),
+      [
+        "@essman/leak: its published manifest keeps a workspace: range",
+        "@essman/leak: its published manifest points at src/",
+        "@essman/leak: its tarball contains src/",
+        "@essman/leak: its tarball is missing README.md",
+        "@essman/leak: its tarball is missing LICENSE-MIT",
+        "@essman/leak: its tarball is missing LICENSE-APACHE",
+      ],
+    );
+    assert.deepEqual(
+      publishedProblems(
+        [
+          {
+            name: "@essman/stale-license",
+            manifest: good,
+            files: baseFiles,
+            contents: { ...baseContents, "package/LICENSE-MIT": Buffer.from("different\n") },
+          },
+        ],
+        { root },
+      ),
+      ["@essman/stale-license: its tarball LICENSE-MIT differs from the root LICENSE-MIT"],
+    );
+    const pdfBundled = { "@essman/pdf": ["fflate", "yjs"] };
+    assert.deepEqual(
+      publishedProblems([{ name: "@essman/pdf", manifest: good, files: baseFiles, contents: baseContents }], {
+        root,
+        bundled: pdfBundled,
+      }),
+      ["@essman/pdf: its tarball is missing THIRD-PARTY-NOTICES.md"],
+    );
+    assert.deepEqual(
+      publishedProblems(
+        [
+          {
+            name: "@essman/pdf",
+            manifest: good,
+            files: [...baseFiles, "package/THIRD-PARTY-NOTICES.md"],
+            contents: { ...baseContents, "package/THIRD-PARTY-NOTICES.md": Buffer.from("## fflate (0.8.4)\n") },
+          },
+        ],
+        { root, bundled: pdfBundled },
+      ),
+      ["@essman/pdf: THIRD-PARTY-NOTICES.md is missing notice for yjs"],
+    );
+    assert.deepEqual(
+      publishedProblems(
+        [
+          {
+            name: "@essman/pdf",
+            manifest: good,
+            files: [...baseFiles, "package/THIRD-PARTY-NOTICES.md"],
+            contents: {
+              ...baseContents,
+              "package/THIRD-PARTY-NOTICES.md": Buffer.from("## fflate (0.8.4)\n\n## yjs (13.6.33)\n"),
+            },
+          },
+        ],
+        { root, bundled: pdfBundled },
+      ),
+      [],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("skipped tests are counted from vitest's summary", () => {

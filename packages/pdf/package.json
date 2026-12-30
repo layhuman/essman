@@ -3,6 +3,23 @@
   "version": "0.1.0",
   "description": "Server-side PDF export (headless Chromium) and best-effort PDF import with OCR for essman.",
   "license": "(MIT OR Apache-2.0)",
+  "homepage": "https://github.com/layhuman/essman/tree/main/packages/pdf#readme",
+  "bugs": {
+    "url": "https://github.com/layhuman/essman/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/layhuman/essman.git",
+    "directory": "packages/pdf"
+  },
+  "keywords": [
+    "docx",
+    "pdf",
+    "word",
+    "ocr",
+    "playwright",
+    "essman"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.2"
@@ -13,27 +30,34 @@
     ".": "./src/index.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "publishConfig": {
+    "access": "public",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
-        "import": "./dist/index.js"
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
       }
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean && esbuild src/renderer.ts --bundle --format=iife --platform=browser --target=es2022 --outfile=dist/renderer.global.js"
+    "build": "tsup src/index.ts --format esm --dts --clean --external esbuild && esbuild src/renderer.ts --bundle --format=iife --platform=browser --target=es2022 --outfile=dist/renderer.global.js"
   },
   "dependencies": {
     "@essman/docx": "workspace:*",
     "@essman/editor": "workspace:*",
     "@essman/model": "workspace:*",
     "@essman/ooxml": "workspace:*",
-    "esbuild": "0.28.2",
     "playwright-core": "1.58.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

@@ -3,6 +3,22 @@
   "version": "0.1.0",
   "description": "Lossless DOCX import/export for essman documents.",
   "license": "(MIT OR Apache-2.0)",
+  "homepage": "https://github.com/layhuman/essman/tree/main/packages/docx#readme",
+  "bugs": {
+    "url": "https://github.com/layhuman/essman/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/layhuman/essman.git",
+    "directory": "packages/docx"
+  },
+  "keywords": [
+    "docx",
+    "word",
+    "ooxml",
+    "prosemirror",
+    "essman"
+  ],
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -10,15 +26,19 @@
     ".": "./src/index.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "publishConfig": {
+    "access": "public",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
-        "import": "./dist/index.js"
+        "import": "./dist/index.js",
+        "default": "./dist/index.js"
       }
     }
   },

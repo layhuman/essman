@@ -226,12 +226,13 @@ importers:
       '@essman/ooxml':
         specifier: workspace:*
         version: link:../ooxml
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
       playwright-core:
         specifier: 1.58.2
         version: 1.58.2
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   packages/react:
     dependencies:
