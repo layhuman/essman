@@ -28,6 +28,8 @@ const BUILD_ENTRY = "src/index.ts";
 const BUILD_OUTPUTS = ["dist/index.js", "dist/index.d.ts"];
 const BROWSER_OUTPUTS = { pdf: ["dist/renderer.global.js"] };
 const SHARED_PACKAGE = /^(@essman\/|react$)/;
+const LICENSE_FILES = ["LICENSE-MIT", "LICENSE-APACHE"];
+const NOTICES_FILE = "THIRD-PARTY-NOTICES.md";
 
 const pnpm = (...args) => ({ commands: [["pnpm", ...args]] });
 const vitest = (...paths) => pnpm("exec", "vitest", "run", ...paths);
@@ -309,12 +311,43 @@ export function packedPackages(root = ROOT) {
         const manifest = JSON.parse(
           entries.find((entry) => entry.name === "package/package.json").data.toString(),
         );
-        return { name: manifest.name, manifest, files: entries.map((entry) => entry.name) };
+        return {
+          name: manifest.name,
+          manifest,
+          files: entries.map((entry) => entry.name),
+          contents: Object.fromEntries(entries.map((entry) => [entry.name, entry.data])),
+        };
       });
   } finally {
     rmSync(destination, { recursive: true, force: true });
   }
 }
+
+export async function bundledPackages(entry) {
+  const { build } = await import("esbuild");
+  const { metafile } = await build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: "es2022",
+    metafile: true,
+    logLevel: "silent",
+  });
+  const names = new Set();
+  for (const input of Object.keys(metafile.inputs)) {
+    const posix = toPosix(input);
+    const marker = posix.lastIndexOf("/node_modules/");
+    if (marker === -1) continue;
+    const rest = posix.slice(marker + "/node_modules/".length);
+    const match = rest.match(/^((?:@[^/]+\/)?[^/]+)/);
+    if (match) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const stringsIn = (value) =>
   value == null
@@ -327,9 +360,9 @@ const stringsIn = (value) =>
 
 const pointsAtSource = (file) => file === "src" || /^src\/|\/src\//.test(file);
 
-export function publishedProblems(packed) {
+export function publishedProblems(packed, { root = ROOT, bundled = {} } = {}) {
   const problems = [];
-  for (const { name, manifest, files } of packed) {
+  for (const { name, manifest, files, contents = {} } of packed) {
     if (/workspace:/.test(JSON.stringify(manifest))) {
       problems.push(`${name}: its published manifest keeps a workspace: range`);
     }
@@ -337,12 +370,52 @@ export function publishedProblems(packed) {
       problems.push(`${name}: its published manifest points at src/`);
     }
     if (files.some((file) => file.startsWith("package/src/"))) problems.push(`${name}: its tarball contains src/`);
+    if (!files.includes("package/README.md")) problems.push(`${name}: its tarball is missing README.md`);
+    for (const license of LICENSE_FILES) {
+      const entry = `package/${license}`;
+      if (!files.includes(entry)) {
+        problems.push(`${name}: its tarball is missing ${license}`);
+        continue;
+      }
+      const rootLicense = path.join(root, license);
+      if (existsSync(rootLicense) && entry in contents) {
+        const expected = readFileSync(rootLicense);
+        const actual = Buffer.from(contents[entry]);
+        if (!actual.equals(expected)) {
+          problems.push(`${name}: its tarball ${license} differs from the root ${license}`);
+        }
+      }
+    }
+    const libraries = bundled[name];
+    if (libraries) {
+      const entry = `package/${NOTICES_FILE}`;
+      if (!files.includes(entry)) {
+        problems.push(`${name}: its tarball is missing ${NOTICES_FILE}`);
+      } else if (entry in contents) {
+        const text = Buffer.from(contents[entry]).toString("utf8");
+        for (const library of libraries) {
+          if (!new RegExp(`^##\\s+${escapeRegExp(library)}(?:\\s|$)`, "m").test(text)) {
+            problems.push(`${name}: ${NOTICES_FILE} is missing notice for ${library}`);
+          }
+        }
+      }
+    }
   }
   return problems;
 }
 
 export async function buildProblems(root = ROOT) {
-  return [...(await builtProblems(root)), ...publishedProblems(packedPackages(root))];
+  const bundled = {};
+  for (const [name, outputs] of Object.entries(BROWSER_OUTPUTS)) {
+    const manifest = path.join(root, "packages", name, "package.json");
+    if (!existsSync(manifest)) continue;
+    const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+    const entry = path.join(root, "packages", name, "src/renderer.ts");
+    if (outputs.includes("dist/renderer.global.js") && existsSync(entry)) {
+      bundled[pkg.name] = await bundledPackages(entry);
+    }
+  }
+  return [...(await builtProblems(root)), ...publishedProblems(packedPackages(root), { root, bundled })];
 }
 
 function walkFiles(directory, ignored = IGNORED_DIRECTORIES) {

@@ -7,10 +7,10 @@ to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
 tracked changes, fields, content controls and everything else in the file
 survive editing, and real-time collaboration comes built in.
 
-> Status: **early development (phase 4 of 5)**. The core model, lossless
-> DOCX round-tripping, the editor, collaboration, pagination, legal drafting
-> tools, PDF export and best-effort PDF import work today. Integrations are
-> next. See the [roadmap](#roadmap).
+> Status: **all 5 roadmap phases done (early release, `0.1.0`)**. The core
+> model, lossless DOCX round-tripping, the editor, collaboration, pagination,
+> legal drafting tools, PDF export, best-effort PDF import and the reference
+> server work today. See the [roadmap](#roadmap).
 
 ## Why another editor?
 
@@ -66,6 +66,17 @@ essman takes a different approach:
 | [`@essman/pdf`](packages/pdf) | Server-side PDF export in headless Chromium and best-effort PDF import (with OCR) |
 
 ## Quick start
+
+Install the packages you need from npm (ESM only):
+
+```bash
+npm install @essman/react react   # React component, toolbar and editor
+npm install @essman/editor        # framework-agnostic editor
+npm install @essman/docx          # DOCX import/export (Node and browser)
+npm install @essman/pdf           # server-side PDF export and PDF import
+```
+
+Or run this repository locally:
 
 ```bash
 pnpm install

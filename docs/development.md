@@ -74,3 +74,17 @@ Put `.docx` files under `fixtures/private/` (subfolders work; git-ignored). The 
 - **`.js` files appear in `packages/*/src`:** `tsc -b` emits. Use `pnpm typecheck`.
 - **`pnpm install` fails with `ERR_PNPM_IGNORED_BUILDS`:** pnpm runs a dependency's build script only once it is allowed in `pnpm-workspace.yaml` (`allowBuilds`). `esbuild` is allowed; allow a new one with `pnpm approve-builds <package>`.
 - **A page printed smaller than its text expects, or at the wrong page size (`prints each section at its own page size and orientation`):** Chromium 1208 (the build playwright-core 1.58.2 pins) shrinks the whole print when the stack is wider than the first page, and misnames page boxes of a fixed-height container. `print.ts` hides the overflow (`overflow-x:hidden` on `html,body`) and prints the one stack with `stampRuns`; if this test fails again with the first word at about 55.6pt instead of 72pt, the overflow rule has stopped working on the Chromium in use.
+
+## 5. Publishing
+
+The six packages under `packages/` are published together under the `@essman` scope (ESM only, dual-licensed MIT or Apache-2.0):
+
+1. From a clean `main`, run `pnpm verify --all` and confirm it passes with no `NOT RUN` lines.
+2. Publish the packages:
+
+   ```bash
+   pnpm -r --filter "./packages/**" publish
+   ```
+
+   Publishing requires two-factor authentication.
+3. Tag the released commit with `v<version>` (for example, `v0.1.0`) and push the tag.
