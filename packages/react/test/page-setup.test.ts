@@ -24,6 +24,12 @@ const TWO_SECTIONS = [
   `<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="1080" w:bottom="1440" w:left="2160" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t xml:space="preserve">First section words.</w:t></w:r></w:p>`,
   P("Second section words."),
 ].join("");
+// Section 0: Letter landscape.
+// Section 1: Letter portrait (from buildDocx).
+const MIXED_ORIENTATIONS = [
+  `<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t xml:space="preserve">Landscape section.</w:t></w:r></w:p>`,
+  P("Portrait section."),
+].join("");
 
 describe("PageSetup helpers", () => {
   it("formats and parses inches", () => {
@@ -386,6 +392,38 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
     expect(s1.marginTopPt).toBeCloseTo(72, 0.5);
     expect(s0.marginRightPt).toBeCloseTo(54, 0.5);
     expect(s1.marginRightPt).toBeCloseTo(72, 0.5);
+  }, 30_000);
+
+  it("keeps each section's orientation when applying a paper size to the whole document", async () => {
+    await mount({ body: MIXED_ORIENTATIONS });
+    await placeCursorIn("Portrait");
+    await pageSetupButton().click();
+    await form().getByLabel("Paper size").selectOption("a4");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    const s0 = await pageSetup(0);
+    const s1 = await pageSetup(1);
+    expect(s0.orientation).toBe("landscape");
+    expect(s0.widthPt).toBeCloseTo(841.9, 0.5);
+    expect(s0.heightPt).toBeCloseTo(595.3, 0.5);
+    expect(s1.orientation).toBe("portrait");
+    expect(s1.widthPt).toBeCloseTo(595.3, 0.5);
+    expect(s1.heightPt).toBeCloseTo(841.9, 0.5);
+
+    // Same when the panel is opened from the landscape section.
+    await placeCursorIn("Landscape");
+    await pageSetupButton().click();
+    await form().getByLabel("Paper size").selectOption("legal");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    const s0Legal = await pageSetup(0);
+    const s1Legal = await pageSetup(1);
+    expect(s0Legal.orientation).toBe("landscape");
+    expect(s0Legal.widthPt).toBeCloseTo(1008, 0.5);
+    expect(s0Legal.heightPt).toBeCloseTo(612, 0.5);
+    expect(s1Legal.orientation).toBe("portrait");
+    expect(s1Legal.widthPt).toBeCloseTo(612, 0.5);
+    expect(s1Legal.heightPt).toBeCloseTo(1008, 0.5);
   }, 30_000);
 
   it("keeps the panel open with a refusal message when limits are violated or a field is empty", async () => {
