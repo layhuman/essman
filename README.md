@@ -161,7 +161,7 @@ New), or lines will break differently from Word.
 
 `@essman/pdf` also provides best-effort PDF → DOCX import using Poppler
 (`poppler-utils`). A scanned page becomes a picture of the page, so that it
-looks as it did. To get its text instead, ask for OCR, by a custom
+looks as it did; so does a page with only drawings. To get its text instead, ask for OCR, by a custom
 `OcrProvider` or an installed `tesseract`:
 
 ```ts
@@ -174,8 +174,10 @@ const { docx, ocrPages, warnings } = await pdfToDocx(readFileSync("scan.pdf"), {
 ```
 
 The result is a starting point for editing, not a copy of the PDF. Not
-imported today: pictures and drawings on pages with text are left out, links inside the document
-keep their text but lose their target, headers, footers and page numbers become
+imported today: pictures and drawings on pages with text are left out (a
+warning names pages where that is most of the page), the invisible text that
+scanning software adds is not used, text outside a page's crop box is kept,
+links inside the document keep their text but lose their target, headers, footers and page numbers become
 body text, and text set in columns may come out as a table. Pages larger than
 Word's 22 inches are reduced to that. Always compare the result with the PDF.
 

@@ -1,8 +1,8 @@
 /**
  * Best-effort PDF import: reconstructs an editable OOXML `.docx` package
  * (paragraphs, headings, inline styles, lists, tables, safe links, and
- * per-section page sizes) from a PDF. Scanned pages become pictures of the
- * page, or text if OCR is asked for.
+ * per-section page sizes) from a PDF. Pages without text of their own, such as
+ * scans, become pictures of the page, or text if OCR is asked for.
  *
  * Uses Poppler (`pdftohtml` / `pdftoppm`) for extraction and rasterization,
  * and either a caller-supplied `OcrProvider` or Tesseract (`tesseractOcr`) for
@@ -51,6 +51,8 @@ const DEFAULT_MAX_SCANNED_PAGES = 200;
 /** Resolution of the pictures that stand for scanned pages, and the most pixels one may have. */
 const SCAN_DPI = 150;
 const MAX_SCAN_PIXELS = 10_000_000;
+/** Below this, text on a page that an image covers is a stamp or a fax header, and not the page's own. */
+const STAMP_CHARS = 300;
 /** Most bytes of such pictures in one document. */
 const MAX_SCAN_BYTES = 100 * 1024 * 1024;
 /**
@@ -140,8 +142,8 @@ export interface PdfImportOptions {
   /**
    * When to run OCR:
    * - `"off"` (default): never. A scanned page becomes a picture of the page.
-   * - `"auto"`: on pages with fewer than `ocrMinChars` extracted characters. A
-   *   scanned page that OCR cannot read becomes a picture.
+   * - `"auto"`: on scanned pages, and on others with fewer than `ocrMinChars`
+   *   characters. A scanned page that OCR cannot read becomes a picture.
    * - `"always"`: on every page (ignores the embedded text layer).
    */
   ocr?: "auto" | "always" | "off";
@@ -218,11 +220,15 @@ class SizeGuard {
   constructor(private readonly maxRuns = DEFAULT_MAX_TEXT_PIECES) {}
 
   add(spans: ExtractedSpan[], pages = 0): void {
+    let chars = 0;
+    for (const s of spans) for (const r of s.runs) chars += r.text.length;
+    this.count(pages, spans.reduce((n, s) => n + s.runs.length, 0), chars);
+  }
+
+  count(pages: number, runs: number, chars: number): void {
     this.pages += pages;
-    for (const s of spans) {
-      this.runs += s.runs.length;
-      for (const r of s.runs) this.chars += r.text.length;
-    }
+    this.runs += runs;
+    this.chars += chars;
     if (this.pages > MAX_PAGES || this.runs > this.maxRuns || this.chars > MAX_CHARS) {
       throw new Error(`The PDF is too large to import: more than ${MAX_PAGES} pages, ${this.maxRuns} pieces of text (maxTextPieces) or ${MAX_CHARS} characters.`);
     }
@@ -443,7 +449,7 @@ export function parsePdftohtmlXml(xml: string, maxTextPieces?: number): Extracte
       }
 
       const spec = fonts.get(ta.font ?? "");
-      const runs = parseInlineRuns(inner, spec);
+      const runs = parseInlineRuns(inner, spec, guard);
       if (!runs.some((r) => r.text.length > 0)) continue;
       const span: ExtractedSpan = {
         top: finiteOr(ta.top, 0),
@@ -452,11 +458,10 @@ export function parsePdftohtmlXml(xml: string, maxTextPieces?: number): Extracte
         height: finiteOr(ta.height, spec?.sizePt ?? 11, 1),
         runs,
       };
-      guard.add([span]);
       spans.push(span);
     }
 
-    guard.add([], 1);
+    guard.count(1, 0, 0);
     pages.push({ number: pageNum, widthPt, heightPt, spans });
   }
 
@@ -464,7 +469,7 @@ export function parsePdftohtmlXml(xml: string, maxTextPieces?: number): Extracte
 }
 
 /** Parse inline `<b>`, `<i>`, `<a href="...">`, and text inside a `<text>` node. */
-function parseInlineRuns(inner: string, spec: FontSpec | undefined): ExtractedRun[] {
+function parseInlineRuns(inner: string, spec: FontSpec | undefined, guard: SizeGuard): ExtractedRun[] {
   const runs: ExtractedRun[] = [];
   let boldDepth = 0;
   let italicDepth = 0;
@@ -496,7 +501,10 @@ function parseInlineRuns(inner: string, spec: FontSpec | undefined): ExtractedRu
       prev.href === run.href
     ) {
       prev.text += run.text;
+      guard.count(0, 0, text.length);
     } else {
+      // Counted here and not afterwards: one line can hold millions of runs.
+      guard.count(0, 1, text.length);
       runs.push(run);
     }
   };
@@ -682,30 +690,31 @@ function dpiFor(page: ExtractedPage, wanted: number, maxPixels: number): number 
   return Math.floor(Math.min(wanted, most));
 }
 
+/** A page as an image, and its size: that of the part a PDF viewer shows (the CropBox). */
 async function rasterizePage(
   pdfPath: string,
   page: ExtractedPage,
   dpi: number,
-  format: "png" | "jpeg",
+  format: "png" | "jpeg" | "gray",
   pdftoppmPath: string,
   timeout: number,
-): Promise<Uint8Array> {
+): Promise<{ image: Buffer; widthPt: number; heightPt: number }> {
   const dir = await mkdtemp(join(tmpdir(), "essman-ppm-"));
   try {
     const outPrefix = join(dir, "page");
     const n = String(page.number);
     await execFileAsync(
       pdftoppmPath,
-      [`-${format}`, "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
+      [`-${format}`, "-cropbox", "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
       { timeout, maxBuffer: MAX_BUFFER },
     );
-    const image = await readFile(`${outPrefix}.${format === "png" ? "png" : "jpg"}`);
+    const image = await readFile(`${outPrefix}.${{ png: "png", jpeg: "jpg", gray: "pgm" }[format]}`);
     // pdftoppm can fail to allocate the image, write a 1 x 1 one and still exit with 0.
-    const { width, height } = format === "png" ? pngSize(image) : jpegSize(image);
-    if (Math.max(width, height) < Math.floor((Math.max(page.widthPt, page.heightPt) * dpi) / 72 / 2)) {
-      throw new Error("pdftoppm did not produce an image of the page");
-    }
-    return new Uint8Array(image);
+    const { width, height } = { png: pngSize, jpeg: jpegSize, gray: pgmSize }[format](image);
+    if (Math.max(width, height) <= 1) throw new Error("pdftoppm did not produce an image of the page");
+    // The image is rounded to whole pixels; without a crop, the page's own size is exact.
+    const size = (px: number, own: number) => (Math.abs((px * 72) / dpi - own) <= 144 / dpi ? own : (px * 72) / dpi);
+    return { image, widthPt: size(width, page.widthPt), heightPt: size(height, page.heightPt) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -713,6 +722,31 @@ async function rasterizePage(
 
 function pngSize(b: Buffer): { width: number; height: number } {
   return b.length >= 24 && b.readUInt32BE(0) === 0x89504e47 ? { width: b.readUInt32BE(16), height: b.readUInt32BE(20) } : { width: 0, height: 0 };
+}
+
+const PGM_HEADER = /^P5\s+(\d+)\s+(\d+)\s+255\s/;
+
+function pgmSize(b: Buffer): { width: number; height: number } {
+  const m = PGM_HEADER.exec(b.toString("latin1", 0, 64));
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 0, height: 0 };
+}
+
+/** Whether a page shows anything beside its text, by a small gray image of it. */
+async function hasDrawing(pdfPath: string, page: ExtractedPage, pdftoppmPath: string, timeout: number): Promise<boolean> {
+  const dpi = dpiFor(page, 36, 1_000_000);
+  const { image } = await rasterizePage(pdfPath, page, dpi, "gray", pdftoppmPath, timeout);
+  const { width } = pgmSize(image);
+  const pixels = image.subarray(PGM_HEADER.exec(image.toString("latin1", 0, 64))![0].length);
+  const scale = dpi / 72;
+  const text = page.spans.map((s) => ({
+    left: (s.left - 4) * scale, right: (s.left + s.width + 4) * scale,
+    top: (s.top - 4) * scale, bottom: (s.top + s.height + 4) * scale,
+  }));
+  return pixels.some((v, i) => {
+    if (v === pixels[0]) return false;
+    const [x, y] = [i % width, Math.floor(i / width)];
+    return !text.some((t) => x >= t.left - 1 && x <= t.right && y >= t.top - 1 && y <= t.bottom);
+  });
 }
 
 function jpegSize(b: Buffer): { width: number; height: number } {
@@ -1315,6 +1349,19 @@ function estimatePageMargins(lines: VisualLine[], pageWidthPt: number, pageHeigh
   return { leftPt, rightPt, topPt, bottomPt };
 }
 
+const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii", "xiv", "xv", "xvi", "xvii", "xviii", "xix", "xx"];
+
+/** Whether `next` starts with the number after the one that `text` starts with, such as "1.2" after "1.1" or "(b)" after "(a)". */
+function numberFollows(text: string, next: string): boolean {
+  const parse = (s: string) => /^(\(?(?:\d+\.)*)(\d{1,4}|[a-z]{1,5}|[A-Z])([.)]?)\s/.exec(s);
+  const [a, b] = [parse(text), parse(next)];
+  if (!a || !b || a[1] !== b[1] || a[3] !== b[3] || !(a[1] || a[3])) return false;
+  const [from, to] = [a[2]!, b[2]!];
+  if (/^\d/.test(from)) return Number(to) === Number(from) + 1;
+  if (ROMAN.includes(from) && ROMAN.indexOf(to) === ROMAN.indexOf(from) + 1) return true;
+  return from.length === 1 && to.length === 1 && to.charCodeAt(0) === from.charCodeAt(0) + 1;
+}
+
 function reconstructPageBlocks(
   page: ExtractedPage,
   lines: VisualLine[],
@@ -1368,6 +1415,8 @@ function reconstructPageBlocks(
       if (Math.abs(cur.fontSizePt - prev.fontSizePt) > Math.max(1.2, prev.fontSizePt * 0.12)) break;
       // New list item -> new paragraph.
       if (detectListPrefix(cur.text)) break;
+      // Also one whose number stays text: "1.2" after "1.1", "(b)" after "(a)".
+      if (Math.abs(cur.left - first.left) <= 2 && numberFollows(first.text, cur.text)) break;
       // Heading lines only merge if both are same heading size & centered/short (at most 2 lines).
       if (firstHeading && paraLines.length >= 2) break;
       // Short previous line indicates intentional line/paragraph break (unless heading).
@@ -1490,7 +1539,7 @@ function lineJoin(before: string, after: string, words: Set<string>): "space" | 
   if (before.endsWith("\u00AD")) return "drop hyphen";
   const start = /([\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*)-$/u.exec(before.slice(-64))?.[1];
   const end = /^[\p{L}\p{N}]+/u.exec(after.slice(0, 64))?.[0];
-  if (!start || !end) return "space";
+  if (!start || !end || /^(?:and|or|to)$/.test(end)) return "space"; // "pre- and post-closing"
   const divided = /\p{L}$/u.test(start) && /^\p{Ll}/u.test(end) &&
     words.has((start + end).toLowerCase()) && !words.has(`${start}-${end}`.toLowerCase());
   return divided ? "drop hyphen" : "none";
@@ -1594,10 +1643,10 @@ function buildParagraphChildren(
 }
 
 /** A paragraph holding a picture that covers its page, behind the text. */
-function buildPagePicture(rId: string, id: number, page: ExtractedPage, text: string): XElement {
+function buildPagePicture(rId: string, id: number, page: ExtractedPage, size: { width: number; height: number }, text: string): XElement {
   const NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
   const NS_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture";
-  const extent = { cx: String(Math.round(page.widthPt * 12700)), cy: String(Math.round(page.heightPt * 12700)) };
+  const extent = { cx: String(Math.round(size.width * 12700)), cy: String(Math.round(size.height * 12700)) };
   const name = `Page ${page.number}`;
   const at = (n: string) => el(n, { relativeFrom: "page" }, [el("wp:posOffset", null, ["0"])]);
   const anchor = el(
@@ -1609,7 +1658,7 @@ function buildPagePicture(rId: string, id: number, page: ExtractedPage, text: st
       at("wp:positionV"),
       el("wp:extent", extent),
       el("wp:wrapNone"),
-      el("wp:docPr", { id: String(id), name, descr: `Scanned page ${page.number}${text ? `: ${text}` : ""}` }),
+      el("wp:docPr", { id: String(id), name, descr: `Page ${page.number}${text ? `: ${text}` : ""}` }),
       el("wp:cNvGraphicFramePr", null, [el("a:graphicFrameLocks", { "xmlns:a": NS_A, noChangeAspect: "1" })]),
       el("a:graphic", { "xmlns:a": NS_A }, [
         el("a:graphicData", { uri: NS_PIC }, [
@@ -1633,10 +1682,20 @@ function buildPagePicture(rId: string, id: number, page: ExtractedPage, text: st
  */
 export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPieces?: number): OpcPackage {
   const side = (pt: number, fallback: number) => (Number.isFinite(pt) ? Math.max(36, Math.min(MAX_PAGE_PT, pt)) : fallback);
+  // A page larger than Word allows is scaled as a whole, or its picture would be distorted.
+  const pictureSize = (w: number, h: number) => {
+    if (!(w > 0 && h > 0 && w + h < Infinity)) return { widthPt: 612, heightPt: 792 };
+    const scale = Math.min(1, MAX_PAGE_PT / Math.max(w, h));
+    return { widthPt: w * scale, heightPt: h * scale };
+  };
   const guard = new SizeGuard(maxTextPieces);
   for (const p of extracted) guard.add(p.spans, 1);
   const pages = extracted.map((p) => ({
     ...p,
+    ...(p.picture ? pictureSize(p.widthPt, p.heightPt) : {}),
+  })).map((p) => ({
+    ...p,
+    pictureSize: { width: p.widthPt, height: p.heightPt },
     widthPt: side(p.widthPt, 612),
     heightPt: side(p.heightPt, 792),
     // The picture shows the page's text already; it becomes the picture's description.
@@ -1723,7 +1782,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       const n = pIdx + 1;
       pkg.setBytes(`word/media/page${n}.jpeg`, page.picture);
       newRels.push(el("Relationship", { Id: `rIdPage${n}`, Type: REL_TYPES.image, Target: `media/page${n}.jpeg` }));
-      bodyChildren.push(buildPagePicture(`rIdPage${n}`, n, page, page.pictureText));
+      bodyChildren.push(buildPagePicture(`rIdPage${n}`, n, page, page.pictureSize, page.pictureText));
     }
 
     for (let bi = 0; bi < blocks.length; bi++) {
@@ -1868,12 +1927,22 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     const ocrPages: number[] = [];
 
     const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 2).join(" ").slice(0, 300);
-    const hasText = (p: ExtractedPage) => p.spans.reduce((n, s) => n + spanText(s).replace(/\s+/g, "").length, 0) >= ocrMinChars;
-    const withoutText = pages.filter((p) => !hasText(p));
+    const chars = (p: ExtractedPage) => p.spans.reduce((n, s) => n + spanText(s).replace(/\s+/g, "").length, 0);
+
+    let covered = new Set<number>();
+    try {
+      const { stdout } = await execFileAsync(opts.pdfimagesPath ?? "pdfimages", ["-list", "--", pdfPath], { encoding: "utf8", timeout, maxBuffer: MAX_BUFFER / 4 });
+      covered = parseImagePages(stdout, pages);
+    } catch (e) {
+      warnings.push(`The pages were not checked for scans: ${reasonOf(e)}`);
+    }
+    // Decided before OCR replaces the text.
+    const scans = new Set(pages.filter((p) => covered.has(p.number) && chars(p) < Math.max(ocrMinChars, STAMP_CHARS)));
+    const unreadable = pages.filter((p) => scans.has(p) || chars(p) < ocrMinChars);
 
     // 1. OCR, if the caller asked for it.
     const read = new Set<ExtractedPage>();
-    const targets = ocrMode === "always" ? pages : ocrMode === "auto" ? withoutText : [];
+    const targets = ocrMode === "always" ? pages : ocrMode === "auto" ? unreadable : [];
     let provider = opts.ocrProvider;
     if (targets.length && !provider) {
       const tessBin = opts.tesseractPath ?? "tesseract";
@@ -1892,12 +1961,12 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
       for (const page of targets.slice(0, maxScannedPages)) {
         try {
           const dpi = dpiFor(page, ocrDpi, MAX_OCR_PIXELS);
-          const png = await rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, timeout);
-          const info: OcrPageInfo = { page: page.number, widthPt: page.widthPt, heightPt: page.heightPt, dpi };
-          const spans = ocrResultToSpans(await provider(png, info), info);
+          const { image, ...size } = await rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, timeout);
+          const info: OcrPageInfo = { page: page.number, ...size, dpi };
+          const spans = ocrResultToSpans(await provider(new Uint8Array(image), info), info);
           // What little text the page has is better than none.
           if (spans.some((s) => spanText(s).trim())) read.add(page);
-          if (ocrMode === "always" || read.has(page)) page.spans = spans;
+          if (ocrMode === "always" || read.has(page)) Object.assign(page, size, { spans });
           ocrPages.push(page.number);
         } catch (e) {
           if (ocrMode === "always") throw new Error(`OCR failed on page ${page.number}: ${reasonOf(e)}`, { cause: e });
@@ -1907,33 +1976,35 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
       }
     }
 
-    // 2. Scans that are still without text are shown as they are.
+    // 2. What is still without text is shown as it is: scans, and pages with
+    // nothing but drawings, such as text turned into outlines.
     const picturePages: number[] = [];
-    const unread = ocrMode === "always" ? [] : withoutText.filter((p) => !read.has(p));
-    if (unread.length) {
-      let scans: ExtractedPage[] = [];
-      try {
-        const { stdout } = await execFileAsync(opts.pdfimagesPath ?? "pdfimages", ["-list", "--", pdfPath], { encoding: "utf8", timeout, maxBuffer: MAX_BUFFER });
-        const imagePages = parseImagePages(stdout, unread);
-        scans = unread.filter((p) => imagePages.has(p.number));
-      } catch (e) {
-        warnings.push(`Pages without text were not checked for scans: ${reasonOf(e)}`);
+    const unread = ocrMode === "always" ? [] : unreadable.filter((p) => !read.has(p));
+    let bytes = 0;
+    for (const [i, page] of unread.entries()) {
+      if (i >= maxScannedPages || bytes > MAX_SCAN_BYTES) {
+        const left = unread.slice(i).map((p) => p.number);
+        warnings.push(`Did not render ${left.length} page(s) without text, from page ${left[0]} on: too many or too large (maxScannedPages).`);
+        break;
       }
-      let bytes = 0;
-      for (const page of scans) {
-        if (picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES) {
-          warnings.push(`Left out ${scans.length - scans.indexOf(page)} scanned page(s) from page ${page.number} on: too many or too large (maxScannedPages).`);
-          break;
+      try {
+        if (!scans.has(page)) {
+          if (!(await hasDrawing(pdfPath, page, pdftoppmPath, timeout))) continue; // blank, or only its few words
+          if (chars(page)) {
+            warnings.push(`Page ${page.number} has little text; its pictures and drawings were left out.`);
+            continue;
+          }
         }
-        try {
-          page.picture = await rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout);
-          bytes += page.picture.length;
-          picturePages.push(page.number);
-        } catch (e) {
-          warnings.push(`Scanned page ${page.number} was left out: ${reasonOf(e)}`);
-        }
+        const { image, ...size } = await rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout);
+        Object.assign(page, size, { picture: new Uint8Array(image) });
+        bytes += image.length;
+        picturePages.push(page.number);
+      } catch (e) {
+        warnings.push(`Page ${page.number} could not be shown as a picture: ${reasonOf(e)}`);
       }
     }
+    const behindText = pages.filter((p) => covered.has(p.number) && !scans.has(p) && ocrMode !== "always").map((p) => p.number);
+    if (behindText.length) warnings.push(`Left out the picture behind the text of page(s) ${behindText.slice(0, 20).join(", ")}${behindText.length > 20 ? ", ..." : ""}.`);
 
     const pkg = reconstructDocxFromPages(pages, opts.maxTextPieces);
     return { docx: pkg.toZip(), pages: pages.length, ocrPages, picturePages, warnings };

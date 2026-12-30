@@ -544,6 +544,7 @@ describe("PDF import unit helpers", () => {
     expect(join("Notice of 30-", "day periods")).toBe("Normal: Notice of 30-day periods");
     expect(join("The Anglo-", "American rule")).toBe("Normal: The Anglo-American rule");
     expect(join("A pause -", "and more")).toBe("Normal: A pause - and more");
+    expect(join("All pre-", "and post-closing steps")).toBe("Normal: All pre- and post-closing steps");
     expect(join("This agree-", "ment is made", "Another Agreement")).toBe("Normal: This agreement is made");
     expect(join("This agree\u00AD", "ment is made")).toBe("Normal: This agreement is made");
     // Both forms are used elsewhere, so nothing tells which one this is.
@@ -560,10 +561,25 @@ describe("PDF import unit helpers", () => {
     expect(reconstructDocxFromPages(pages).getText("word/document.xml")).toContain('<w:ind w:left="720" w:hanging="720"/>');
   });
 
+  it("starts a paragraph at the next number of a clause, but not at a reference in a wrapped line", () => {
+    const wide = { width: 468 };
+    const lines = (...texts: string[]) => outline([page(texts.map((t, i) => line(72 + i * 13, t, wide)))]);
+    for (const [a, b] of [["1.1", "1.2"], ["(a)", "(b)"], ["(iv)", "(v)"], ["(h)", "(i)"], ["2.3.9", "2.3.10"]]) {
+      expect(lines(`${a} The first`, `${b} The second`)).toEqual([`Normal: ${a} The first`, `Normal: ${b} The second`]);
+    }
+    expect(lines("2.1 Subject to clause", "1.1 of this deed")).toEqual(["Normal: 2.1 Subject to clause 1.1 of this deed"]);
+    expect(lines("Notice is given within", "30 days")).toEqual(["Normal: Notice is given within 30 days"]);
+  });
+
   it("refuses a PDF that would not fit in memory, and does not multiply table cells", () => {
     const many = Array.from({ length: 50_001 }, () => '<text top="1" left="1" width="1" height="1" font="0">x</text>').join("");
     expect(() => parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`)).toThrow(/too large to import/);
     expect(parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`, 60_000)[0]!.spans).toHaveLength(50_001);
+    // One line of millions of pieces is refused while it is read, not after it.
+    const parts = "<b>x</b>y".repeat(3_000_000);
+    const before = process.memoryUsage().heapUsed;
+    expect(() => parsePdftohtmlXml(`<page number="1" width="612" height="792"><text top="1" left="1" width="1" height="1" font="0">${parts}</text></page>`)).toThrow(/too large to import/);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(200 * 1024 * 1024);
     expect(() => parsePdftohtmlXml('<page number="1" width="612" height="792"/>'.repeat(5001))).toThrow(/too large to import/);
     expect(() => reconstructDocxFromPages([page([line(72, "x".repeat(5_000_001))])])).toThrow(/too large to import/);
     // A first row of 63 columns, and thousands of rows with two.
@@ -634,9 +650,26 @@ describe("PDF import unit helpers", () => {
     await expect(pdfToDocx(pdf, { ocr: "always", ocrDpi: 72, ocrProvider })).rejects.toThrow("OCR failed on page 1: no language pack");
   }, 60_000);
 
-  /** A PDF with one page per entry: "scan" is one image over the page, "logo" a small image and some text. */
-  const pdfWithImages = (kinds: ("scan" | "logo")[]) => {
+  /** A PDF with one page per entry; `box` is what stands in its page dictionary. */
+  const pdfWithImages = (kinds: ("scan" | "stamped" | "background" | "searchable" | "logo" | "title" | "drawing" | "blank")[], box = "/MediaBox[0 0 612 792]") => {
     const text = "BT /F 12 Tf 72 600 Td (Exhibit A) Tj ET";
+    const image = "q 612 0 0 792 0 0 cm /I Do Q";
+    const contents = {
+      /** One image over the page. */
+      scan: image,
+      /** The same, with the mark of a signing service. */
+      stamped: `${image} BT /F 8 Tf 20 780 Td (Envelope ID: 1234-5678-ABCD-EF01) Tj ET`,
+      /** The same, behind a page of text. */
+      background: `${image} BT /F 10 Tf 72 700 Td 14 TL ${"(A line of the text that this page really has.) Tj T* ".repeat(12)} ET`,
+      /** The same, with the invisible text that scanning software adds. */
+      searchable: `${image} BT 3 Tr /F 10 Tf 72 700 Td (Recognized) Tj ET`,
+      /** A small image and some text. */
+      logo: `q 60 0 0 60 72 700 cm /I Do Q ${text}`,
+      title: text,
+      /** Lines only, such as text that was turned into outlines. */
+      drawing: "72 700 m 300 640 l 400 700 l 2 w S",
+      blank: "",
+    };
     const obj = (body: string) => `${body}endobj\n`;
     const stream = (dict: string, data: string) => obj(`<<${dict}/Length ${data.length}>>stream\n${data}\nendstream `);
     const bodies = [
@@ -645,8 +678,8 @@ describe("PDF import unit helpers", () => {
       stream("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode", "00FF FF00>"),
       obj("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
       ...kinds.flatMap((kind, i) => [
-        obj(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents ${6 + i * 2} 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>`),
-        stream("", kind === "scan" ? "q 612 0 0 792 0 0 cm /I Do Q" : `q 60 0 0 60 72 700 cm /I Do Q ${text}`),
+        obj(`<</Type/Page/Parent 2 0 R${box}/Contents ${6 + i * 2} 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>`),
+        stream("", contents[kind]),
       ]),
     ];
     return new TextEncoder().encode(`%PDF-1.4\n${bodies.map((b, i) => `${i + 1} 0 obj${b}`).join("")}trailer<</Root 1 0 R>>\n`);
@@ -655,7 +688,8 @@ describe("PDF import unit helpers", () => {
   it.skipIf(!hasPdftotext())("shows a scanned page as a picture that fills its page, and keeps the few words of other pages as text", async () => {
     const pdf = pdfWithImages(["logo", "scan", "scan", "logo"]);
     const res = await importPdf(pdf);
-    expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [], warnings: [] });
+    expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [] });
+    expect(res.warnings).toEqual([1, 4].map((n) => `Page ${n} has little text; its pictures and drawings were left out.`));
     expect(res.doc.textContent).toBe("Exhibit AExhibit A");
     const xml = res.pkg.getText("word/document.xml")!;
     // 612 x 792 pt, from the corner of the page.
@@ -684,7 +718,30 @@ describe("PDF import unit helpers", () => {
     expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
     expect(importDocx(res.docx).doc.textContent).toBe("Read");
     const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
-    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out 2 scanned page(s) from page 2")] });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Did not render 2 page(s) without text, from page 2")] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows every page that its text does not stand for as a picture, or says what was left out", async () => {
+    const res = await importPdf(pdfWithImages(["stamped", "background", "searchable", "title", "drawing", "blank"]));
+    expect(res.picturePages).toEqual([1, 3, 5]);
+    expect(res.warnings).toEqual(["Left out the picture behind the text of page(s) 2."]);
+    expect(res.doc.textContent).toMatch(/^(A line of the text that this page really has\.\s*){12}Exhibit A$/);
+    // The stamp is in the picture, and in its description.
+    expect(res.pkg.getText("word/document.xml")).toContain('descr="Page 1: Envelope ID: 1234-5678-ABCD-EF01"');
+    const read = await pdfToDocx(pdfWithImages(["stamped"]), { ocr: "auto", ocrDpi: 72, ocrProvider: () => "All of it" });
+    expect(importDocx(read.docx).doc.textContent).toBe("All of it");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps the proportions of a scan larger than Word allows, and shows only the part of a page that a viewer shows", async () => {
+    const xmlOf = async (box: string) => (await importPdf(pdfWithImages(["scan"], box))).pkg.getText("word/document.xml")!;
+    const huge = reconstructDocxFromPages([{ number: 1, widthPt: 3168, heightPt: 2112, spans: [], picture: new Uint8Array([1]) }]).getText("word/document.xml")!;
+    expect(huge).toContain('<wp:extent cx="20116800" cy="13411200"/>');
+    expect(huge).toContain('<w:pgSz w:w="31680" w:h="21120" w:orient="landscape"/>');
+    const cropped = await xmlOf("/MediaBox[0 0 612 792]/CropBox[100 100 400 500]");
+    const [w, h] = /<w:pgSz w:w="(\d+)" w:h="(\d+)"/.exec(cropped)!.slice(1).map((n) => Number(n) / 20) as [number, number];
+    // To the pixel, at 150 dpi.
+    expect(Math.abs(w - 300)).toBeLessThan(0.5);
+    expect(Math.abs(h - 400)).toBeLessThan(0.5);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("ignores formatting of the wrong type from an OCR provider, and reads very low pages", async () => {

@@ -346,15 +346,19 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
 (`safeLinkTarget`) and per-section page sizes, writing a standard lossless
 `.docx` package (`blankDocx` + `setProp`).
 
-- **A scanned page looks as it did.** A page with hardly any text, at least
-  half covered by images (`pdfimages -list`), becomes a JPEG of the whole page,
-  behind the text of a section of its own. OCR runs only on request: `ocr` is
+- **A page without text of its own looks as it did.** That is a page at least
+  half covered by images (`pdfimages -list`) with no more text than a stamp or
+  fax header, or one with drawings and no text. It becomes a JPEG of what a
+  viewer shows of the page (its crop box), behind the text of a section of its
+  own. A warning names a page whose text is kept without the picture behind it.
+  OCR runs only on request: `ocr` is
   `"off"` by default. With `"auto"`, pages without text are rendered with
   `pdftoppm` and go to the caller's `OcrProvider` or to `tesseractOcr()`, and a
   scan it cannot read becomes a picture; with `"always"`, every page is read
   and a failure ends the import.
-- **Text is never guessed away.** A hyphen at a line's end stays, unless the
-  document has the word elsewhere in one piece and nowhere with the hyphen.
+- **A hyphen at a line's end stays**, unless the document has the word elsewhere
+  in one piece and nowhere with the hyphen. That is still a guess: "re-" and
+  "sign" become "resign" if that word is used elsewhere.
 - **Numbers are never changed.** A numbered paragraph becomes a list item only
   where the list prints the same number: it continues the last list, or starts
   one at its own number if the next one follows on. Otherwise the number stays
