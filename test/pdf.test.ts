@@ -622,10 +622,11 @@ describe("PDF import unit helpers", () => {
       // Three columns; a last row joins the first two, so that every row before it has one column only.
       "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
     };
+    // Each takes about a second alone; quadratic, they take minutes. A busy machine is several times slower.
     for (const [name, s] of Object.entries(spans)) {
       const t0 = performance.now();
       reconstructDocxFromPages([page(s)]);
-      expect(performance.now() - t0, name).toBeLessThan(5000);
+      expect(performance.now() - t0, name).toBeLessThan(15_000);
     }
   }, 60_000);
 
