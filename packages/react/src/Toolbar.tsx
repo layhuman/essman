@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { EssmanEditor, FormatState, StyleOption } from "@essman/editor";
+import { bodyBlocks, type EssmanEditor, type FormatState, type StyleOption } from "@essman/editor";
 import { Icon } from "./icons.js";
 import { LinkField } from "./LinkField.js";
+import { createPageSetupState, PageSetupPanel, type PageSetupState } from "./PageSetup.js";
 
 const FONTS = [
   "Aptos", "Arial", "Book Antiqua", "Calibri", "Cambria", "Century Schoolbook", "Courier New",
@@ -25,7 +26,7 @@ const CSS = `
 .essman-toolbar select{height:28px;border:1px solid #dadce0;border-radius:4px;background:#fff;font:inherit;padding:0 4px}
 .essman-toolbar input[type=color]{width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer}
 .essman-toolbar .sw{display:inline-block;width:12px;height:12px;border:1px solid #888;vertical-align:middle}
-.essman-toolbar .essman-toolbar-link{position:absolute;top:calc(100% + 4px);left:0;z-index:1000;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:4px;border:1px solid #dadce0;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.2)}
+.essman-toolbar .essman-toolbar-link,.essman-toolbar .essman-toolbar-card{position:absolute;top:calc(100% + 4px);left:0;z-index:1000;box-sizing:border-box;width:min(320px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;padding:4px;border:1px solid #dadce0;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 `;
 
 let cssInjected = false;
@@ -85,6 +86,83 @@ interface LinkState {
   error: string | null;
 }
 
+/**
+ * Places a toolbar popover card under its button (pulled back inside the
+ * window on resize), focuses its first control on open, and closes it on a
+ * pointer press outside both the card and the button.
+ */
+function useToolbarCard(
+  open: boolean,
+  cardRef: RefObject<HTMLDivElement | null>,
+  btnRef: RefObject<HTMLButtonElement | null>,
+  focusRef: RefObject<HTMLElement | null>,
+  selectOnOpen: boolean,
+  onOutside: () => void,
+) {
+  const onOutsideRef = useRef(onOutside);
+  onOutsideRef.current = onOutside;
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const el = focusRef.current;
+    el?.focus({ preventScroll: true });
+    if (selectOnOpen && el instanceof HTMLInputElement) el.select();
+  }, [open, focusRef, selectOnOpen]);
+
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    const btn = btnRef.current;
+    if (!card || !btn) return;
+    const doc = card.ownerDocument;
+    const win = doc.defaultView ?? window;
+    const place = () => {
+      const bar = (card.offsetParent ?? card.parentElement)?.getBoundingClientRect();
+      if (!bar) return;
+      const margin = 8;
+      const vw = doc.documentElement.clientWidth;
+      const vh = doc.documentElement.clientHeight;
+      const maxHeight = `${Math.max(0, vh - margin * 2)}px`;
+      if (card.style.maxHeight !== maxHeight) card.style.maxHeight = maxHeight;
+      const rect = card.getBoundingClientRect();
+      const roomX = vw - margin - rect.width;
+      const left = `${Math.max(margin, Math.min(btn.getBoundingClientRect().left, roomX)) - bar.left}px`;
+      if (card.style.left !== left) card.style.left = left;
+      const roomY = vh - margin - rect.height;
+      const top = `${Math.max(margin, Math.min(bar.bottom + 4, roomY)) - bar.top}px`;
+      if (card.style.top !== top) card.style.top = top;
+    };
+    place();
+    win.addEventListener("resize", place);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    observer?.observe(card);
+    return () => {
+      win.removeEventListener("resize", place);
+      observer?.disconnect();
+    };
+  }, [open, cardRef, btnRef]);
+
+  useEffect(() => {
+    if (!open) return;
+    const doc = cardRef.current?.ownerDocument;
+    if (!doc) return;
+    const outside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!cardRef.current?.contains(target) && !btnRef.current?.contains(target)) onOutsideRef.current();
+    };
+    doc.addEventListener("pointerdown", outside, true);
+    return () => doc.removeEventListener("pointerdown", outside, true);
+  }, [open, cardRef, btnRef]);
+}
+
+/** Whether the document has more than one section, using the public API. */
+function hasMultipleSections(editor: EssmanEditor): boolean {
+  const blocks = bodyBlocks(editor.view.state.doc);
+  if (blocks.some((b) => b.section > 0)) return true;
+  const last = blocks[blocks.length - 1];
+  const pPr = last?.node.type.name === "paragraph" ? last.node.attrs.pPr : null;
+  return Array.isArray(pPr) && pPr.some((p: { n?: string }) => p?.n === "w:sectPr");
+}
+
 export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogglePanel }: ToolbarProps) {
   useToolbarCss();
   const c = editor.commands;
@@ -95,6 +173,13 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
   const linkBtn = useRef<HTMLButtonElement>(null);
   const linkCard = useRef<HTMLDivElement>(null);
   const linkInput = useRef<HTMLInputElement>(null);
+  const [pageSetup, setPageSetup] = useState<PageSetupState | null>(null);
+  const pageSetupOpen = pageSetup !== null;
+  const pageSetupBtn = useRef<HTMLButtonElement>(null);
+  const pageSetupCard = useRef<HTMLDivElement>(null);
+  const pageSetupFirst = useRef<HTMLSelectElement>(null);
+  const readOnly = !editor.view.editable && editor.headerFooter === null;
+  const multiSection = pageSetupOpen ? hasMultipleSections(editor) : false;
   const fonts = f.fontFamily && !FONTS.includes(f.fontFamily) ? [f.fontFamily, ...FONTS] : FONTS;
   const sizes = f.fontSizePt && !SIZES.includes(f.fontSizePt) ? [...SIZES, f.fontSizePt].sort((a, b) => a - b) : SIZES;
   const styleList = f.styleId && !styles.some((s) => s.id === f.styleId) ? [...styles, { id: f.styleId, name: f.styleId }] : styles;
@@ -107,51 +192,28 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
   /** The button toggles the field; it opens with the address of the link the selection is on. */
   const toggleLink = () => {
     if (link) closeLink();
-    else setLink({ value: f.link ?? "", existing: f.link !== null, error: null });
+    else {
+      setPageSetup(null);
+      setLink({ value: f.link ?? "", existing: f.link !== null, error: null });
+    }
   };
 
-  // The field takes the focus when it opens, with its address selected as in the context menu.
-  useLayoutEffect(() => {
-    if (!link) return;
-    linkInput.current?.focus({ preventScroll: true });
-    linkInput.current?.select();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkOpen]);
+  /** Close the page setup panel and return focus to the document. */
+  const closePageSetup = () => {
+    setPageSetup(null);
+    editor.focus();
+  };
+  /** Toggle the page setup panel from the current section's page setup. */
+  const togglePageSetup = () => {
+    if (pageSetup) closePageSetup();
+    else {
+      setLink(null);
+      setPageSetup(createPageSetupState(editor.pageSetup()));
+    }
+  };
 
-  // The card hangs under the link button. The toolbar wraps on a narrow
-  // screen, so it is placed at every opening and pulled back inside the window.
-  useLayoutEffect(() => {
-    const card = linkCard.current;
-    const btn = linkBtn.current;
-    if (!card || !btn) return;
-    const doc = card.ownerDocument;
-    const win = doc.defaultView ?? window;
-    const place = () => {
-      const bar = (card.offsetParent ?? card.parentElement)?.getBoundingClientRect();
-      if (!bar) return;
-      const margin = 8;
-      const room = doc.documentElement.clientWidth - margin - card.getBoundingClientRect().width;
-      card.style.left = `${Math.max(margin, Math.min(btn.getBoundingClientRect().left, room)) - bar.left}px`;
-    };
-    place();
-    win.addEventListener("resize", place);
-    return () => win.removeEventListener("resize", place);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkOpen]);
-
-  // A press outside the card and the button closes the field without a change.
-  useEffect(() => {
-    if (!link) return;
-    const doc = linkCard.current?.ownerDocument;
-    if (!doc) return;
-    const outside = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!linkCard.current?.contains(target) && !linkBtn.current?.contains(target)) setLink(null);
-    };
-    doc.addEventListener("pointerdown", outside, true);
-    return () => doc.removeEventListener("pointerdown", outside, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkOpen]);
+  useToolbarCard(linkOpen, linkCard, linkBtn, linkInput, true, () => setLink(null));
+  useToolbarCard(pageSetupOpen, pageSetupCard, pageSetupBtn, pageSetupFirst, false, () => setPageSetup(null));
 
   const onImage = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -239,6 +301,9 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
         </Btn>
         <Btn title="Insert picture" onClick={() => fileInput.current?.click()}><Icon name="image" /></Btn>
         <Btn title="Page break (Ctrl+Enter)" onClick={c.pageBreak}><Icon name="pageBreak" /></Btn>
+        <Btn buttonRef={pageSetupBtn} title="Page setup" expanded={pageSetupOpen} disabled={readOnly} onClick={togglePageSetup}>
+          <Icon name="pageSetup" />
+        </Btn>
         <input
           ref={fileInput}
           type="file"
@@ -299,6 +364,19 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
             onDone={closeLink}
             onCancel={closeLink}
             inputRef={linkInput}
+          />
+        </div>
+      )}
+      {pageSetup && (
+        <div ref={pageSetupCard} className="essman-toolbar-card">
+          <PageSetupPanel
+            editor={editor}
+            state={pageSetup}
+            multiSection={multiSection}
+            onChange={setPageSetup}
+            onDone={closePageSetup}
+            onCancel={closePageSetup}
+            firstFocusRef={pageSetupFirst}
           />
         </div>
       )}
