@@ -355,8 +355,10 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   OCR runs only on request: `ocr` is
   `"off"` by default. With `"auto"`, pages without text are rendered with
   `pdftoppm` and go to the caller's `OcrProvider` or to `tesseractOcr()`, and a
-  scan it cannot read, or that it does not reach in time, becomes a picture; with `"always"`, every page is read
-  and a failure ends the import.
+  scan it cannot read becomes a picture. With `"always"`, pages with text are
+  read too, and a failure of OCR ends the import. In both, pages beyond
+  `maxScannedPages` or the time limit are not read, with a warning: they become
+  pictures if they have little text, up to the same limits.
 - **A hyphen at a line's end stays**, unless the document has the word elsewhere
   in one piece and nowhere with the hyphen. That is still a guess: "re-" and
   "sign" become "resign" if that word is used elsewhere.

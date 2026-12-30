@@ -152,7 +152,9 @@ export interface PdfImportOptions {
    * - `"off"` (default): never. A scanned page becomes a picture of the page.
    * - `"auto"`: on scanned pages, and on others with fewer than `ocrMinChars`
    *   characters. A scanned page that OCR cannot read becomes a picture.
-   * - `"always"`: on every page (ignores the embedded text layer).
+   * - `"always"`: on every page (ignores the embedded text layer). If OCR
+   *   fails, the import fails. Pages beyond `maxScannedPages` or the time limit
+   *   (`timeoutMs`) are not read; a warning names or counts them.
    */
   ocr?: "auto" | "always" | "off";
   /** Custom OCR provider (e.g. cloud OCR or `tesseractOcr()`). */
@@ -742,6 +744,7 @@ async function pngOf(ppm: Buffer): Promise<Buffer> {
   const { width, height } = pnmSize(ppm);
   const pixels = ppm.subarray(pnmHeader(ppm)![0].length);
   const row = width * 3;
+  if (pixels.length < row * height) throw new Error("pdftoppm did not produce an image of the page");
   // Each row starts with its filter: 0, none.
   const rows = Buffer.alloc((row + 1) * height);
   for (let y = 0; y < height; y++) pixels.copy(rows, y * (row + 1) + 1, y * row, (y + 1) * row);

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { inflateSync } from "node:zlib";
+import { crc32, inflateSync } from "node:zlib";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -622,7 +622,7 @@ describe("PDF import unit helpers", () => {
       // Three columns; a last row joins the first two, so that every row before it has one column only.
       "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
     };
-    // In processor time, which does not grow when the machine is busy with other work.
+    // In processor time, which depends much less on what else the machine is doing.
     for (const [name, s] of Object.entries(spans)) {
       const start = process.cpuUsage();
       reconstructDocxFromPages([page(s)]);
@@ -783,13 +783,13 @@ describe("PDF import unit helpers", () => {
     try {
       // Slow only for OCR, which asks for no format.
       const slow = join(dir, "pdftoppm");
-      writeFileSync(slow, `#!/bin/sh\ncase "$1" in -jpeg|-gray) ;; *) sleep 0.9 ;; esac\nexec pdftoppm "$@"\n`);
+      writeFileSync(slow, `#!/bin/sh\ncase "$1" in -jpeg|-gray) ;; *) sleep 2 ;; esac\nexec pdftoppm "$@"\n`);
       chmodSync(slow, 0o755);
       const pdf = pdfWithImages(Array.from({ length: 10 }, () => "scan" as const));
       const base = { ocrDpi: 72, ocrProvider: () => "Read", pdftoppmPath: slow };
       const [auto, always, unlimited] = await Promise.all([
-        pdfToDocx(pdf, { ...base, ocr: "auto", timeoutMs: 1500 }),
-        pdfToDocx(pdf, { ...base, ocr: "always", timeoutMs: 1500 }),
+        pdfToDocx(pdf, { ...base, ocr: "auto", timeoutMs: 3500 }),
+        pdfToDocx(pdf, { ...base, ocr: "always", timeoutMs: 3500 }),
         pdfToDocx(pdf, { ...base, ocr: "auto", timeoutMs: 0 }),
       ]);
       for (const res of [auto, always]) {
@@ -811,6 +811,11 @@ describe("PDF import unit helpers", () => {
     expect([b.readUInt32BE(16), b.readUInt32BE(20)]).toEqual([612, 792]);
     // One IDAT chunk of rows without a filter; the band is blue, the page below it white.
     const rows = inflateSync(b.subarray(41, 41 + b.readUInt32BE(33)));
+    // The checksum of each chunk: strict readers refuse an image without it.
+    for (let p = 8; p < b.length; p += b.readUInt32BE(p) + 12) {
+      const end = p + 8 + b.readUInt32BE(p);
+      expect(b.readUInt32BE(end)).toBe(crc32(b.subarray(p + 4, end)));
+    }
     const at = (x: number, y: number) => [...rows.subarray(y * (612 * 3 + 1) + 1 + x * 3, y * (612 * 3 + 1) + 4 + x * 3)];
     expect(at(300, 10)).toEqual([51, 77, 153].map((v) => expect.closeTo(v, -1)));
     expect(at(300, 400)).toEqual([255, 255, 255]);

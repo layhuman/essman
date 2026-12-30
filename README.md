@@ -188,7 +188,9 @@ run) and `maxScannedPages` limit what one file can cost. Rendering pages for OCR
 pages as pictures, may each take about five times `timeoutMs` in total: pages
 that OCR does not reach are shown as pictures if they have little text, pages
 that are not rendered are left out, and a warning names them. Even so, a file
-can take 1 GB of memory and, at the defaults, about ten minutes: for a public service, run the import in a
+can take 1 GB of memory and, at the defaults, about ten minutes. OCR comes on
+top: it can take up to `timeoutMs` for each of `maxScannedPages` pages, which is
+over three hours at the defaults. For a public service, run the import in a
 process of its own, with limits on both.
 
 ## Testing fidelity with your own documents
