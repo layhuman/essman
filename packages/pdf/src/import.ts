@@ -14,6 +14,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { crc32, deflate } from "node:zlib";
 import {
   blankDocx,
   addList,
@@ -37,6 +38,7 @@ import { safeLinkTarget } from "@essman/model";
 import { importDocx, type EssmanDocument } from "@essman/docx";
 
 const execFileAsync = promisify(execFile);
+const deflateAsync = promisify(deflate) as (data: Buffer, opts: { level: number }) => Promise<Buffer>;
 
 /** Default maximum input PDF size (50 MiB). */
 const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
@@ -78,7 +80,7 @@ const MAX_TABLE_COLUMNS = 63;
 const TABLE_SCAN_BUDGET = 100_000;
 /** Longest link target; the text of a longer one is kept without the link. */
 const MAX_LINK_CHARS = 8192;
-/** Rendering the pages of one PDF may take as long as this many programs (timeoutMs). */
+/** Rendering pages for OCR, and rendering them as pictures, may each take as long as this many programs (timeoutMs). */
 const RENDER_TIMEOUTS = 5;
 /** Numbered lists created per document; further ones keep their numbers as text. */
 const MAX_NUMBERED_LISTS = 1000;
@@ -171,7 +173,13 @@ export interface PdfImportOptions {
   maxTextPieces?: number;
   /** Maximum PDF byte length accepted. Default 50 MiB. */
   maxBytes?: number;
-  /** Per-subprocess timeout in milliseconds. Default 60 000. */
+  /**
+   * Time for each program that is run, in milliseconds; 0 for no limit. Default
+   * 60 000. Rendering pages for OCR may take about five times this in total;
+   * pages after that are not read, but shown as pictures if they have little
+   * text. Rendering pictures has the same limit; pages after that are left out.
+   * A warning names the pages.
+   */
   timeoutMs?: number;
   /** Path to Poppler's `pdftohtml` binary. Default `"pdftohtml"`. */
   pdftohtmlPath?: string;
@@ -712,29 +720,54 @@ async function rasterizePage(
     const n = String(page.number);
     await execFileAsync(
       pdftoppmPath,
-      [`-${format}`, ...(format === "gray" ? [] : ["-cropbox"]), "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
+      // Without a format it writes a plain PPM: its own PNG encoder takes seconds for a noisy scan.
+      [...(format === "png" ? [] : [`-${format}`]), ...(format === "gray" ? [] : ["-cropbox"]), "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
       { timeout, maxBuffer: MAX_BUFFER },
     );
-    const image = await readFile(`${outPrefix}.${{ png: "png", jpeg: "jpg", gray: "pgm" }[format]}`);
+    const file = await readFile(`${outPrefix}.${{ png: "ppm", jpeg: "jpg", gray: "pgm" }[format]}`);
     // pdftoppm can fail to allocate the image, write a 1 x 1 one and still exit with 0.
-    const { width, height } = { png: pngSize, jpeg: jpegSize, gray: pgmSize }[format](image);
+    const { width, height } = format === "jpeg" ? jpegSize(file) : pnmSize(file);
     if (Math.max(width, height) <= 1) throw new Error("pdftoppm did not produce an image of the page");
     // The image is rounded to whole pixels; without a crop, the page's own size is exact.
     const size = (px: number, own: number) => (Math.abs((px * 72) / dpi - own) <= 144 / dpi ? own : (px * 72) / dpi);
+    const image = format === "png" ? await pngOf(file) : file;
     return { image, widthPt: size(width, page.widthPt), heightPt: size(height, page.heightPt) };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-function pngSize(b: Buffer): { width: number; height: number } {
-  return b.length >= 24 && b.readUInt32BE(0) === 0x89504e47 ? { width: b.readUInt32BE(16), height: b.readUInt32BE(20) } : { width: 0, height: 0 };
+/** A PPM (24-bit colour) as a PNG, compressed for speed. */
+async function pngOf(ppm: Buffer): Promise<Buffer> {
+  const { width, height } = pnmSize(ppm);
+  const pixels = ppm.subarray(pnmHeader(ppm)![0].length);
+  const row = width * 3;
+  // Each row starts with its filter: 0, none.
+  const rows = Buffer.alloc((row + 1) * height);
+  for (let y = 0; y < height; y++) pixels.copy(rows, y * (row + 1) + 1, y * row, (y + 1) * row);
+  const chunk = (type: string, data: Buffer) => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, "latin1");
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, data.length + 8)), data.length + 8);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8); // 8 bits, RGB
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header), chunk("IDAT", await deflateAsync(rows, { level: 1 })), chunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
-const PGM_HEADER = /^P5\s+(\d+)\s+(\d+)\s+255\s/;
+const pnmHeader = (b: Buffer) => /^P[56]\s+(\d+)\s+(\d+)\s+255\s/.exec(b.toString("latin1", 0, 64));
 
-function pgmSize(b: Buffer): { width: number; height: number } {
-  const m = PGM_HEADER.exec(b.toString("latin1", 0, 64));
+/** The size of a PGM (gray) or PPM (colour) image. */
+function pnmSize(b: Buffer): { width: number; height: number } {
+  const m = pnmHeader(b);
   return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 0, height: 0 };
 }
 
@@ -747,8 +780,8 @@ async function drawnPart(pdfPath: string, page: ExtractedPage, pdftoppmPath: str
   const dpi = dpiFor(page, 36, 1_000_000);
   // The whole sheet and not the crop box, as the places of the text count from there.
   const { image } = await rasterizePage(pdfPath, page, dpi, "gray", pdftoppmPath, timeout);
-  const { width, height } = pgmSize(image);
-  const pixels = image.subarray(PGM_HEADER.exec(image.toString("latin1", 0, 64))![0].length);
+  const { width, height } = pnmSize(image);
+  const pixels = image.subarray(pnmHeader(image)![0].length);
   // Text boxes as changes at their corners; summed up below, they say how many cover a pixel.
   const boxes = new Int32Array((width + 1) * (height + 1));
   const at = (pt: number, max: number) => Math.max(0, Math.min(max, Math.round((pt * dpi) / 72)));
@@ -1997,15 +2030,31 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     const unreadable = pages.filter((p) => scans.has(p) || chars(p) < ocrMinChars);
 
     // One page can take its whole timeout, so all of them together have a limit too.
-    let renderMs = RENDER_TIMEOUTS * timeout;
-    const timed = async <T>(render: (timeout: number) => Promise<T>): Promise<T> => {
-      if (renderMs <= 0) throw new Error("rendering the pages of this PDF takes too long");
-      const start = performance.now();
-      try {
-        return await render(Math.max(1, Math.min(timeout, Math.ceil(renderMs))));
-      } finally {
-        renderMs -= performance.now() - start;
+    const stopwatch = () => {
+      let left = timeout > 0 ? RENDER_TIMEOUTS * timeout : Infinity;
+      return {
+        over: () => left <= 0,
+        run: async <T>(render: () => Promise<T>): Promise<T> => {
+          const start = performance.now();
+          try {
+            return await render();
+          } finally {
+            left -= performance.now() - start;
+          }
+        },
+      };
+    };
+    const ocrTime = stopwatch();
+    const pictureTime = stopwatch();
+    /** Page numbers such as "2, 5-9". */
+    const named = (list: ExtractedPage[]) => {
+      const ranges: [number, number][] = [];
+      for (const { number } of list) {
+        const last = ranges.at(-1);
+        if (last && last[1] === number - 1) last[1] = number;
+        else ranges.push([number, number]);
       }
+      return `${ranges.slice(0, 50).map(([from, to]) => (from === to ? from : `${from}-${to}`)).join(", ")}${ranges.length > 50 ? ", ..." : ""}`;
     };
 
     // 1. OCR, if the caller asked for it.
@@ -2027,13 +2076,13 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         warnings.push(`Skipped OCR on ${targets.length - maxScannedPages} page(s): only the first ${maxScannedPages} are read (maxScannedPages).`);
       }
       for (const page of targets.slice(0, maxScannedPages)) {
-        if (renderMs <= 0 && ocrMode === "auto") {
-          warnings.push(`Skipped OCR from page ${page.number} on: rendering the pages takes too long (timeoutMs).`);
+        if (ocrTime.over()) {
+          warnings.push(`Skipped OCR on page(s) ${named(targets.slice(targets.indexOf(page), maxScannedPages))}: rendering the pages takes too long (timeoutMs).`);
           break;
         }
         try {
           const dpi = dpiFor(page, ocrDpi, MAX_OCR_PIXELS);
-          const { image, ...size } = await timed((t) => rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, t));
+          const { image, ...size } = await ocrTime.run(() => rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, timeout));
           const info: OcrPageInfo = { page: page.number, ...size, dpi };
           const spans = ocrResultToSpans(await provider(new Uint8Array(image), info), info);
           if (spans.some((s) => spanText(s).trim())) {
@@ -2054,14 +2103,13 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     // 2. What is still without text is shown as it is: scans, and pages with
     // nothing but drawings, such as text turned into outlines.
     const picturePages: number[] = [];
-    const named = (list: ExtractedPage[]) => `${list.slice(0, 20).map((p) => p.number).join(", ")}${list.length > 20 ? ", ..." : ""}`;
     const unread = littleText.filter((p) => !read.has(p));
     const known = unread.filter((p) => scans.has(p));
     let bytes = 0;
     const show = async (page: ExtractedPage) => {
       const own = chars(page) > 0;
       try {
-        const { image, ...size } = await timed((t) => rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, t));
+        const { image, ...size } = await pictureTime.run(() => rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout));
         Object.assign(page, size, { picture: new Uint8Array(image) });
         bytes += image.length;
         picturePages.push(page.number);
@@ -2070,7 +2118,7 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         warnings.push(`Page ${page.number} could not be shown as a picture: ${reasonOf(e)}`);
       }
     };
-    const full = () => picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES || renderMs <= 0;
+    const full = () => picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES || pictureTime.over();
     // Scans come first: they are known to need it.
     for (const [i, page] of known.entries()) {
       if (full()) {
@@ -2087,7 +2135,7 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         break;
       }
       try {
-        const drawn = await timed((t) => drawnPart(pdfPath, page, pdftoppmPath, t));
+        const drawn = await pictureTime.run(() => drawnPart(pdfPath, page, pdftoppmPath, timeout));
         if (!drawn) continue; // blank, or only its text
         // A page with text of its own stays editable: what is drawn may be the lines of a table.
         if (!chars(page) || (chars(page) < ocrMinChars && drawn >= DRAWN_PAGE)) await show(page);

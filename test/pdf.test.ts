@@ -622,11 +622,12 @@ describe("PDF import unit helpers", () => {
       // Three columns; a last row joins the first two, so that every row before it has one column only.
       "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
     };
-    // Each takes about a second alone; quadratic, they take minutes. A busy machine is several times slower.
+    // In processor time, which does not grow when the machine is busy with other work.
     for (const [name, s] of Object.entries(spans)) {
-      const t0 = performance.now();
+      const start = process.cpuUsage();
       reconstructDocxFromPages([page(s)]);
-      expect(performance.now() - t0, name).toBeLessThan(15_000);
+      const { user, system } = process.cpuUsage(start);
+      expect((user + system) / 1000, name).toBeLessThan(5000);
     }
   }, 60_000);
 
@@ -738,7 +739,7 @@ describe("PDF import unit helpers", () => {
     expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
     expect(importDocx(res.docx).doc.textContent).toBe("Read");
     const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
-    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out scanned page(s) 2, 3:")] });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out scanned page(s) 2-3:")] });
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("shows every page that its text does not stand for as a picture, or says what was left out", async () => {
@@ -775,6 +776,44 @@ describe("PDF import unit helpers", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows pages as pictures when rendering for OCR takes too long, and has no limit with timeoutMs: 0", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      // Slow only for OCR, which asks for no format.
+      const slow = join(dir, "pdftoppm");
+      writeFileSync(slow, `#!/bin/sh\ncase "$1" in -jpeg|-gray) ;; *) sleep 0.9 ;; esac\nexec pdftoppm "$@"\n`);
+      chmodSync(slow, 0o755);
+      const pdf = pdfWithImages(Array.from({ length: 10 }, () => "scan" as const));
+      const base = { ocrDpi: 72, ocrProvider: () => "Read", pdftoppmPath: slow };
+      const [auto, always, unlimited] = await Promise.all([
+        pdfToDocx(pdf, { ...base, ocr: "auto", timeoutMs: 1500 }),
+        pdfToDocx(pdf, { ...base, ocr: "always", timeoutMs: 1500 }),
+        pdfToDocx(pdf, { ...base, ocr: "auto", timeoutMs: 0 }),
+      ]);
+      for (const res of [auto, always]) {
+        expect(res.ocrPages.length).toBeGreaterThan(0);
+        expect(res.picturePages.length).toBeGreaterThan(0);
+        expect([...res.ocrPages, ...res.picturePages]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        expect(res.warnings).toEqual([expect.stringMatching(/^Skipped OCR on page\(s\) \d+(-10)?: /)]);
+      }
+      expect(unlimited).toMatchObject({ ocrPages: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], picturePages: [], warnings: [] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("gives OCR a PNG of the page as it is drawn", async () => {
+    let png: Uint8Array = new Uint8Array();
+    await pdfToDocx(pdfWithImages(["band"]), { ocr: "always", ocrDpi: 72, ocrProvider: (image) => { png = image; return "x"; } });
+    const b = Buffer.from(png);
+    expect([b.readUInt32BE(16), b.readUInt32BE(20)]).toEqual([612, 792]);
+    // One IDAT chunk of rows without a filter; the band is blue, the page below it white.
+    const rows = inflateSync(b.subarray(41, 41 + b.readUInt32BE(33)));
+    const at = (x: number, y: number) => [...rows.subarray(y * (612 * 3 + 1) + 1 + x * 3, y * (612 * 3 + 1) + 4 + x * 3)];
+    expect(at(300, 10)).toEqual([51, 77, 153].map((v) => expect.closeTo(v, -1)));
+    expect(at(300, 400)).toEqual([255, 255, 255]);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("keeps short pages with a ruled table or a coloured band editable, and shows scans before looking for drawings", async () => {
