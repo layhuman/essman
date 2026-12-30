@@ -913,6 +913,26 @@ describe("page setup", () => {
     ]);
   });
 
+  it("adds no section properties to a body without them unless they change", () => {
+    const pkg = OpcPackage.fromZip(buildDocx(p("one", sect(PORTRAIT)) + p("two")));
+    const xml = pkg.getText("word/document.xml")!;
+    pkg.setText("word/document.xml", xml.slice(0, xml.lastIndexOf("<w:sectPr")) + "</w:body></w:document>");
+    let updates = 0;
+    const e = new EssmanEditor(mount(), { document: importDocx(pkg.toZip()), onUpdate: () => updates++ });
+    const before = mainXml(e);
+    updates = 0;
+    expect(e.setPageSetup({})).toBe(true);
+    expect(e.setPageSetup(PAGE_SIZES.letter)).toBe(true);
+    expect(updates).toBe(0);
+    expect(mainXml(e)).toBe(before);
+    // The first section changes; the last one has these margins already.
+    expect(e.setPageSetup(PAGE_MARGINS.normal)).toBe(true);
+    expect(sectXml(e)).toHaveLength(1);
+    expect(e.setPageSetup(PAGE_SIZES.a4)).toBe(true);
+    expect(sectXml(e)).toHaveLength(2);
+    e.destroy();
+  });
+
   it("does not turn a negative side margin into an exact top or bottom one", () => {
     const outside = el("w:sectPr", null, [el("w:pgMar", { "w:top": "1440", "w:right": "1000", "w:bottom": "1200", "w:left": "-300", "w:header": "1", "w:footer": "2", "w:gutter": "0" })]);
     const margins = (s: XElement) => elements(s).find((e) => e.n === "w:pgMar")!.a;

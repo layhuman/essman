@@ -93,6 +93,24 @@ describe("PageSetup helpers", () => {
     expect([back.marginTop, back.marginRight, back.marginBottom, back.marginLeft]).toEqual(["0.50", "0.75", "1.00", "1.50"]);
   });
 
+  it("leaves the margins of a square page alone, and keeps the sign of a typed margin", () => {
+    const margins = { marginTopPt: 36, marginRightPt: 54, marginBottomPt: 72, marginLeftPt: 108 };
+    const square = createPageSetupState({ widthPt: 720, heightPt: 720, orientation: "portrait", ...margins });
+    const shown = ["0.50", "0.75", "1.00", "1.50"];
+    const values = (s: typeof square) => [s.marginTop, s.marginRight, s.marginBottom, s.marginLeft];
+    expect(values(setOrientation(square, "landscape"))).toEqual(shown);
+    const wide = syncOrientationToSize({ ...square, width: "12", exact: { heightPt: 720 }, dirty: { ...square.dirty, width: true } });
+    expect([wide.orientation, wide.width, wide.height]).toEqual(["landscape", "12", "10.00"]);
+    expect(values(wide)).toEqual(shown);
+
+    const start = createPageSetupState({ widthPt: 612, heightPt: 792, orientation: "portrait", ...margins });
+    const typed = { ...start, marginLeft: "-1", dirty: { ...start.dirty, marginLeft: true } };
+    expect(setOrientation(setOrientation(typed, "landscape"), "portrait").marginLeft).toBe("-1");
+    // One that comes from the document becomes 0 at the top, as in the document.
+    const outside = createPageSetupState({ widthPt: 612, heightPt: 792, orientation: "portrait", ...margins, marginLeftPt: -15 });
+    expect(setOrientation(outside, "landscape").marginTop).toBe("0.00");
+  });
+
   it("syncs orientation and turns margins when typed sides imply the other way round", () => {
     const start = createPageSetupState({
       widthPt: 612,
@@ -501,6 +519,20 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
     await page.mouse.click(box.x + box.width + 40, box.y + 40);
     await noPanel();
     expect((await pageSetup()).marginTopPt).toBeCloseTo(108, 0.5);
+  }, 30_000);
+
+  it("applies the margins that it shows to a square page made wider", async () => {
+    const square = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="14400" w:h="14400"/><w:pgMar w:top="720" w:right="1080" w:bottom="1440" w:left="2160" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>Square section.</w:t></w:r></w:p>`;
+    await mount({ body: square + P("Other section.") });
+    await placeCursorIn("Square");
+    await pageSetupButton().click();
+    await form().getByLabel("Width (in)").fill("12");
+    await form().getByLabel("Width (in)").blur();
+    expect(await panelInfo()).toMatchObject({ landscapePressed: "true", top: "0.50", right: "0.75", bottom: "1.00", left: "1.50" });
+    await form().getByLabel("Apply to").selectOption("section");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await pageSetup(0)).toEqual({ widthPt: 864, heightPt: 720, orientation: "landscape", marginTopPt: 36, marginRightPt: 54, marginBottomPt: 72, marginLeftPt: 108 });
   }, 30_000);
 
   it("closes by keyboard and by its button from the size fields too", async () => {

@@ -788,7 +788,8 @@ export class EssmanEditor implements C.CommandHost {
   private updateSectionProps(target: number | "all", count: number, update: (sectPr: XElement | undefined) => XElement) {
     if (target === "all" || target >= count - 1) {
       const next = update(this.ctx.sectPr);
-      if (next !== this.ctx.sectPr) setFinalSectPr(this.documentState, next);
+      // A body without section properties gets them only if there is something in them.
+      if (next !== this.ctx.sectPr && (this.ctx.sectPr || elements(next).length)) setFinalSectPr(this.documentState, next);
     }
     // A section ending at a paragraph: its w:sectPr is in that paragraph's
     // properties — inside a content control too (the shared walk, sections.ts).

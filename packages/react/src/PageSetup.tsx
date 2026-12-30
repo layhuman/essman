@@ -137,7 +137,7 @@ function turnTuple<T>(next: "portrait" | "landscape", top: T, right: T, bottom: 
   return next === "landscape" ? [left, top, right, bottom] : [right, bottom, left, top];
 }
 
-const stripSign = (s: string) => s.replace(/^-/, "");
+const stripSign = (s: string, typed: boolean) => (typed ? s : s.replace(/^-/, ""));
 /** The text of a side margin that becomes the top or bottom one, where the document's own negative one becomes 0. */
 const upright = (s: string, typed: boolean) => (typed ? s : s.replace(/^-.*/, "0.00"));
 
@@ -150,11 +150,24 @@ function shownMarginPreset(top: string, right: string, bottom: string, left: str
 /** Return the next state when the user clicks Portrait or Landscape. */
 export function setOrientation(state: PageSetupState, next: "portrait" | "landscape"): PageSetupState {
   if (state.orientation === next) return state;
+  if (state.initial.widthPt === state.initial.heightPt) {
+    // A square page is not turned, so its margins stay as they are.
+    return {
+      ...state,
+      orientation: next,
+      width: state.height,
+      height: state.width,
+      exact: { ...state.exact, widthPt: state.exact.heightPt, heightPt: state.exact.widthPt },
+      dirty: { ...state.dirty, width: state.dirty.height, height: state.dirty.width },
+      error: null,
+      invalidField: null,
+    };
+  }
   const [marginTop, marginRight, marginBottom, marginLeft] = turnTuple(
     next,
-    stripSign(state.marginTop),
+    stripSign(state.marginTop, state.dirty.marginTop),
     upright(state.marginRight, state.dirty.marginRight),
-    stripSign(state.marginBottom),
+    stripSign(state.marginBottom, state.dirty.marginBottom),
     upright(state.marginLeft, state.dirty.marginLeft),
   );
   const [mTopExact, mRightExact, mBottomExact, mLeftExact] = turnTuple(
