@@ -366,19 +366,27 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   pictures if they have little text, up to the same limits.
 - **Embedded pictures of other pages stay pictures** (`pictures.ts`). For each
   such page `pdftohtml` gives the boxes and `pdfimages` the pixels, matched by
-  order; `pdftohtml`'s own picture files lose transparency and rotation. A JPEG
-  keeps its bytes, a mask becomes the transparency of a PNG, and a picture that
-  is turned, mirrored, a stencil or CMYK is cut out of the page as `pdftoppm`
+  order; `pdftohtml`'s own picture files lose transparency and rotation. A gray
+  or RGB JPEG keeps its bytes, except that its EXIF orientation is set to
+  upright, as PDF viewers ignore it. A mask becomes the transparency of a PNG
+  of the larger of the two sizes. A picture that is turned, mirrored, a stencil,
+  or a JPEG in another colour space (CMYK, a spot colour) or of another size
+  than the PDF declares is cut out of the page as `pdftoppm`
   renders it, unless text lies on it. Text flows on from page to page, so a
   picture is tied to a paragraph, not to a page: one with no text beside it is
-  inline in its own paragraph, and pictures that touch it or share its band
-  float from that paragraph; any other floats behind the text from the nearest
+  inline in its own paragraph, or, if it does not fit the text column, floats
+  from an empty one of its height (a negative indent is not laid out); pictures
+  that touch it or share its band float from that paragraph; any other floats behind the text from the nearest
   paragraph. On a page at least half covered by pictures with most of its text
   on them, they are left out: it may be a scan with its recognised text, whose
-  words would show twice. A clipped picture shows whole. The number
+  words would show twice. Poppler's lists do not show some things, so
+  a clipped picture shows whole, a faint one (`/ca`) solid, a slightly tilted
+  one upright, a square one that is both turned and mirrored unturned, and a
+  JPEG with an inverting `/Decode` inverted. The number
   (`maxEmbeddedImages`) and the pixels are checked in the list from
-  `pdfimages` before anything is decoded; the bytes and the time are limited
-  too. One warning per reason names the pages where something was left out.
+  `pdfimages` before anything is decoded, and the pixels again in a JPEG's own
+  header; the bytes, where a repeated picture counts once, and the time are
+  limited too. A picture that fails does not cost the page's others. One warning per reason names the pages where something was left out.
 - **A hyphen at a line's end stays**, unless the document has the word elsewhere
   in one piece and nowhere with the hyphen. That is still a guess: "re-" and
   "sign" become "resign" if that word is used elsewhere.

@@ -127,6 +127,32 @@ export function jpegInfo(b: Buffer): { width: number; height: number; components
   return { width: 0, height: 0, components: 0 };
 }
 
+/**
+ * The JPEG with its EXIF orientation set to upright, and otherwise unchanged:
+ * a PDF viewer ignores that tag, but a browser would turn the picture.
+ */
+export function uprightJpeg(b: Buffer): Buffer {
+  let out = b;
+  for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda; i += 2 + b.readUInt16BE(i + 2)) {
+    if (b[i + 1] !== 0xe1 || b.toString("latin1", i + 4, i + 10) !== "Exif\0\0") continue;
+    const start = i + 10;
+    const end = Math.min(b.length, i + 2 + b.readUInt16BE(i + 2));
+    if (end - start < 8) continue;
+    const little = b.toString("latin1", start, start + 2) === "II";
+    const u16 = (at: number) => (little ? b.readUInt16LE(at) : b.readUInt16BE(at));
+    const ifd = start + (little ? b.readUInt32LE(start + 4) : b.readUInt32BE(start + 4));
+    if (ifd + 2 > end) continue;
+    const count = u16(ifd);
+    for (let k = 0, at = ifd + 2; k < count && at + 12 <= end; k++, at += 12) {
+      if (u16(at) !== 0x0112 || u16(at + 8) === 1) continue;
+      if (out === b) out = Buffer.from(b);
+      if (little) out.writeUInt16LE(1, at + 8);
+      else out.writeUInt16BE(1, at + 8);
+    }
+  }
+  return out;
+}
+
 export function jpegSize(b: Buffer): { width: number; height: number } {
   const { width, height } = jpegInfo(b);
   return { width, height };
@@ -215,33 +241,32 @@ export function decodePnm(b: Buffer): DecodedImage | null {
   return { width, height, channels, data };
 }
 
-/** Combine an RGB or grayscale image with a grayscale/bitmap soft mask into RGBA pixels. */
-export function mergeWithMask(img: DecodedImage, mask: DecodedImage): Uint8Array {
-  const { width, height, channels, data } = img;
+/**
+ * Combine an RGB or grayscale image with a grayscale/bitmap soft mask into RGBA
+ * pixels, at the larger of the two sizes: a signature is often one coloured
+ * pixel with its shape in the mask.
+ */
+export function mergeWithMask(img: DecodedImage, mask: DecodedImage): { width: number; height: number; rgba: Uint8Array } {
+  let width = Math.max(img.width, mask.width);
+  let height = Math.max(img.height, mask.height);
+  const [imgArea, maskArea] = [img.width * img.height, mask.width * mask.height];
+  // A wide image with a tall mask must not multiply into more pixels than were checked.
+  if (width * height > imgArea + maskArea) ({ width, height } = imgArea >= maskArea ? img : mask);
   const rgba = new Uint8Array(width * height * 4);
-  const sameSize = mask.width === width && mask.height === height;
+  const g = img.channels === 3 ? 1 : 0;
   for (let y = 0; y < height; y++) {
-    const my = sameSize ? y : Math.min(mask.height - 1, Math.floor((y * mask.height) / height));
+    const imgRow = Math.floor((y * img.height) / height) * img.width;
+    const maskRow = Math.floor((y * mask.height) / height) * mask.width;
     for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      const dst = i * 4;
-      if (channels === 3) {
-        const src = i * 3;
-        rgba[dst] = data[src]!;
-        rgba[dst + 1] = data[src + 1]!;
-        rgba[dst + 2] = data[src + 2]!;
-      } else {
-        const g = data[i]!;
-        rgba[dst] = g;
-        rgba[dst + 1] = g;
-        rgba[dst + 2] = g;
-      }
-      const mx = sameSize ? x : Math.min(mask.width - 1, Math.floor((x * mask.width) / width));
-      const mi = (my * mask.width + mx) * mask.channels;
-      rgba[dst + 3] = mask.data[mi]!;
+      const dst = (y * width + x) * 4;
+      const src = (imgRow + Math.floor((x * img.width) / width)) * img.channels;
+      rgba[dst] = img.data[src]!;
+      rgba[dst + 1] = img.data[src + g]!;
+      rgba[dst + 2] = img.data[src + 2 * g]!;
+      rgba[dst + 3] = mask.data[(maskRow + Math.floor((x * mask.width) / width)) * mask.channels]!;
     }
   }
-  return rgba;
+  return { width, height, rgba };
 }
 
 /** Expand grayscale pixels to RGB for PNG encoding. */

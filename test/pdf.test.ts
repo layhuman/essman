@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { crc32, inflateSync } from "node:zlib";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
@@ -20,7 +20,7 @@ import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium, launch as launchBrowser, openPage } from "./browser/harness.js";
 import { pdfToDocxWithLimits } from "../packages/pdf/src/import.js";
-import { encodePng } from "../packages/pdf/src/pictures.js";
+import { encodePng, mergeWithMask } from "../packages/pdf/src/pictures.js";
 
 const chromium = findChromium();
 
@@ -954,6 +954,53 @@ describe("PDF import unit helpers", () => {
     "base64",
   );
 
+  /** Where pictures and lines of text are in the editor, in CSS pixels. */
+  const measurePictures = async (page: Awaited<ReturnType<typeof openPage>>, docxBytes: Uint8Array) =>
+    page.evaluate(async (b64) => {
+      const { EssmanEditor, importDocx } = (window as unknown as {
+        essman: {
+          EssmanEditor: new (mount: HTMLElement, opts: Record<string, unknown>) => {
+            view: { dom: HTMLElement };
+            layoutSettled: () => Promise<void>;
+            destroy: () => void;
+          };
+          importDocx: (bytes: Uint8Array) => unknown;
+        };
+      }).essman;
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const doc = importDocx(bin);
+      const mount = document.getElementById("m")!;
+      mount.innerHTML = "";
+      const editor = new EssmanEditor(mount, { document: doc, editable: false });
+      await editor.layoutSettled();
+      const pm = editor.view.dom;
+      const imgs = [...pm.querySelectorAll("img")]
+        .filter((img) => img.getAttribute("src")?.startsWith("blob:") || img.getAttribute("src")?.startsWith("data:"))
+        .map((img) => {
+          const r = img.getBoundingClientRect();
+          const isAnchor = Boolean(img.closest(".essman-anchor"));
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, isAnchor };
+        })
+        .filter((r) => r.width > 0 && r.height > 0);
+      const lines: { text: string; left: number; top: number; right: number; bottom: number }[] = [];
+      for (const p of pm.querySelectorAll("p")) {
+        const text = (p.textContent ?? "").trim();
+        if (!text) continue;
+        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          if (!(node.textContent ?? "").trim()) continue;
+          range.selectNodeContents(node);
+          for (const r of range.getClientRects()) {
+            if (r.width > 0 && r.height > 0) lines.push({ text, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+          }
+        }
+      }
+      editor.destroy();
+      return { imgs, lines };
+    }, Buffer.from(docxBytes).toString("base64"));
+
   it.skipIf(!hasPdftotext())("keeps letterhead, between-paragraph and trailing inline pictures in reading order without overlapping text", async () => {
     // Letter 612 x 792; PDF y=0 is bottom, top=792-y-h.
     // Letterhead: left=200, top=40, w=200, h=40 (y=712)
@@ -979,9 +1026,9 @@ describe("PDF import unit helpers", () => {
     const res = await importPdf(pdf);
     expect(res.warnings).toEqual([]);
     const xml = res.pkg.getText("word/document.xml")!;
-    // All 3 are inline pictures in their own paragraphs (no wp:anchor).
-    expect(xml.match(/<wp:inline\b/g)).toHaveLength(3);
-    expect(xml).not.toContain("<wp:anchor");
+    // Each has a paragraph of its own. The last one ends beyond the text column, so it floats there.
+    expect(xml.match(/<wp:inline\b/g)).toHaveLength(2);
+    expect(xml.match(/<wp:anchor\b/g)).toHaveLength(1);
     // Reading order: letterhead -> First -> middle -> Second -> trailing.
     const i1 = xml.indexOf("2540000"); // 200 pt
     const t1 = xml.indexOf("First paragraph");
@@ -1006,54 +1053,8 @@ describe("PDF import unit helpers", () => {
       const browser = await launchBrowser();
       try {
         const page = await openPage(browser);
-        const measure = async (docxBytes: Uint8Array) =>
-          page.evaluate(async (b64) => {
-            const { EssmanEditor, importDocx } = (window as unknown as {
-              essman: {
-                EssmanEditor: new (mount: HTMLElement, opts: Record<string, unknown>) => {
-                  view: { dom: HTMLElement };
-                  layoutSettled: () => Promise<void>;
-                  destroy: () => void;
-                };
-                importDocx: (bytes: Uint8Array) => unknown;
-              };
-            }).essman;
-            const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-            const doc = importDocx(bin);
-            const mount = document.getElementById("m")!;
-            mount.innerHTML = "";
-            const editor = new EssmanEditor(mount, { document: doc, editable: false });
-            await editor.layoutSettled();
-            const pm = editor.view.dom;
-            const imgs = [...pm.querySelectorAll("img")]
-              .filter((img) => img.getAttribute("src")?.startsWith("blob:") || img.getAttribute("src")?.startsWith("data:"))
-              .map((img) => {
-                const r = img.getBoundingClientRect();
-                const isAnchor = Boolean(img.closest(".essman-anchor"));
-                return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, isAnchor };
-              })
-              .filter((r) => r.width > 0 && r.height > 0);
-            const lines: { text: string; left: number; top: number; right: number; bottom: number }[] = [];
-            for (const p of pm.querySelectorAll("p")) {
-              const text = (p.textContent ?? "").trim();
-              if (!text) continue;
-              const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-              const range = document.createRange();
-              let node: Node | null;
-              while ((node = walker.nextNode())) {
-                if (!(node.textContent ?? "").trim()) continue;
-                range.selectNodeContents(node);
-                for (const r of range.getClientRects()) {
-                  if (r.width > 0 && r.height > 0) lines.push({ text, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
-                }
-              }
-            }
-            editor.destroy();
-            return { imgs, lines };
-          }, Buffer.from(docxBytes).toString("base64"));
-
-        const inlineRes = await measure(exportDocx(res));
-        expect(inlineRes.imgs).toHaveLength(3);
+        const inlineRes = await measurePictures(page, exportDocx(res));
+        expect(inlineRes.imgs.map((i) => Math.round((i.width * 72) / 96))).toEqual([200, 120, 100]);
         expect(inlineRes.lines.length).toBeGreaterThanOrEqual(2);
         for (const img of inlineRes.imgs) {
           for (const ln of inlineRes.lines) {
@@ -1088,7 +1089,7 @@ describe("PDF import unit helpers", () => {
             ],
           },
         ]);
-        const floatRes = await measure(floatPkg.toZip());
+        const floatRes = await measurePictures(page, floatPkg.toZip());
         const floatingImg = floatRes.imgs.find((i) => i.isAnchor);
         const secondLine = floatRes.lines.find((l) => l.text.includes("Second line"));
         expect(floatingImg).toBeDefined();
@@ -1524,18 +1525,180 @@ describe("PDF import unit helpers", () => {
       chmodSync(noBoxesHtml, 0o755);
       const noBoxRes = await importPdf(pdf, { pdftohtmlPath: noBoxesHtml });
       expect(noBoxRes.warnings.some((w) => w.includes("no picture boxes"))).toBe(true);
-
-      // 7. Time limit enforced with a slow fake pdfimages.
-      const slowImages = join(dir, "pdfimages-slow");
-      writeFileSync(
-        slowImages,
-        `#!/bin/sh\nif [ "$1" = "-list" ]; then exec pdfimages "$@"; fi\nsleep 1\nexec pdfimages "$@"\n`,
-      );
-      chmodSync(slowImages, 0o755);
-      const slowRes = await importPdf(pdf, { pdfimagesPath: slowImages, timeoutMs: 80 });
-      expect(slowRes.warnings.length).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  /** One page of text with pictures; objects from 6 on are `extra`, which `names` maps to resources. */
+  const pictureLine = (content: string, names: string, extra: (string | Buffer)[]) =>
+    buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+      `<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</XObject<<${names}>>/Font<</F 5 0 R>>>>>>`,
+      pdfStreamObj("", `${content}\nBT /F 12 Tf 72 600 Td (${"Text below the pictures. ".repeat(3)}) Tj 0 -14 Td (${"More text of the page. ".repeat(12).slice(0, 80)}) Tj ET`),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      ...extra,
+    ]);
+  const image = (attrs: string, data: Buffer | string) => pdfStreamObj(`/Type/XObject/Subtype/Image/BitsPerComponent 8${attrs}`, data);
+  const jpegIn = (color: string, data: Buffer) => image(`/Width 2/Height 2/ColorSpace${color}/Filter/DCTDecode`, data);
+  const mediaOf = (docx: Uint8Array) => {
+    const pkg = OpcPackage.fromZip(docx);
+    return [...pkg.parts.keys()].filter((n) => n.startsWith("word/media/")).map((n) => ({ name: n, bytes: Buffer.from(pkg.getBytes(n)!) }));
+  };
+  /** Runs `use` with a program that stands in for a Poppler one. */
+  const withFake = async (script: string, use: (path: string, dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      const path = join(dir, "fake");
+      writeFileSync(path, `#!/bin/sh\n${script}\n`);
+      chmodSync(path, 0o755);
+      await use(path, dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.skipIf(!hasPdftotext())("keeps the shape of a one-pixel picture with a large mask", async () => {
+    const mask = Buffer.alloc(20 * 8, 0);
+    for (let y = 0; y < 8; y++) mask.fill(255, y * 20, y * 20 + 10); // the left half is opaque
+    const pdf = pictureLine("q 200 0 0 80 72 660 cm /S Do Q", "/S 6 0 R", [
+      image("/Width 1/Height 1/ColorSpace/DeviceRGB/SMask 7 0 R", Buffer.from([0, 0, 200])),
+      image("/Width 20/Height 8/ColorSpace/DeviceGray", mask),
+    ]);
+    const { docx, warnings } = await pdfToDocx(pdf);
+    expect(warnings).toEqual([]);
+    const png = readPngBasic(mediaOf(docx)[0]!.bytes);
+    expect([png.width, png.height]).toEqual([20, 8]);
+    expect([...png.pixels.subarray(0, 4)]).toEqual([0, 0, 200, 255]);
+    expect(png.pixels[19 * 4 + 3]).toBe(0);
+  }, 60_000);
+
+  it("does not multiply a wide picture with a tall mask", () => {
+    const strip = (width: number, height: number) => ({ width, height, channels: 1 as const, data: new Uint8Array(width * height) });
+    expect(mergeWithMask(strip(3000, 1), strip(1, 2000))).toMatchObject({ width: 3000, height: 1 });
+  });
+
+  it.skipIf(!hasPdftotext())("keeps the bytes of a JPEG only if they show what the PDF shows", async () => {
+    const sof = TINY_JPEG.indexOf(Buffer.from([0xff, 0xc0]));
+    const sized = (width: number, height: number) => {
+      const b = Buffer.from(TINY_JPEG);
+      b.writeUInt16BE(height, sof + 5);
+      b.writeUInt16BE(width, sof + 7);
+      return b;
+    };
+    const show = (color: string, data: Buffer, extra: string[] = []) =>
+      pdfToDocx(pictureLine("q 80 0 0 80 72 660 cm /J Do Q", "/J 6 0 R", [jpegIn(color, data), ...extra]));
+
+    // 196 million pixels, declared as 4.
+    const bomb = await show("/DeviceRGB", sized(14000, 14000));
+    expect(mediaOf(bomb.docx)).toEqual([]);
+    expect(bomb.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/page\(s\) 1: too many pixels/)]));
+
+    // Another size than declared, or another colour space: rendered as a viewer shows it.
+    const other = await show("/DeviceRGB", sized(3, 2));
+    expect(mediaOf(other.docx).map((m) => m.name)).toEqual([expect.stringMatching(/\.png$/)]);
+    const spot = await show("[/DeviceN[/A/B/C]/DeviceRGB 7 0 R]", TINY_JPEG, [
+      "<</FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1]/Length 2>>\nstream\n{}\nendstream",
+    ]);
+    expect(mediaOf(spot.docx).map((m) => m.name)).toEqual([expect.stringMatching(/\.png$/)]);
+
+    // A viewer ignores the EXIF orientation, a browser does not: 6 (turned) becomes 1 (upright).
+    const exif = (orientation: number) =>
+      Buffer.concat([
+        TINY_JPEG.subarray(0, 2),
+        Buffer.from([0xff, 0xe1, 0, 34, ...Buffer.from("Exif\0\0MM\0*", "latin1"), 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]),
+        TINY_JPEG.subarray(2),
+      ]);
+    const turned = mediaOf((await show("/DeviceRGB", exif(6))).docx)[0]!;
+    expect(turned.name).toMatch(/\.jpeg$/);
+    expect(turned.bytes.subarray(0, exif(1).length)).toEqual(exif(1));
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps a page's other pictures if one cannot be rendered", async () => {
+    const pdf = pictureLine("q 40 0 0 40 72 700 cm /I Do Q\nq -40 0 0 40 240 700 cm /I Do Q\nq 40 0 0 40 300 700 cm /I Do Q", "/I 6 0 R", [
+      image("/Width 2/Height 2/ColorSpace/DeviceRGB/Filter/ASCIIHexDecode", "FF0000 00FF00 0000FF FFFF00>"),
+    ]);
+    await withFake("echo boom >&2; exit 1", async (pdftoppmPath) => {
+      const { docx, warnings } = await pdfToDocx(pdf, { pdftoppmPath });
+      expect(OpcPackage.fromZip(docx).getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(2);
+      expect(warnings).toContain("Could not extract embedded picture(s) on page(s) 1: boom");
+    });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("says that embedded pictures are missing if pdfimages cannot list them", async () => {
+    const { warnings } = await pdfToDocx(pdfWithImages(["logo"]), { pdfimagesPath: "__nonexistent_pdfimages__" });
+    expect(warnings).toEqual(expect.arrayContaining([expect.stringContaining("embedded pictures on all pages were left out")]));
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("counts the bytes of a picture that is on many pages once", async () => {
+    const pdf = pdfWithImages(["logo", "logo", "logo"]);
+    const [logo] = mediaOf((await pdfToDocx(pdf)).docx);
+    const { docx, warnings } = await pdfToDocxWithLimits(pdf, {}, logo!.bytes.length + 1);
+    expect(warnings.filter((w) => w.includes("bytes"))).toEqual([]);
+    expect(OpcPackage.fromZip(docx).getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(3);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("stops extracting when all pages together take too long, and names the pages left out", async () => {
+    // Each run stays under its own timeout (1.5 s); twelve of them exceed the total of five timeouts.
+    await withFake(`[ "$1" = "-list" ] || sleep 1\nexec pdfimages "$@"`, async (pdfimagesPath) => {
+      const { docx, warnings } = await pdfToDocx(pdfWithImages(Array<"logo">(12).fill("logo")), { pdfimagesPath, timeoutMs: 1500 });
+      const slow = warnings.filter((w) => w.includes("rendering took too long"));
+      expect(slow).toEqual([expect.stringMatching(/page\(s\) \d+-12: /)]);
+      const from = Number(/page\(s\) (\d+)-12/.exec(slow[0]!)![1]);
+      expect(from).toBeGreaterThan(1);
+      expect(OpcPackage.fromZip(docx).getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(from - 1);
+    });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("does not look for drawings again once the time for it is used up", async () => {
+    await withFake(`echo x >> "$(dirname "$0")/calls"\nsleep 0.5\nexec pdftoppm "$@"`, async (pdftoppmPath, dir) => {
+      const { warnings } = await pdfToDocx(pdfWithImages(Array<"logo">(10).fill("logo")), { pdftoppmPath, timeoutMs: 700 });
+      expect(warnings).toEqual(expect.arrayContaining([expect.stringContaining("Did not look for drawings on page(s)")]));
+      // 3.5 s in all, at half a second or more each.
+      expect(readFileSync(join(dir, "calls"), "utf8").trim().split("\n").length).toBeLessThanOrEqual(7);
+    });
+  }, 60_000);
+
+  it.skipIf(!chromium)("shows pictures at their place and size: outside the text column, beside a heading and beside a table", async () => {
+    const data = new Uint8Array(await encodePng(1, 1, new Uint8Array([200, 0, 0]), 2));
+    const pic = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, data, format: "png" as const });
+    const filler = Array.from({ length: 6 }, (_, i) => line(400 + i * 14, "Body text that fills the whole width of the column from one margin to the other one."));
+    const at = (top: number, left: number, text: string, size = 12) => ({ top, left, width: text.length * size * 0.5, height: size, runs: [{ text, fontSizePt: size }] });
+    const spans = {
+      column: [line(160, "Text below the banner."), ...filler],
+      heading: [line(100, "Some text."), at(200, 72, "A heading of the page", 20), ...filler],
+      table: [
+        line(100, "Some text."),
+        ...[0, 1, 2].flatMap((r) => ["Item", "Owner", "Amount"].map((t, c) => at(200 + r * 16, 72 + c * 150, `${t}${r}`))),
+        ...filler,
+      ],
+    };
+    const cases = [
+      { name: "banner", spans: spans.column, picture: pic(0, 40, 612, 90), beside: undefined },
+      { name: "logo in the margin", spans: spans.column, picture: pic(20, 60, 40, 40), beside: undefined },
+      { name: "beside a heading", spans: spans.heading, picture: pic(400, 200, 60, 20), beside: "A heading" },
+      { name: "beside a table", spans: spans.table, picture: pic(500, 200, 60, 20), beside: "Item0" },
+    ];
+    const browser = await launchBrowser();
+    try {
+      const page = await openPage(browser);
+      const pt = (px: number) => (px * 72) / 96;
+      for (const c of cases) {
+        const pkg = reconstructDocxFromPages([{ number: 1, widthPt: 612, heightPt: 792, spans: c.spans, pictures: [c.picture] }]);
+        const { imgs, lines } = await measurePictures(page, pkg.toZip());
+        expect(imgs, c.name).toHaveLength(1);
+        const [img] = imgs;
+        const pageLeft = lines.find((l) => l.text.startsWith("Body text"))!.left - (72 * 96) / 72;
+        expect(Math.abs(pt(img!.left - pageLeft) - c.picture.left), `${c.name}: left`).toBeLessThan(1);
+        expect(Math.abs(pt(img!.width) - c.picture.width), `${c.name}: width`).toBeLessThan(1);
+        expect(Math.abs(pt(img!.height) - c.picture.height), `${c.name}: height`).toBeLessThan(1);
+        const text = lines.find((l) => l.text.startsWith(c.beside ?? "Text below"))!;
+        if (c.beside) expect(Math.abs(pt(img!.top - text.top)), `${c.name}: top`).toBeLessThan(5);
+        else expect(img!.bottom, `${c.name}: above the text`).toBeLessThanOrEqual(text.top + 0.5);
+      }
+    } finally {
+      await browser.close();
     }
   }, 60_000);
 

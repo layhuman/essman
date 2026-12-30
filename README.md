@@ -187,8 +187,11 @@ const { docx, ocrPages, warnings } = await pdfToDocx(readFileSync("scan.pdf"), {
 ```
 
 The result is a starting point for editing, not a copy of the PDF. Not
-imported today: pictures and drawings on pages with text are left out (a
-warning names pages with little text, where that may matter), the invisible text that
+imported today: vector drawings on pages with text are left out (a
+warning names pages with little text, where that may matter), and so is a
+picture behind most of the text of a page, as in a scan with its recognised
+text (with a warning); a picture that the PDF clips, fades or slightly tilts
+shows whole, solid and upright; the invisible text that
 scanning software adds is not used, text outside a page's crop box is kept,
 links inside the document keep their text but lose their target, headers, footers and page numbers become
 body text, and text set in columns may come out as a table. Pages larger than
@@ -197,11 +200,13 @@ Word's 22 inches are reduced to that. Always compare the result with the PDF.
 A PDF from someone else is untrusted input. A file with more
 than 5,000 pages, or 50,000 pieces of text (`maxTextPieces`, about 1,000 pages
 of a contract), is refused, and `maxBytes`, `timeoutMs` (per program that is
-run) and `maxScannedPages` limit what one file can cost. Rendering pages for OCR, and rendering
-pages as pictures, may each take about five times `timeoutMs` in total: pages
+run), `maxScannedPages` and `maxEmbeddedImages` (1,000 pictures on pages with
+text) limit what one file can cost. Rendering pages for OCR, rendering
+pages as pictures, and extracting the pictures of pages with text may each take
+about five times `timeoutMs` in total: pages
 that OCR does not reach are shown as pictures if they have little text, pages
-that are not rendered are left out, and a warning names them. Even so, a file
-can take 1 GB of memory and, at the defaults, about ten minutes. OCR comes on
+and pictures that are not reached are left out, and a warning names their pages. Even so, a file
+can take 1 GB of memory and, at the defaults, about fifteen minutes. OCR comes on
 top: it can take up to `timeoutMs` for each of `maxScannedPages` pages, which is
 over three hours at the defaults. For a public service, run the import in a
 process of its own, with limits on both.

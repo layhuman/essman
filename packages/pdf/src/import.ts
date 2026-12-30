@@ -32,16 +32,19 @@ import {
   pnmHeader,
   pnmSize,
   textShareOnPictures,
+  uprightJpeg,
   type ImageListEntry,
   type RawImageBox,
   type Rect,
   type TextBox,
 } from "./pictures.js";
 import {
+  attr,
   blankDocx,
   addList,
   child,
   el,
+  elements,
   parseXml,
   serializeXml,
   setProp,
@@ -943,7 +946,7 @@ interface VisualLine {
 type PageBlock =
   | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; /** Negative for a hanging indent. */ firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; listNumber?: number; stripPrefixLen?: number }
   | { kind: "table"; colWidthsPt: number[]; headerRow: boolean; rows: VisualLine[][][] }
-  | { kind: "image"; picture: EmbeddedPicture; align: "left" | "center" | "right"; leftIndentPt: number; spaceBeforePt: number; spaceAfterPt: number };
+  | { kind: "image"; picture: EmbeddedPicture; align: "left" | "center" | "right"; leftIndentPt: number; /** It does not fit the text column. */ floats: boolean; spaceBeforePt: number; spaceAfterPt: number };
 
 function spanText(s: ExtractedSpan): string {
   return s.runs.map((r) => r.text).join("");
@@ -1626,11 +1629,10 @@ function reconstructPageBlocks(
     const gapBefore = blocks.length === 0 ? 0 : Math.max(0, band.bandTop - prevBottom);
     const spaceBeforePt = gapBefore > 6 ? Math.min(36, gapBefore) : 0;
     const mid = pic.left + pic.width / 2;
-    const pageCenter = page.widthPt / 2;
     const colCenter = (bodyLeft + bodyRight) / 2;
     let align: "left" | "center" | "right" = "left";
     let leftIndentPt = 0;
-    if (pic.width < bodyWidth * 0.85 && (Math.abs(mid - pageCenter) <= 10 || Math.abs(mid - colCenter) <= 10)) {
+    if (pic.width < bodyWidth * 0.85 && Math.abs(mid - colCenter) <= 10) {
       align = "center";
     } else if (Math.abs(pic.left + pic.width - bodyRight) <= 8 && pic.left > bodyLeft + 24) {
       align = "right";
@@ -1641,6 +1643,8 @@ function reconstructPageBlocks(
     const blockIndex = blocks.length;
     blocks.push({
       kind: "image", picture: pic, align, leftIndentPt,
+      // Inline, it would be moved to the column's edge, or squeezed into the column.
+      floats: pic.left < bodyLeft - 0.5 || pic.left + pic.width > bodyRight + 0.5,
       // The paragraph also takes the height that the floating pictures need above and below.
       spaceBeforePt: spaceBeforePt + pic.top - band.bandTop,
       spaceAfterPt: 6 + band.bandBottom - pic.top - pic.height,
@@ -2083,6 +2087,12 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
   });
 
   const numParsed = parseXml(pkg.getText("word/numbering.xml")!);
+  const styleRoot = parseXml(pkg.getText("word/styles.xml")!).root;
+  /** The space before a paragraph that comes from its style, in points. */
+  const styleSpaceBefore = (styleId: string): number => {
+    const style = elements(styleRoot).find((s) => s.n === "w:style" && attr(s, "w:styleId") === styleId);
+    return Number(attr(child(child(style, "w:pPr"), "w:spacing"), "w:before") ?? 0) / 20;
+  };
   // Relationships are written once at the end: a file can hold thousands of links.
   const relsPart = "word/_rels/document.xml.rels";
   const relsParsed = parseXml(pkg.getText(relsPart)!);
@@ -2198,11 +2208,17 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       const blk = blocks[bi]!;
       if (blk.kind === "image") {
         let pPr: PropList = [];
-        pPr = setProp(pPr, el("w:spacing", { "w:before": String(ptToTwips(blk.spaceBeforePt)), "w:after": String(ptToTwips(blk.spaceAfterPt)) }), PPR_ORDER);
-        if (blk.leftIndentPt > 0) {
+        const spacing: Record<string, string> = { "w:before": String(ptToTwips(blk.spaceBeforePt)), "w:after": String(ptToTwips(blk.spaceAfterPt)) };
+        if (blk.floats) {
+          // The empty line keeps the height of the picture free.
+          spacing["w:line"] = String(Math.max(20, ptToTwips(blk.picture.height)));
+          spacing["w:lineRule"] = "exact";
+        }
+        pPr = setProp(pPr, el("w:spacing", spacing), PPR_ORDER);
+        if (!blk.floats && blk.leftIndentPt > 0) {
           pPr = setProp(pPr, el("w:ind", { "w:left": String(ptToTwips(blk.leftIndentPt)) }), PPR_ORDER);
         }
-        if (blk.align !== "left") {
+        if (!blk.floats && blk.align !== "left") {
           pPr = setProp(pPr, el("w:jc", { "w:val": blk.align }), PPR_ORDER);
         }
         const id = nextDrawingId++;
@@ -2213,7 +2229,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
         pChildren.push(...floatingRuns(bi, blk.spaceBeforePt));
         pChildren.push(
           el("w:r", null, [
-            buildDrawingXml({ rId, id, name: `Picture ${id}`, widthPt: blk.picture.width, heightPt: blk.picture.height }),
+            buildDrawingXml({ rId, id, name: `Picture ${id}`, widthPt: blk.picture.width, heightPt: blk.picture.height, ...(blk.floats ? { anchor: { leftPt: blk.picture.left, topPt: blk.spaceBeforePt, relativeFromV: "paragraph" } } : {}) }),
           ]),
         );
         bodyChildren.push(el("w:p", null, pChildren));
@@ -2222,8 +2238,12 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
 
       if (blk.kind === "table") {
         // Floating pictures belonging to a table are anchored in a paragraph just before it.
-        const floats = floatingRuns(bi);
-        if (floats.length) bodyChildren.push(el("w:p", null, floats));
+        // It is as low as Word allows, 1 pt, so that the table stays in its place.
+        const floats = floatingRuns(bi, 1);
+        if (floats.length) {
+          const spacing = el("w:spacing", { "w:before": "0", "w:after": "0", "w:line": "20", "w:lineRule": "exact" });
+          bodyChildren.push(el("w:p", null, [el("w:pPr", null, [spacing]), ...floats]));
+        }
         // Word joins two tables with nothing between them.
         if (bodyChildren[bodyChildren.length - 1]?.n === "w:tbl") bodyChildren.push(el("w:p"));
 
@@ -2288,7 +2308,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       const pContent = buildParagraphChildren(runs, { font: bodyStyle.font, fontSizePt: bodyStyle.fontSizePt, isHeading }, addExternalLink);
       const pChildren: XElement[] = [];
       if (pPr.length) pChildren.push(el("w:pPr", null, pPr));
-      pChildren.push(...floatingRuns(bi, styleId === "Normal" ? blk.spaceBeforePt : 0));
+      pChildren.push(...floatingRuns(bi, styleId === "Normal" ? blk.spaceBeforePt : styleSpaceBefore(styleId)));
       pChildren.push(...pContent);
       bodyChildren.push(el("w:p", null, pChildren));
     }
@@ -2385,7 +2405,7 @@ export async function pdfToDocxWithLimits(
       imageEntries = parseImageList(stdout);
       covered = parseImagePages(imageEntries, pages);
     } catch (e) {
-      warnings.push(`The pages were not checked for scans: ${reasonOf(e)}`);
+      warnings.push(`The pages were not checked for scans, and embedded pictures on all pages were left out: ${reasonOf(e)}`);
     }
     const entriesByPage = new Map<number, ImageListEntry[]>();
     for (const e of imageEntries) {
@@ -2555,6 +2575,19 @@ export async function pdfToDocxWithLimits(
       entry.pages.add(pageNum);
     };
 
+    const warnTime = (pageNum: number) =>
+      warnEmbedded("time", pageNum, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
+    const warnPixels = (pageNum: number) =>
+      warnEmbedded("pixels", pageNum, (p) => `Left out embedded picture(s) on page(s) ${p}: too many pixels (max ${MAX_EMBEDDED_PIXELS_PER_PAGE} per page).`);
+    const warnFailure = (pageNum: number, e: unknown) => {
+      const { killed, code, stderr } = e as { killed?: boolean; code?: unknown; stderr?: unknown };
+      // Stopped by the time limit; what it wrote before that is not the reason.
+      if (killed && code == null) return warnTime(pageNum);
+      // Without the command, whose temporary paths differ from page to page.
+      const reason = reasonOf(String(stderr ?? "").trim() || e);
+      warnEmbedded("error", pageNum, (p) => `Could not extract embedded picture(s) on page(s) ${p}: ${reason}`);
+    };
+
     const prepareTextBoxes = (page: ExtractedPage): { boxes: TextBox[]; maxBottom: number[] } => {
       const boxes: TextBox[] = [];
       for (const s of page.spans) {
@@ -2599,7 +2632,7 @@ export async function pdfToDocxWithLimits(
       targetDpi: number,
     ): Promise<{ png: Buffer; rect: Rect } | null> => {
       if (overlapsAnyText(preparedText, rect)) {
-        warnEmbedded("text-overlap", page.number, (p) => `Left out picture(s) on page(s) ${p}: text overlaps a rotated, mirrored or stencil picture.`);
+        warnEmbedded("text-overlap", page.number, (p) => `Left out picture(s) on page(s) ${p}: text overlaps a picture that has to be rendered with the page (rotated, mirrored, a stencil, or in a colour space such as CMYK).`);
         return null;
       }
       return await embeddedTime.run(() => rasterizeBox(pdfPath, page, rect, targetDpi, pdftoppmPath, embeddedRunTimeout()));
@@ -2617,11 +2650,12 @@ export async function pdfToDocxWithLimits(
     };
 
     let keptEmbedded = 0;
+    const keptData = new Map<string, Uint8Array>();
     for (let ci = 0; ci < embeddedCandidates.length; ci++) {
       const page = embeddedCandidates[ci]!;
       if (embeddedTime.over()) {
         for (let k = ci; k < embeddedCandidates.length; k++) {
-          warnEmbedded("time", embeddedCandidates[k]!.number, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
+          warnTime(embeddedCandidates[k]!.number);
         }
         break;
       }
@@ -2640,7 +2674,7 @@ export async function pdfToDocxWithLimits(
       }
       const totalPixels = allEntries.reduce((sum, e) => sum + e.width * e.height, 0);
       if (!Number.isFinite(totalPixels) || totalPixels > MAX_EMBEDDED_PIXELS_PER_PAGE) {
-        warnEmbedded("pixels", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: too many pixels (max ${MAX_EMBEDDED_PIXELS_PER_PAGE} per page).`);
+        warnPixels(page.number);
         continue;
       }
       const isMaskedAt = (idx: number) =>
@@ -2678,7 +2712,7 @@ export async function pdfToDocxWithLimits(
         }
 
         if (embeddedTime.over()) {
-          warnEmbedded("time", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
+          warnTime(page.number);
           continue;
         }
 
@@ -2703,7 +2737,7 @@ export async function pdfToDocxWithLimits(
         }
         if (needJpg) {
           if (embeddedTime.over()) {
-            warnEmbedded("time", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
+            warnTime(page.number);
             continue;
           }
           const jpgPrefix = join(pageDir, "j");
@@ -2720,19 +2754,60 @@ export async function pdfToDocxWithLimits(
         }
 
         const extracted: EmbeddedPicture[] = [];
+        /** Keeps a picture; false if a limit leaves out the rest of the page. */
         const pushPic = (rect: Rect, data: Uint8Array, format: "png" | "jpeg"): boolean => {
-          if (keptEmbedded >= maxEmbeddedImages) {
-            warnEmbedded("limit", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: reached maxEmbeddedImages (${maxEmbeddedImages}).`);
-            return false;
+          const hash = createHash("sha256").update(data).digest("hex");
+          // The same picture on many pages is stored, and counted, once.
+          const known = keptData.get(hash);
+          if (!known) {
+            if (bytes + data.length > maxScanBytes) {
+              warnEmbedded("bytes", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: total picture bytes exceed limit.`);
+              return false;
+            }
+            bytes += data.length;
+            keptData.set(hash, data);
           }
-          if (bytes + data.length > maxScanBytes) {
-            warnEmbedded("bytes", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: total picture bytes exceed limit.`);
-            return false;
-          }
-          bytes += data.length;
           keptEmbedded++;
-          extracted.push({ top: rect.top, left: rect.left, width: rect.width, height: rect.height, data, format });
+          extracted.push({ top: rect.top, left: rect.left, width: rect.width, height: rect.height, data: known ?? data, format });
+          page.pictures = extracted;
           return true;
+        };
+        const renderPic = async (rect: Rect, entry?: ImageListEntry): Promise<boolean> => {
+          const rendered = await renderBoxIfClear(page, preparedText, rect, Math.max(150, entry?.xPpi ?? 0, entry?.yPpi ?? 0));
+          return !rendered || pushPic(rendered.rect, new Uint8Array(rendered.png), "png");
+        };
+        const takePic = async (rect: Rect, entry: ImageListEntry, mainFile: string, maskFile?: string): Promise<boolean> => {
+          const raw = await readFile(mainFile);
+          if (mainFile.toLowerCase().endsWith(".jpg")) {
+            const info = jpegInfo(raw);
+            // The list gives the size that the PDF declares; whoever opens the document decodes the JPEG's own.
+            if (info.width * info.height > MAX_EMBEDDED_PIXELS_PER_PAGE) {
+              warnPixels(page.number);
+              return true;
+            }
+            // In other colour spaces (CMYK, a spot colour) the same bytes would show other colours.
+            const plain =
+              (info.components === 1 && (entry.color === "gray" || entry.color === "icc")) ||
+              (info.components === 3 && (entry.color === "rgb" || entry.color === "icc"));
+            if (maskFile || !plain || info.width !== entry.width || info.height !== entry.height) return renderPic(rect, entry);
+            return pushPic(rect, new Uint8Array(uprightJpeg(raw)), "jpeg");
+          }
+          const png = await embeddedTime.run(async () => {
+            const decoded = decodePnm(raw);
+            if (!decoded) {
+              warnEmbedded("decode-image", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: could not decode image pixels.`);
+              return null;
+            }
+            if (!maskFile) return encodePng(decoded.width, decoded.height, grayToRgb(decoded), 2);
+            const mask = decodePnm(await readFile(maskFile));
+            if (!mask) {
+              warnEmbedded("decode-mask", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: could not decode soft mask.`);
+              return null;
+            }
+            const merged = mergeWithMask(decoded, mask);
+            return encodePng(merged.width, merged.height, merged.rgba, 6);
+          });
+          return !png || pushPic(rect, new Uint8Array(png), "png");
         };
 
         const primaryFiles = needJpg ? jpgFiles : rawFiles;
@@ -2740,93 +2815,39 @@ export async function pdfToDocxWithLimits(
           boxes.length === visibleEntries.length &&
           (!needJpg || jpgFiles.length === allEntries.length) &&
           (!needRaw || rawFiles.length === allEntries.length);
+        // Where in the list, and so among the files, each box has its picture; a mask follows its picture.
+        const visibleAt = allEntries.flatMap((e, k) => (e.type === "image" || e.type === "stencil" ? [k] : []));
 
-        if (!countsMatch) {
-          // Counts differ: fall back to rendering each `<image>` box with `pdftoppm`.
-          for (const box of boxes) {
-            if (embeddedTime.over()) {
-              warnEmbedded("time", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
-              break;
-            }
-            const rect = normalizeBox(box);
-            if (!insideAndVisible(page, rect)) continue;
-            const rendered = await renderBoxIfClear(page, preparedText, rect, 150);
-            if (rendered && !pushPic(rendered.rect, new Uint8Array(rendered.png), "png")) break;
+        for (const [bi, box] of boxes.entries()) {
+          if (embeddedTime.over()) {
+            warnTime(page.number);
+            break;
           }
-        } else {
-          let entryCursor = 0;
-          for (let bi = 0; bi < boxes.length; bi++) {
-            if (embeddedTime.over()) {
-              warnEmbedded("time", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: rendering took too long (timeoutMs).`);
-              break;
-            }
-            const box = boxes[bi]!;
-            const rect = normalizeBox(box);
-            const entryIdx = allEntries.findIndex((e, k) => k >= entryCursor && (e.type === "image" || e.type === "stencil"));
-            if (entryIdx === -1) break;
-            const entry = allEntries[entryIdx]!;
-            const hasMask = isMaskedAt(entryIdx);
-            const useRaw = hasMask && needRaw;
-            const sourceList = useRaw ? rawFiles : primaryFiles;
-            const mainFile = join(pageDir, sourceList[entryIdx]!);
-            const maskFile = hasMask ? join(pageDir, sourceList[entryIdx + 1]!) : undefined;
-            entryCursor = hasMask ? entryIdx + 2 : entryIdx + 1;
-
-            if (!insideAndVisible(page, rect)) continue;
-            if (keptEmbedded >= maxEmbeddedImages) {
-              warnEmbedded("limit", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: reached maxEmbeddedImages (${maxEmbeddedImages}).`);
-              break;
-            }
-
-            if (pictureNeedsRender(box, entry)) {
-              const targetDpi = Math.max(150, entry.xPpi || 150, entry.yPpi || 150);
-              const rendered = await renderBoxIfClear(page, preparedText, rect, targetDpi);
-              if (rendered && !pushPic(rendered.rect, new Uint8Array(rendered.png), "png")) break;
-              continue;
-            }
-
-            const raw = await readFile(mainFile);
-            const isJpeg = mainFile.toLowerCase().endsWith(".jpg");
-            if (isJpeg) {
-              const info = jpegInfo(raw);
-              if (maskFile || info.components === 4 || entry.color === "cmyk") {
-                const targetDpi = Math.max(150, entry.xPpi || 150, entry.yPpi || 150);
-                const rendered = await renderBoxIfClear(page, preparedText, rect, targetDpi);
-                if (rendered && !pushPic(rendered.rect, new Uint8Array(rendered.png), "png")) break;
-              } else {
-                if (!pushPic(rect, new Uint8Array(raw), "jpeg")) break;
-              }
-              continue;
-            }
-
-            const decoded = decodePnm(raw);
-            if (!decoded) {
-              warnEmbedded("decode-image", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: could not decode image pixels.`);
-              continue;
-            }
-            if (maskFile) {
-              const maskDecoded = decodePnm(await readFile(maskFile));
-              if (!maskDecoded) {
-                warnEmbedded("decode-mask", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: could not decode soft mask.`);
-                continue;
-              }
-              const rgba = mergeWithMask(decoded, maskDecoded);
-              const png = await encodePng(decoded.width, decoded.height, rgba, 6);
-              if (!pushPic(rect, new Uint8Array(png), "png")) break;
+          const rect = normalizeBox(box);
+          if (!insideAndVisible(page, rect)) continue;
+          if (keptEmbedded >= maxEmbeddedImages) {
+            warnEmbedded("limit", page.number, (p) => `Left out embedded picture(s) on page(s) ${p}: reached maxEmbeddedImages (${maxEmbeddedImages}).`);
+            break;
+          }
+          try {
+            // If the counts differ, a box cannot be matched to its file.
+            const at = countsMatch ? visibleAt[bi]! : -1;
+            const entry = allEntries[at];
+            let more: boolean;
+            if (!entry || pictureNeedsRender(box, entry)) {
+              more = await renderPic(rect, entry);
             } else {
-              const rgb = grayToRgb(decoded);
-              const png = await encodePng(decoded.width, decoded.height, rgb, 2);
-              if (!pushPic(rect, new Uint8Array(png), "png")) break;
+              const files = isMaskedAt(at) && needRaw ? rawFiles : primaryFiles;
+              more = await takePic(rect, entry, join(pageDir, files[at]!), isMaskedAt(at) ? join(pageDir, files[at + 1]!) : undefined);
             }
+            if (!more) break;
+          } catch (e) {
+            // One picture that fails must not cost the others.
+            warnFailure(page.number, e);
           }
         }
-
-        if (extracted.length) page.pictures = extracted;
       } catch (e) {
-        // Without the command, whose temporary paths differ from page to page.
-        const stderr = String((e as { stderr?: unknown }).stderr ?? "").trim();
-        const reason = stderr ? reasonOf(stderr) : reasonOf(e);
-        warnEmbedded("error", page.number, (p) => `Could not extract embedded picture(s) on page(s) ${p}: ${reason}`);
+        warnFailure(page.number, e);
       } finally {
         await rm(pageDir, { recursive: true, force: true });
       }
@@ -2841,7 +2862,8 @@ export async function pdfToDocxWithLimits(
     if (leftOut.length) {
       const stillLeftOut: ExtractedPage[] = [];
       for (const page of leftOut) {
-        if (!page.pictures?.length) {
+        // Without time to look again, the warning stays.
+        if (!page.pictures?.length || pictureTime.over()) {
           stillLeftOut.push(page);
           continue;
         }
