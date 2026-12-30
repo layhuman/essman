@@ -1452,17 +1452,19 @@ function detectAlignment(
   return "left";
 }
 
+interface PageMargins {
+  leftPt: number;
+  rightPt: number;
+  topPt: number;
+  bottomPt: number;
+}
+
 function estimatePageMargins(
   lines: VisualLine[],
   pageWidthPt: number,
   pageHeightPt: number,
   inlinePics: EmbeddedPicture[] = [],
-): {
-  leftPt: number;
-  rightPt: number;
-  topPt: number;
-  bottomPt: number;
-} {
+): PageMargins {
   if (!lines.length && !inlinePics.length) return { leftPt: 72, rightPt: 72, topPt: 72, bottomPt: 72 };
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   const leftPt = lines.length
@@ -1577,17 +1579,19 @@ function reconstructPageBlocks(
   sizes: number[],
   isFirstPage: boolean,
   budget: { segments: number; cells: number },
+  { inline: inlinePics, floating: floatingPics }: ReturnType<typeof classifyPagePictures>,
+  margins: PageMargins,
+  /** Those of the page's section, which its pictures are placed in. */
+  sectionMargins: PageMargins,
 ): {
   blocks: PageBlock[];
-  margins: { leftPt: number; rightPt: number; topPt: number; bottomPt: number };
   floatingByBlock: Map<number, { pic: EmbeddedPicture; anchorTopPt: number }[]>;
 } {
   budget.segments = TABLE_SCAN_BUDGET;
-  const pagePictures = page.picture ? [] : (page.pictures ?? []);
-  const { inline: inlinePics, floating: floatingPics } = classifyPagePictures(lines, pagePictures);
-  const margins = estimatePageMargins(lines, page.widthPt, page.heightPt, inlinePics);
   const bodyLeft = margins.leftPt;
   const bodyRight = Math.max(bodyLeft + 100, page.widthPt - margins.rightPt);
+  const colLeft = sectionMargins.leftPt;
+  const colRight = page.widthPt - sectionMargins.rightPt;
   const bodyWidth = bodyRight - bodyLeft;
 
   const blocks: PageBlock[] = [];
@@ -1629,22 +1633,22 @@ function reconstructPageBlocks(
     const gapBefore = blocks.length === 0 ? 0 : Math.max(0, band.bandTop - prevBottom);
     const spaceBeforePt = gapBefore > 6 ? Math.min(36, gapBefore) : 0;
     const mid = pic.left + pic.width / 2;
-    const colCenter = (bodyLeft + bodyRight) / 2;
+    const colCenter = (colLeft + colRight) / 2;
     let align: "left" | "center" | "right" = "left";
     let leftIndentPt = 0;
-    if (pic.width < bodyWidth * 0.85 && Math.abs(mid - colCenter) <= 10) {
+    if (pic.width < (colRight - colLeft) * 0.85 && Math.abs(mid - colCenter) <= 10) {
       align = "center";
-    } else if (Math.abs(pic.left + pic.width - bodyRight) <= 8 && pic.left > bodyLeft + 24) {
+    } else if (Math.abs(pic.left + pic.width - colRight) <= 8 && pic.left > colLeft + 24) {
       align = "right";
     } else {
-      const ind = Math.max(0, pic.left - bodyLeft);
+      const ind = Math.max(0, pic.left - colLeft);
       if (ind > 6) leftIndentPt = ind;
     }
     const blockIndex = blocks.length;
     blocks.push({
       kind: "image", picture: pic, align, leftIndentPt,
       // Inline, it would be moved to the column's edge, or squeezed into the column.
-      floats: pic.left < bodyLeft - 0.5 || pic.left + pic.width > bodyRight + 0.5,
+      floats: pic.left < colLeft - 0.5 || pic.left + pic.width > colRight + 0.5,
       // The paragraph also takes the height that the floating pictures need above and below.
       spaceBeforePt: spaceBeforePt + pic.top - band.bandTop,
       spaceAfterPt: 6 + band.bandBottom - pic.top - pic.height,
@@ -1781,7 +1785,7 @@ function reconstructPageBlocks(
     }
   }
 
-  return { blocks, margins, floatingByBlock };
+  return { blocks, floatingByBlock };
 }
 
 // ---------------------------------------------------------------------------
@@ -2143,9 +2147,20 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
   const pageLines = pages.map((p) => groupSpansIntoLines(p.spans, bodyStyle.fontSizePt));
   const sizes = headingSizes(pageLines, bodyStyle.fontSizePt);
   const budget = { segments: 0, cells: MAX_TABLE_CELLS };
+  const pagePics = pages.map((p, idx) => classifyPagePictures(pageLines[idx]!, p.picture ? [] : (p.pictures ?? [])));
+  const pageMargins = pages.map((p, idx) => estimatePageMargins(pageLines[idx]!, p.widthPt, p.heightPt, pagePics[idx]!.inline));
+  /** A page of another size or orientation needs its own section, and a picture of a page has it to itself. */
+  const endsSection = (idx: number) => {
+    const [page, next] = [pages[idx]!, pages[idx + 1]];
+    return !next || Boolean(page.picture || next.picture) || Math.abs(next.widthPt - page.widthPt) > 4 || Math.abs(next.heightPt - page.heightPt) > 4;
+  };
+  // A section has the margins of its last page.
+  const sectionMargins = [...pageMargins];
+  for (let idx = pages.length - 2; idx >= 0; idx--) if (!endsSection(idx)) sectionMargins[idx] = sectionMargins[idx + 1]!;
   const pageReconstructions = pages.map((p, idx) => ({
     page: p,
-    ...reconstructPageBlocks(p, pageLines[idx]!, bodyStyle.fontSizePt, sizes, idx === 0, budget),
+    margins: pageMargins[idx]!,
+    ...reconstructPageBlocks(p, pageLines[idx]!, bodyStyle.fontSizePt, sizes, idx === 0, budget, pagePics[idx]!, pageMargins[idx]!, sectionMargins[idx]!),
   }));
   const words = documentWords(pageLines);
 
@@ -2313,9 +2328,8 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       bodyChildren.push(el("w:p", null, pChildren));
     }
 
-    // A page of another size or orientation needs its own section, and a picture of a page has it to itself.
-    const nextRec = pageReconstructions[pIdx + 1];
-    if (nextRec && (page.picture || nextRec.page.picture || Math.abs(nextRec.page.widthPt - page.widthPt) > 4 || Math.abs(nextRec.page.heightPt - page.heightPt) > 4)) {
+    // The last section's properties follow at the end of the body.
+    if (pIdx < pages.length - 1 && endsSection(pIdx)) {
       const sectPr = buildSectionPr(page.widthPt, page.heightPt, margins);
       const lastBlock = blocks.length > 0 || page.picture ? bodyChildren[bodyChildren.length - 1] : undefined;
       const existingPPr = lastBlock && lastBlock.n === "w:p" ? child(lastBlock, "w:pPr") : undefined;

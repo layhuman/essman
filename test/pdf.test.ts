@@ -20,7 +20,7 @@ import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium, launch as launchBrowser, openPage } from "./browser/harness.js";
 import { pdfToDocxWithLimits } from "../packages/pdf/src/import.js";
-import { encodePng, mergeWithMask } from "../packages/pdf/src/pictures.js";
+import { encodePng, jpegInfo, mergeWithMask } from "../packages/pdf/src/pictures.js";
 
 const chromium = findChromium();
 
@@ -1595,6 +1595,17 @@ describe("PDF import unit helpers", () => {
     expect(mediaOf(bomb.docx)).toEqual([]);
     expect(bomb.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/page\(s\) 1: too many pixels/)]));
 
+    // The same behind a fill byte, which decoders skip, with a false frame header in a comment.
+    const hidden = Buffer.concat([
+      TINY_JPEG.subarray(0, 2),
+      Buffer.from([0xff, 0xff, 0xfe, 0, 14, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 2, 0, 2, 3]),
+      sized(14000, 14000).subarray(2, sof),
+      Buffer.from([0xff]),
+      sized(14000, 14000).subarray(sof),
+    ]);
+    expect(jpegInfo(hidden)).toEqual({ width: 14000, height: 14000, components: 3 });
+    expect(mediaOf((await show("/DeviceRGB", hidden)).docx)).toEqual([]);
+
     // Another size than declared, or another colour space: rendered as a viewer shows it.
     const other = await show("/DeviceRGB", sized(3, 2));
     expect(mediaOf(other.docx).map((m) => m.name)).toEqual([expect.stringMatching(/\.png$/)]);
@@ -1640,9 +1651,9 @@ describe("PDF import unit helpers", () => {
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("stops extracting when all pages together take too long, and names the pages left out", async () => {
-    // Each run stays under its own timeout (1.5 s); twelve of them exceed the total of five timeouts.
+    // Each run stays under its own timeout (2 s); twelve of them exceed the total of five timeouts.
     await withFake(`[ "$1" = "-list" ] || sleep 1\nexec pdfimages "$@"`, async (pdfimagesPath) => {
-      const { docx, warnings } = await pdfToDocx(pdfWithImages(Array<"logo">(12).fill("logo")), { pdfimagesPath, timeoutMs: 1500 });
+      const { docx, warnings } = await pdfToDocx(pdfWithImages(Array<"logo">(12).fill("logo")), { pdfimagesPath, timeoutMs: 2000 });
       const slow = warnings.filter((w) => w.includes("rendering took too long"));
       expect(slow).toEqual([expect.stringMatching(/page\(s\) \d+-12: /)]);
       const from = Number(/page\(s\) (\d+)-12/.exec(slow[0]!)![1]);
@@ -1674,7 +1685,11 @@ describe("PDF import unit helpers", () => {
         ...filler,
       ],
     };
-    const cases = [
+    // A last page of short lines makes the column of the whole section narrow.
+    const signatures = [at(100, 144, "Signed:"), at(130, 144, "Name:")];
+    const cases: { name: string; spans: ExtractedPage["spans"]; picture: ReturnType<typeof pic>; beside?: string; lastPage?: ExtractedPage["spans"] }[] = [
+      { name: "wide, before a page of short lines", spans: spans.column, picture: pic(72, 40, 460, 100), lastPage: signatures },
+      { name: "indented, before a page of short lines", spans: spans.column, picture: pic(200, 40, 100, 60), lastPage: signatures },
       { name: "banner", spans: spans.column, picture: pic(0, 40, 612, 90), beside: undefined },
       { name: "logo in the margin", spans: spans.column, picture: pic(20, 60, 40, 40), beside: undefined },
       { name: "beside a heading", spans: spans.heading, picture: pic(400, 200, 60, 20), beside: "A heading" },
@@ -1685,11 +1700,14 @@ describe("PDF import unit helpers", () => {
       const page = await openPage(browser);
       const pt = (px: number) => (px * 72) / 96;
       for (const c of cases) {
-        const pkg = reconstructDocxFromPages([{ number: 1, widthPt: 612, heightPt: 792, spans: c.spans, pictures: [c.picture] }]);
+        const pkg = reconstructDocxFromPages([
+          { number: 1, widthPt: 612, heightPt: 792, spans: c.spans, pictures: [c.picture] },
+          ...(c.lastPage ? [{ number: 2, widthPt: 612, heightPt: 792, spans: c.lastPage }] : []),
+        ]);
         const { imgs, lines } = await measurePictures(page, pkg.toZip());
         expect(imgs, c.name).toHaveLength(1);
         const [img] = imgs;
-        const pageLeft = lines.find((l) => l.text.startsWith("Body text"))!.left - (72 * 96) / 72;
+        const pageLeft = lines.find((l) => l.text.startsWith("Body text"))!.left - ((c.lastPage ? 144 : 72) * 96) / 72;
         expect(Math.abs(pt(img!.left - pageLeft) - c.picture.left), `${c.name}: left`).toBeLessThan(1);
         expect(Math.abs(pt(img!.width) - c.picture.width), `${c.name}: width`).toBeLessThan(1);
         expect(Math.abs(pt(img!.height) - c.picture.height), `${c.name}: height`).toBeLessThan(1);

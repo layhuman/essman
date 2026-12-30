@@ -111,20 +111,40 @@ export function parsePdftohtmlImages(
   return boxes;
 }
 
+/**
+ * The segments of a JPEG before its first scan: the marker, and where its
+ * length field is and how long it is. Read as decoders do, with fill bytes and
+ * markers without a length, or a crafted file could hide its real frame header.
+ * Stops at anything else.
+ */
+function* jpegSegments(b: Buffer): Generator<{ marker: number; at: number; length: number }> {
+  if (b[0] !== 0xff || b[1] !== 0xd8) return;
+  for (let i = 2; i + 4 <= b.length && b[i] === 0xff; ) {
+    const marker = b[i + 1]!;
+    if (marker === 0xff) i += 1;
+    else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) i += 2;
+    else {
+      const length = b.readUInt16BE(i + 2);
+      if (marker < 0xc0 || marker === 0xd8 || marker === 0xd9 || marker === 0xda || length < 2) return;
+      yield { marker, at: i + 2, length };
+      i += 2 + length;
+    }
+  }
+}
+
 /** Read dimensions and component count from a JPEG SOF0/SOF1/SOF2 frame header. */
 export function jpegInfo(b: Buffer): { width: number; height: number; components: number } {
-  // Segments up to the frame header: ff, marker, length.
-  for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) {
-    const marker = b[i + 1]!;
-    if (marker >= 0xc0 && marker <= 0xc2) {
-      return {
-        height: b.readUInt16BE(i + 5),
-        width: b.readUInt16BE(i + 7),
-        components: b[i + 9]!,
-      };
+  for (const { marker, at } of jpegSegments(b)) {
+    if (marker >= 0xc0 && marker <= 0xc2 && at + 8 <= b.length) {
+      return { height: b.readUInt16BE(at + 3), width: b.readUInt16BE(at + 5), components: b[at + 7]! };
     }
   }
   return { width: 0, height: 0, components: 0 };
+}
+
+export function jpegSize(b: Buffer): { width: number; height: number } {
+  const { width, height } = jpegInfo(b);
+  return { width, height };
 }
 
 /**
@@ -133,10 +153,10 @@ export function jpegInfo(b: Buffer): { width: number; height: number; components
  */
 export function uprightJpeg(b: Buffer): Buffer {
   let out = b;
-  for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda; i += 2 + b.readUInt16BE(i + 2)) {
-    if (b[i + 1] !== 0xe1 || b.toString("latin1", i + 4, i + 10) !== "Exif\0\0") continue;
-    const start = i + 10;
-    const end = Math.min(b.length, i + 2 + b.readUInt16BE(i + 2));
+  for (const { marker, at: from, length } of jpegSegments(b)) {
+    if (marker !== 0xe1 || b.toString("latin1", from + 2, from + 8) !== "Exif\0\0") continue;
+    const start = from + 8;
+    const end = Math.min(b.length, from + length);
     if (end - start < 8) continue;
     const little = b.toString("latin1", start, start + 2) === "II";
     const u16 = (at: number) => (little ? b.readUInt16LE(at) : b.readUInt16BE(at));
@@ -151,11 +171,6 @@ export function uprightJpeg(b: Buffer): Buffer {
     }
   }
   return out;
-}
-
-export function jpegSize(b: Buffer): { width: number; height: number } {
-  const { width, height } = jpegInfo(b);
-  return { width, height };
 }
 
 export const pnmHeader = (b: Buffer) => /^P[56]\s+(\d+)\s+(\d+)\s+255\s/.exec(b.toString("latin1", 0, 64));

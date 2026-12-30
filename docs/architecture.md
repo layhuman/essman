@@ -376,7 +376,8 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   picture is tied to a paragraph, not to a page: one with no text beside it is
   inline in its own paragraph, or, if it does not fit the text column, floats
   from an empty one of its height (a negative indent is not laid out); pictures
-  that touch it or share its band float from that paragraph; any other floats behind the text from the nearest
+  that touch it or share its band float from that paragraph (one nearly as tall
+  as its page may push text to the next, as margins are at least 36 pt); any other floats behind the text from the nearest
   paragraph. On a page at least half covered by pictures with most of its text
   on them, they are left out: it may be a scan with its recognised text, whose
   words would show twice. Poppler's lists do not show some things, so
