@@ -1,5 +1,5 @@
 import { useId, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { bodyBlocks, PAGE_MARGINS, PAGE_SIZES, type EssmanEditor, type PageSetup } from "@essman/editor";
+import { PAGE_MARGINS, PAGE_SIZES, type EssmanEditor, type PageSetup } from "@essman/editor";
 
 const PT_PER_IN = 72;
 const PRESET_TOLERANCE_PT = 0.5;
@@ -316,14 +316,6 @@ const EXACT_KEYS: Record<keyof PageSetupState["dirty"], keyof PageSetupState["ex
   marginLeft: "marginLeftPt",
 };
 
-/** The 0-based section of the body cursor, from the public `bodyBlocks` helper. */
-function currentSectionIndex(editor: EssmanEditor): number {
-  const { doc, selection } = editor.view.state;
-  const blocks = bodyBlocks(doc);
-  const at = blocks.find((b) => selection.$from.pos < b.pos + b.node.nodeSize) ?? blocks[blocks.length - 1];
-  return at?.section ?? 0;
-}
-
 export interface PageSetupPanelProps {
   editor: EssmanEditor;
   state: PageSetupState;
@@ -402,7 +394,7 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
       return;
     }
 
-    const target = multiSection && next.scope === "section" ? currentSectionIndex(editor) : "all";
+    const target = multiSection && next.scope === "section" ? "current" : "all";
     if (editor.setPageSetup(change, target)) onDone();
     else onChange({ ...next, error: PAGE_SETUP_REFUSED, invalidField: null });
   };

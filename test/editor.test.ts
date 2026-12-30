@@ -829,6 +829,15 @@ describe("page setup", () => {
     e.destroy();
   });
 
+  it("changes the cursor's section as \"current\"", () => {
+    const e = open();
+    const before = setups(e);
+    cursorAt(e, "two");
+    expect(e.setPageSetup({ marginLeftPt: 80 }, "current")).toBe(true);
+    expect(setups(e)).toEqual([before[0], { ...before[1], marginLeftPt: 80 }, before[2]]);
+    e.destroy();
+  });
+
   it("changes one section, inside a locked control too, and nothing else in the file", () => {
     for (const [section, old, now] of [
       [0, 'w:w="12240" w:h="15840" w:code="1"', 'w:w="11906" w:h="16838"'],

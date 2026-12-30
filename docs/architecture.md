@@ -312,7 +312,8 @@ Anything sized or placed by a page (floating pictures, new tables and
 pictures) takes the geometry of its own section or page, never the body's
 final section (see "Pictures").
 
-`setPageSetup` changes the size, orientation and margins of one section or of
+`setPageSetup` changes the size, orientation and margins of one section, of the
+`"current"` one (that of the open header or footer, or else of the cursor) or of
 all; `withPageSetup` (`@essman/docx`) rewrites `w:pgSz` and `w:pgMar` and leaves
 the rest of the `w:sectPr` alone. All sections are checked before any changes,
 so a value that leaves one of them without room for text changes none. As in

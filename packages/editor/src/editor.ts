@@ -1079,7 +1079,8 @@ export class EssmanEditor implements C.CommandHost {
 
   /**
    * Change the page size, orientation or margins of one section, or of all of
-   * them. What `change` leaves out stays as it is in each section, except that
+   * them; `"current"` is the one that `pageSetup()` reads: that of the open
+   * header or footer, or else of the cursor. What `change` leaves out stays as it is in each section, except that
    * a page turned by `orientation` turns its margins too, as in Word. A new
    * width and height for all sections, without an `orientation`, leaves
    * landscape sections landscape. Not undone by Undo.
@@ -1088,8 +1089,10 @@ export class EssmanEditor implements C.CommandHost {
    * such section, if a side of the page is not between 36 and 1584 pt (Word's
    * limits), or if a section would have less than 72 pt for text either way.
    */
-  setPageSetup(change: Partial<PageSetup>, section: number | "all" = "all"): boolean {
+  setPageSetup(change: Partial<PageSetup>, section: number | "all" | "current" = "all"): boolean {
     if (this.opts.editable === false || !isValidChange(change)) return false;
+    if (section === "current") section = this.currentSection();
+    const target = section;
     const sections = documentSections(this.view.state.doc, this.ctx.sectPr);
     if (section !== "all" && !(Number.isInteger(section) && section >= 0 && section < sections.length)) return false;
     const targets = section === "all" ? sections : [sections[section]];
@@ -1099,7 +1102,7 @@ export class EssmanEditor implements C.CommandHost {
       withPageSetup(sectPr, paperOnly ? { ...change, orientation: readPageSetup(sectPr).orientation } : change);
     const results = targets.map(update);
     if (!results.every(hasRoomForText)) return false;
-    if (results.some((next, i) => next !== targets[i])) this.changePageSetting(() => this.updateSectionProps(section, sections.length, update));
+    if (results.some((next, i) => next !== targets[i])) this.changePageSetting(() => this.updateSectionProps(target, sections.length, update));
     return true;
   }
 

@@ -372,6 +372,22 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
     expect(s1.marginTopPt).toBeCloseTo(72, 0.5);
   }, 30_000);
 
+  it("changes the section whose header is open, not that of the body cursor", async () => {
+    await mount({ body: TWO_SECTIONS, header: P("HEAD") });
+    await placeCursorIn("First");
+    expect(await page.evaluate(() => (window as any).ed.editHeaderFooter("header", 1))).toBe(true);
+    const first = await pageSetup(0);
+    await pageSetupButton().click();
+    // The values shown are those of the second section.
+    expect(await panelInfo()).toMatchObject({ paperSize: "letter", left: "1.00" });
+    await form().getByLabel("Paper size").selectOption("legal");
+    await form().getByLabel("Apply to").selectOption("section");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect((await pageSetup(1)).heightPt).toBe(1008);
+    expect(await pageSetup(0)).toEqual(first);
+  }, 30_000);
+
   it("leaves untouched values of the other section alone when applying to the whole document", async () => {
     await mount({ body: TWO_SECTIONS });
     await placeCursorIn("First");
