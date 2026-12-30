@@ -177,9 +177,18 @@ importers:
 
   packages/pdf:
     dependencies:
+      '@essman/docx':
+        specifier: workspace:*
+        version: link:../docx
       '@essman/editor':
         specifier: workspace:*
         version: link:../editor
+      '@essman/model':
+        specifier: workspace:*
+        version: link:../model
+      '@essman/ooxml':
+        specifier: workspace:*
+        version: link:../ooxml
       esbuild:
         specifier: 0.28.2
         version: 0.28.2

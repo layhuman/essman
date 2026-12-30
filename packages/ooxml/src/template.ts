@@ -4,6 +4,7 @@
  * Paragraph, Quote, Table Grid, Hyperlink, Footnote/Comment styles.
  */
 import { OpcPackage } from "./opc.js";
+import { escapeAttr } from "./xml.js";
 
 export const NS = {
   w: "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -71,7 +72,7 @@ function heading(level: number, sizePt: number, color: string, before: number, a
 export function blankDocx(opts: BlankOptions = {}): OpcPackage {
   const a4 = opts.pageSize === "a4";
   const sz = Math.round((opts.fontSize ?? 11) * 2);
-  const font = opts.font;
+  const font = opts.font ? escapeAttr(opts.font) : undefined;
   const fontsXml = font
     ? `<w:rFonts w:ascii="${font}" w:eastAsia="${font}" w:hAnsi="${font}" w:cs="${font}"/>`
     : `<w:rFonts w:asciiTheme="minorHAnsi" w:eastAsiaTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"/>`;

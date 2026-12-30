@@ -7,10 +7,10 @@ to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
 tracked changes, fields, content controls and everything else in the file
 survive editing, and real-time collaboration comes built in.
 
-> Status: **early development (phase 3 of 5)**. The core model, lossless
-> DOCX round-tripping, the editor, collaboration, pagination and PDF export
-> work today. Legal drafting tools and PDF import are next. See the
-> [roadmap](#roadmap).
+> Status: **early development (phase 4 of 5)**. The core model, lossless
+> DOCX round-tripping, the editor, collaboration, pagination, legal drafting
+> tools, PDF export and best-effort PDF import work today. Integrations are
+> next. See the [roadmap](#roadmap).
 
 ## Why another editor?
 
@@ -51,6 +51,7 @@ essman takes a different approach:
 | Pages | Live pagination as you type: page size, orientation and margins per section (printed and exported to PDF at each page's size), page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables split between rows and inside rows, with header rows repeated on each page |
 | Headers and footers | Edited in place: double-click a header or footer (or call `editHeaderFooter`) to edit it on every page that shows it, Esc or a double-click on the body to return; a page without one gets a new one. Default, first-page and even-page headers/footers with inheritance between sections; pictures (inline, in front of and behind text); tall headers and footers push the body as in Word; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
 | PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
+| PDF import | Best-effort server-side PDF → DOCX import in [`@essman/pdf`](packages/pdf) (`pdfToDocx` / `importPdf`): paragraphs, headings, inline styles, lists, tables, mixed page sizes, plus pluggable / Tesseract OCR for scanned pages |
 | Collaboration | Yjs binding (`y-prosemirror`) with shared package parts. Remote cursors and collaborative undo are wired up but not yet covered by tests |
 
 ## Packages
@@ -62,7 +63,7 @@ essman takes a different approach:
 | [`@essman/docx`](packages/docx) | DOCX import/export (works in Node and the browser) |
 | [`@essman/editor`](packages/editor) | The framework-agnostic editor |
 | [`@essman/react`](packages/react) | React component, toolbar and context menu |
-| [`@essman/pdf`](packages/pdf) | Server-side PDF export in headless Chromium |
+| [`@essman/pdf`](packages/pdf) | Server-side PDF export in headless Chromium and best-effort PDF import (with OCR) |
 
 ## Quick start
 
@@ -156,6 +157,21 @@ document's fonts on the server (or metric-compatible substitutes: Carlito for
 Calibri, Caladea for Cambria, Liberation for Arial/Times New Roman/Courier
 New), or lines will break differently from Word.
 
+### PDF import
+
+`@essman/pdf` also provides best-effort PDF → DOCX import using Poppler
+(`poppler-utils`) for digital PDFs and either a custom `OcrProvider` or
+`tesseract` for scanned pages:
+
+```ts
+import { pdfToDocx, importPdf } from "@essman/pdf";
+
+const { docx, pages, ocrPages } = await pdfToDocx(readFileSync("scan.pdf"), {
+  ocr: "auto", // uses tesseract if installed, or pass ocrProvider
+});
+const doc = await importPdf(readFileSync("contract.pdf"));
+```
+
 ## Testing fidelity with your own documents
 
 Put `.docx` files in [`fixtures/private/`](fixtures/private) (git-ignored)
@@ -171,8 +187,8 @@ reproduction.
 1. **Foundation** *(done)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
 2. **Pages** *(done)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images, long footnotes, endnotes) and PDF export.
 3. **Legal drafting** *(done)*: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
-4. **PDF import** *(next)*: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
-5. **Integrations**: collaboration server, conversion service, embedding guides.
+4. **PDF import** *(done)*: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
+5. **Integrations** *(next)*: collaboration server, conversion service, embedding guides.
 
 Known gaps in the page layout today:
 

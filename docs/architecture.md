@@ -335,6 +335,20 @@ depend on the editor's object URLs. Chromium's page boundaries drift by a
 fraction of a pixel per page, so print frames are clipped to their paper to
 keep the next page's top edge from leaking onto the previous page.
 
+## PDF import
+
+`@essman/pdf` also provides best-effort PDF → DOCX import (`pdfToDocx` and
+`importPdf`). Poppler's `pdftohtml -xml` extracts positioned text runs,
+font metadata, colors and links; `reconstructDocxFromPages` clusters visual
+lines into headings (`Title`, `Heading1`–`Heading3`), merged paragraphs
+(with alignment, indents and spacing), bullet/numbered lists, multi-column
+tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
+(`safeLinkTarget`) and per-section page sizes, writing a standard lossless
+`.docx` package (`blankDocx` + `setProp`). Scanned pages below `ocrMinChars`
+(or all pages with `ocr: "always"`) are rasterized via `pdftoppm` and passed
+to a caller-supplied `OcrProvider` or the built-in `tesseractOcr()` TSV
+provider.
+
 ## Editing semantics
 
 Commands (in `commands.ts`) edit property lists through `setProp`, which

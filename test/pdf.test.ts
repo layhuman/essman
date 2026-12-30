@@ -2,8 +2,16 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { inflateSync } from "node:zlib";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
 import { buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "./build-docx.js";
-import { PdfRenderer } from "@essman/pdf";
-import { OpcPackage } from "@essman/ooxml";
+import {
+  PdfRenderer,
+  pdfToDocx,
+  importPdf,
+  parsePdftohtmlXml,
+  parseTesseractTsv,
+  reconstructDocxFromPages,
+} from "@essman/pdf";
+import { OpcPackage, parseXml } from "@essman/ooxml";
+import { importDocx, exportDocx } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium } from "./browser/harness.js";
 
@@ -216,4 +224,262 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
       expect(note!.yMax).toBeLessThanOrEqual(note!.pageH - 72 + 1);
     }
   }, 90_000);
+
+  it.skipIf(!hasPdftotext())("imports a digital PDF with headings, wrapped paragraphs, inline styles, lists, tables and mixed page sizes", async () => {
+    const filler = "This paragraph wraps across multiple lines so PDF import must merge consecutive body lines into one editable paragraph without splitting every line into its own block.";
+    const cell = (t: string, w: number, bold = false) =>
+      `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr><w:p><w:r>${bold ? "<w:rPr><w:b/></w:rPr>" : ""}<w:t>${t}</w:t></w:r></w:p></w:tc>`;
+    const tbl =
+      `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="9360" w:type="dxa"/></w:tblPr>` +
+      `<w:tblGrid><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/></w:tblGrid>` +
+      `<w:tr>${cell("Item", 3120, true)}${cell("Owner", 3120, true)}${cell("Amount", 3120, true)}</w:tr>` +
+      `<w:tr>${cell("Alpha", 3120)}${cell("Alice", 3120)}${cell("100", 3120)}</w:tr>` +
+      `<w:tr>${cell("Beta", 3120)}${cell("Bob", 3120)}${cell("250", 3120)}</w:tr>` +
+      `</w:tbl>`;
+    const sectPortrait = `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const sectLandscape = `<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
+    const body =
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Master Overview</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t xml:space="preserve">${filler} Includes </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:t xml:space="preserve">, </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:r><w:rPr><w:color w:val="1A5FB4"/></w:rPr><w:t>blue</w:t></w:r><w:r><w:t> words.</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>• Bullet item one</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>• Bullet item two</w:t></w:r></w:p>` +
+      tbl +
+      `<w:p><w:pPr>${sectPortrait}</w:pPr><w:r><w:t>End of portrait page.</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>Landscape Schedule Page</w:t></w:r></w:p>`;
+    const srcPkg = OpcPackage.fromZip(buildDocx(body));
+    srcPkg.setText(
+      "word/document.xml",
+      srcPkg.getText("word/document.xml")!.replace(/<w:sectPr>(?:(?!<w:sectPr>)[\s\S])*?<\/w:sectPr><\/w:body>/, `${sectLandscape}</w:body>`),
+    );
+    const { pdf } = await renderer.render(srcPkg.toZip());
+
+    const imported = await importPdf(pdf, { ocr: "off" });
+    expect(imported.pages).toBe(2);
+    expect(imported.ocrPages).toEqual([]);
+    const xml = imported.pkg.getText("word/document.xml")!;
+    expect(xml).toContain("Master Overview");
+    expect(xml).toContain("Landscape Schedule Page");
+    expect(xml).toMatch(/w:pStyle w:val="(?:Title|Heading[123])"/);
+    expect(xml).toContain("<w:b/>");
+    expect(xml).toContain("<w:i/>");
+    // PDF float RGB conversion may round channel values by ±1 LSB (0x5F -> 0x5E).
+    expect(xml).toMatch(/<w:color w:val="1A5[EF]B4"/i);
+    // Wrapped multi-line filler paragraph merged into a single paragraph node.
+    let mergedParaFound = false;
+    imported.doc.descendants((n) => {
+      if (n.type.name === "paragraph" && n.textContent.includes("This paragraph wraps") && n.textContent.includes("blue words.")) {
+        mergedParaFound = true;
+      }
+      return true;
+    });
+    expect(mergedParaFound).toBe(true);
+    // Bullet list reconstructed in numbering.xml.
+    expect(imported.pkg.getText("word/numbering.xml")).toContain("<w:abstractNum");
+    // Multi-column table reconstructed as a real OOXML table with header row & all cells.
+    let tableCount = 0;
+    let tableText = "";
+    imported.doc.descendants((n) => {
+      if (n.type.name === "table") {
+        tableCount++;
+        tableText += n.textContent;
+      }
+      return true;
+    });
+    expect(tableCount).toBe(1);
+    for (const word of ["Item", "Owner", "Amount", "Alpha", "Alice", "100", "Beta", "Bob", "250"]) {
+      expect(tableText).toContain(word);
+    }
+    expect(xml).toContain('w:orient="landscape"');
+    const roundTripped = importDocx(exportDocx(imported));
+    expect(roundTripped.doc.textContent).toContain("Master Overview");
+    expect(roundTripped.doc.textContent).toContain("Landscape Schedule Page");
+  }, 90_000);
+
+  it.skipIf(!hasPdftotext())("runs OCR on scanned image-only PDF pages via OcrProvider, supports ocr: always and plain-string OCR, and warns gracefully when unavailable", async () => {
+    const { pdf } = await renderer.render(buildDocx("<w:p/>"));
+    const seenPngs: Uint8Array[] = [];
+    const seenPages: number[] = [];
+    const res = await pdfToDocx(pdf, {
+      ocr: "auto",
+      ocrDpi: 150,
+      ocrProvider: async (png, info) => {
+        seenPngs.push(png);
+        seenPages.push(info.page);
+        return {
+          spans: [
+            { top: 72, left: 72, width: 220, height: 18, runs: [{ text: "Scanned Heading", fontSizePt: 18, bold: true }] },
+            { top: 110, left: 72, width: 400, height: 11, runs: [{ text: "Recognized body text from scan.", fontSizePt: 11 }] },
+          ],
+        };
+      },
+    });
+    expect(res.pages).toBe(1);
+    expect(res.ocrPages).toEqual([1]);
+    expect(seenPages).toEqual([1]);
+    expect(Array.from(seenPngs[0]!.subarray(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const doc = importDocx(res.docx);
+    expect(doc.doc.textContent).toContain("Scanned Heading");
+    expect(doc.doc.textContent).toContain("Recognized body text from scan.");
+
+    // ocr: "always" overrides digital text layer and supports plain-string OcrResult.
+    const { pdf: digitalPdf } = await renderer.render(buildDocx("<w:p><w:r><w:t>Original embedded digital text layer with plenty of characters.</w:t></w:r></w:p>"));
+    const alwaysRes = await pdfToDocx(digitalPdf, {
+      ocr: "always",
+      ocrProvider: () => "OCR Line One\n\nOCR Paragraph Two",
+    });
+    expect(alwaysRes.ocrPages).toEqual([1]);
+    const alwaysDoc = importDocx(alwaysRes.docx);
+    expect(alwaysDoc.doc.textContent).toContain("OCR Line One");
+    expect(alwaysDoc.doc.textContent).toContain("OCR Paragraph Two");
+    expect(alwaysDoc.doc.textContent).not.toContain("Original embedded");
+
+    // ocr: "always" with no provider and missing tesseract throws a clear error.
+    await expect(
+      pdfToDocx(digitalPdf, { ocr: "always", tesseractPath: "__nonexistent_tesseract_bin__" }),
+    ).rejects.toThrow(/OCR requested/);
+
+    let called = false;
+    const off = await pdfToDocx(pdf, { ocr: "off", ocrProvider: () => { called = true; return ""; } });
+    expect(called).toBe(false);
+    expect(off.ocrPages).toEqual([]);
+
+    const warned = await pdfToDocx(pdf, { ocr: "auto", tesseractPath: "__nonexistent_tesseract_bin__" });
+    expect(warned.ocrPages).toEqual([]);
+    expect(warned.warnings.some((w) => w.includes("Skipped OCR"))).toBe(true);
+  }, 90_000);
+});
+
+describe("PDF import unit helpers", () => {
+  it("parses pdftohtml XML preserving inline whitespace, self-closing tags, > in attrs, font names, bold/italic, colors and links", () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pdf2xml SYSTEM "pdf2xml.dtd">
+<pdf2xml>
+<page number="1" position="absolute" top="0" left="0" height="792" width="612">
+  <fontspec id="0" size="11" family="ABCDEF+Calibri-Regular" color="#000000"/>
+  <fontspec id="1" size="11" family="ABCDEF+Calibri-BoldItalic" color="#1a5fb4"/>
+  <text top="72" left="72" width="220" height="12" font="0" title="a>b"><b>Hello</b> <b /><i>world</i> &amp; <a href="https://example.com" /><a href="https://example.com">link</a></text>
+  <text top="90" left="72" width="120" height="12" font="1">Accent text</text>
+</page>
+<page number="2" width="792" height="612" />
+</pdf2xml>`;
+    const pages = parsePdftohtmlXml(xml);
+    expect(pages).toHaveLength(2);
+    expect(pages[0]!.widthPt).toBe(612);
+    expect(pages[1]!.widthPt).toBe(792);
+    expect(pages[1]!.spans).toEqual([]);
+    expect(pages[0]!.spans).toHaveLength(2);
+    expect(pages[0]!.spans[0]!.runs.map((r) => r.text).join("")).toBe("Hello world & link");
+    expect(pages[0]!.spans[0]!.runs[0]!.bold).toBe(true);
+    // Self-closing <b /> must not make subsequent text bold.
+    expect(pages[0]!.spans[0]!.runs[2]!.bold).toBeUndefined();
+    expect(pages[0]!.spans[0]!.runs[2]!.italic).toBe(true);
+    expect(pages[0]!.spans[0]!.runs[4]!.href).toBe("https://example.com");
+    expect(pages[0]!.spans[1]!.runs[0]).toMatchObject({
+      text: "Accent text",
+      fontFamily: "Calibri",
+      bold: true,
+      italic: true,
+      color: "1A5FB4",
+    });
+
+    // Adversarial linear-time ReDoS check on 50 KB attribute and font strings.
+    const t0 = Date.now();
+    const evilXml = `<pdf2xml><page number="1" width="612" height="792" ${"a".repeat(50_000)}><fontspec id="0" size="11" family="${"-".repeat(50_000)}x"/><text top="72" left="72" width="50" height="12" font="0">ok</text></page></pdf2xml>`;
+    expect(parsePdftohtmlXml(evilXml)[0]!.spans[0]!.runs[0]!.text).toBe("ok");
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+
+  it("parses Tesseract TSV into positioned spans and splits wide table gaps", () => {
+    const tsv = [
+      "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+      "5\t1\t1\t1\t1\t1\t200\t200\t120\t36\t95\tClause",
+      "5\t1\t1\t1\t1\t2\t340\t200\t100\t36\t96\tOne",
+      "5\t1\t1\t1\t1\t3\t900\t200\t140\t36\t94\tUSD 500",
+    ].join("\n");
+    const spans = parseTesseractTsv(tsv, 200);
+    expect(spans).toHaveLength(2);
+    expect(spans[0]!.runs[0]!.text).toBe("Clause One");
+    expect(spans[1]!.runs[0]!.text).toBe("USD 500");
+    expect(spans[0]!.left).toBeCloseTo(72, 1);
+  });
+
+  it("sanitizes untrusted font names, control-char URLs, #anchor links, headings vs numbered lists, and empty section pages", () => {
+    const craftedFont = `Evil"/><w:b/><x a="y&z\u0007`;
+    const pkg = reconstructDocxFromPages([
+      {
+        number: 1,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [
+          { top: 72, left: 72, width: 220, height: 18, runs: [{ text: "1. Introduction", fontSizePt: 18, bold: true, fontFamily: craftedFont }] },
+          { top: 110, left: 72, width: 300, height: 12, runs: [{ text: "Body paragraph with normal text.", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 140, left: 72, width: 300, height: 12, runs: [{ text: "1. First numbered item", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 158, left: 72, width: 300, height: 12, runs: [{ text: "2. Second numbered item", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 190, left: 72, width: 300, height: 12, runs: [{ text: "• First\u0007 bullet\uFFFE", fontSizePt: 11, fontFamily: craftedFont }] },
+          { top: 208, left: 72, width: 300, height: 12, runs: [{ text: "• Second bullet", fontSizePt: 11, fontFamily: craftedFont }] },
+          {
+            top: 240,
+            left: 72,
+            width: 300,
+            height: 12,
+            runs: [
+              { text: "Safe", fontSizePt: 11, href: "\u0001https://example.org/\u0007" },
+              { text: " ", fontSizePt: 11 },
+              { text: "Anchor", fontSizePt: 11, href: " #sec1" },
+              { text: " and ", fontSizePt: 11 },
+              { text: "Unsafe", fontSizePt: 11, href: "javascript:alert(1)" },
+            ],
+          },
+        ],
+      },
+      // Empty landscape page between two portrait pages must keep its own section break.
+      { number: 2, widthPt: 792, heightPt: 612, spans: [] },
+      {
+        number: 3,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [{ top: 72, left: 72, width: 140, height: 12, runs: [{ text: "Back to portrait", fontSizePt: 11, fontFamily: craftedFont }] }],
+      },
+    ]);
+
+    const docXml = pkg.getText("word/document.xml")!;
+    const stylesXml = pkg.getText("word/styles.xml")!;
+    const relsXml = pkg.getText("word/_rels/document.xml.rels")!;
+    const numXml = pkg.getText("word/numbering.xml")!;
+
+    // All XML parts parse cleanly with zero injected elements or control chars.
+    expect(() => parseXml(docXml)).not.toThrow();
+    expect(() => parseXml(stylesXml)).not.toThrow();
+    expect(() => parseXml(relsXml)).not.toThrow();
+    expect(stylesXml).not.toContain("<x ");
+    expect(docXml).not.toContain("\u0007");
+    expect(docXml).not.toContain("\uFFFE");
+    expect(relsXml).not.toContain("\u0001");
+    expect(relsXml).not.toContain("\u0007");
+
+    // Standalone numbered heading gets Heading1 (not ListParagraph), while 2-item numbered list gets numPr.
+    expect(docXml).toMatch(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r>.*?1\. Introduction/);
+    expect(numXml).toContain("<w:abstractNum");
+    // External safe link kept cleanly; leading-whitespace #anchor and javascript: are NOT external rels.
+    expect(relsXml).toContain('Target="https://example.org/"');
+    expect(relsXml).not.toContain("#sec1");
+    expect(relsXml).not.toContain("javascript:");
+
+    // All 3 sections preserved: portrait (p1), empty landscape (p2), portrait (p3).
+    const sectMatches = docXml.match(/<w:sectPr>/g) ?? [];
+    expect(sectMatches).toHaveLength(3);
+    expect(docXml).toContain('w:orient="landscape"');
+
+    const doc = importDocx(pkg.toZip());
+    expect(doc.doc.textContent).toContain("1. Introduction");
+    expect(doc.doc.textContent).toContain("First bullet");
+    expect(doc.doc.textContent).toContain("Back to portrait");
+  });
+
+  it("rejects non-PDF, invalid maxBytes, or oversized buffers", async () => {
+    await expect(pdfToDocx(new Uint8Array([1, 2, 3]))).rejects.toThrow(/Invalid PDF/);
+    await expect(pdfToDocx(new TextEncoder().encode("<html>not a pdf</html>"))).rejects.toThrow(/%PDF-/);
+    await expect(pdfToDocx(new TextEncoder().encode("%PDF-1.7\n1234567890"), { maxBytes: 10 })).rejects.toThrow(/maximum allowed size/);
+    await expect(pdfToDocx(new TextEncoder().encode("%PDF-1.7\n1234567890"), { maxBytes: Number.NaN })).rejects.toThrow(/Invalid maxBytes/);
+  });
 });
