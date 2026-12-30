@@ -7,7 +7,7 @@ to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
 tracked changes, fields, content controls and everything else in the file
 survive editing, and real-time collaboration comes built in.
 
-> Status: **early development (phase 2 of 5)**. The core model, lossless
+> Status: **early development (phase 3 of 5)**. The core model, lossless
 > DOCX round-tripping, the editor, collaboration, pagination and PDF export
 > work today. Legal drafting tools and PDF import are next. See the
 > [roadmap](#roadmap).
@@ -42,7 +42,7 @@ essman takes a different approach:
 | Paragraphs | Alignment, indents, spacing, line spacing, borders, shading, page-break-before |
 | Lists | Word numbering engine: multi-level, legal (`1.1.1`), letters, roman, bullets, `startOverride`, style-linked numbering, shared counters. Create, continue and indent lists |
 | Tables | Grid widths, merged cells (`gridSpan`, `vMerge`), borders, shading, cell margins, nested tables, Tab navigation |
-| Tracked changes | Insertions, deletions and moves are displayed and preserved (recording is phase 3) |
+| Tracked changes | Record insertions, deletions, paragraph breaks, and run/paragraph formatting (`w:ins`, `w:del`, `w:rPrChange`, `w:pPrChange`, `w:trackRevisions`); navigate, accept and reject individually or all at once (`Ctrl+Shift+E`, toolbar and right-click menu) |
 | Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures. Block content controls in the body and in table cells lay out, paginate and edit like the text around them, honouring Word's locks; inline ones stay intact |
 | Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
 | Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
@@ -167,8 +167,8 @@ reproduction.
 ## Roadmap
 
 1. **Foundation** *(done)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
-2. **Pages** *(current)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images) and PDF export.
-3. **Legal drafting**: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
+2. **Pages** *(done)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images, long footnotes, endnotes) and PDF export.
+3. **Legal drafting** *(current)*: track-changes recording with accept/reject *(done)*, comments UI, cross-references, defined terms, clause tools.
 4. **PDF import**: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
 5. **Integrations**: collaboration server, conversion service, embedding guides.
 

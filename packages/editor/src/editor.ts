@@ -23,7 +23,7 @@ import {
 import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
-  addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders,
+  addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders, setTrackRevisions,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
 import { documentSections, columnFrame, bodyBlocks, anchorFrameOf } from "./sections.js";
@@ -35,6 +35,11 @@ import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } fro
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo } from "./sdt.js";
+import {
+  trackTransaction, bypassTrackChanges, listTrackedChanges, trackedChangeAtSelection,
+  navigateTrackedChange, resolveTrackedChange, resolveAllTrackedChanges, trackChangesPlugin,
+  type TrackedChange,
+} from "./track-changes.js";
 import { opaqueInlineView, placePageAnchors, MediaUrlCache } from "./nodeviews.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
@@ -42,9 +47,9 @@ import * as C from "./commands.js";
 import { goToCell } from "./tables.js";
 import { StoryEditor, type StoryKind, type StoryTarget } from "./story.js";
 
-/** Undo and redo are not edits: they may remove or restore controls that were accepted when they were made (sdt.ts). */
-const pmUndoFree: Command = (state, dispatch, view) => pmUndo(state, dispatch && ((tr) => dispatch(allowUndoRedo(tr))), view);
-const pmRedoFree: Command = (state, dispatch, view) => pmRedo(state, dispatch && ((tr) => dispatch(allowUndoRedo(tr))), view);
+/** Undo and redo are not edits: they may remove or restore controls that were accepted when they were made (sdt.ts), and are never recorded as tracked changes. */
+const pmUndoFree: Command = (state, dispatch, view) => pmUndo(state, dispatch && ((tr) => dispatch(bypassTrackChanges(allowUndoRedo(tr)))), view);
+const pmRedoFree: Command = (state, dispatch, view) => pmRedo(state, dispatch && ((tr) => dispatch(bypassTrackChanges(allowUndoRedo(tr)))), view);
 
 export interface CollabOptions {
   ydoc: Y.Doc;
@@ -77,6 +82,10 @@ export interface EditorOptions {
   layout?: "print" | "web";
   /** Gap between pages in CSS pixels (print layout). Default 24. */
   pageGap?: number;
+  /** Record edits as OOXML tracked changes. Defaults to `w:trackRevisions` in settings.xml. */
+  trackChanges?: boolean;
+  /** Author name written to tracked changes (`w:author`). Default `"Author"`. */
+  author?: string;
 }
 
 export interface FormatState {
@@ -97,6 +106,12 @@ export interface FormatState {
   link: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  /** True while Track Changes recording is active. */
+  trackChanges: boolean;
+  /** True when the active document contains at least one tracked change. */
+  hasTrackedChanges: boolean;
+  /** True when the current selection touches a tracked change. */
+  onTrackedChange: boolean;
 }
 
 export interface StyleOption {
@@ -129,6 +144,8 @@ export class EssmanEditor implements C.CommandHost {
   /** Above the body: holds the header/footer being edited. */
   private storyLayer?: HTMLElement;
   private story?: StoryEditor;
+  private tracking: boolean;
+  private authorName: string;
 
   constructor(mount: HTMLElement, opts: EditorOptions = {}) {
     this.opts = opts;
@@ -160,6 +177,8 @@ export class EssmanEditor implements C.CommandHost {
 
     this.documentState = this.setupDocument(opts);
     this.ctx = loadContext(this.documentState);
+    this.tracking = opts.trackChanges ?? this.ctx.trackRevisions;
+    this.authorName = opts.author ?? "Author";
     this.geometry = pageGeometry(this.ctx);
     this.renderDocumentChrome();
 
@@ -174,9 +193,10 @@ export class EssmanEditor implements C.CommandHost {
       clipboardParser: clipboardParser({ document: () => this.documentState, part: () => this.documentState.mainPart }),
       dispatchTransaction(this: EditorView, tr) {
         // `this` is the view: plugins may dispatch while it is being constructed.
-        this.updateState(this.state.apply(tr));
+        const nextTr = self.ready && self.tracking ? trackTransaction(this.state, tr, { author: self.authorName }) : tr;
+        this.updateState(this.state.apply(nextTr));
         if (!self.ready) return;
-        if (tr.docChanged) self.opts.onChange?.(self);
+        if (nextTr.docChanged) self.opts.onChange?.(self);
         self.opts.onUpdate?.(self);
       },
       attributes: { spellcheck: "true", lang: "en", "data-tab-scope": `${this.scopeClass}-body` },
@@ -231,6 +251,8 @@ export class EssmanEditor implements C.CommandHost {
         this.applyingRemoteParts = false;
       }
       this.refreshContext();
+      if (this.opts.trackChanges === undefined) this.tracking = this.ctx.trackRevisions;
+      this.opts.onUpdate?.(this);
     });
     return d;
   }
@@ -260,6 +282,7 @@ export class EssmanEditor implements C.CommandHost {
       this.editingKeymap(undo, redo),
       keymap(baseKeymap),
       sdtPlugin(),
+      trackChangesPlugin(),
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
@@ -290,6 +313,7 @@ export class EssmanEditor implements C.CommandHost {
         "Mod-Alt-2": this.styleShortcut(2),
         "Mod-Alt-3": this.styleShortcut(3),
         "Mod-Shift-n": (s, d) => C.setParagraphStyle(this, this.ctx.styles.defaultParagraphStyle ?? "Normal")(s, d),
+        "Mod-Shift-e": () => this.setTrackChanges(),
         Enter: C.splitParagraph(this),
         "Shift-Enter": C.insertLineBreak,
         "Mod-Enter": C.insertPageBreak,
@@ -634,12 +658,14 @@ export class EssmanEditor implements C.CommandHost {
       this.applyingRemoteParts = false;
       this.refreshContext();
       // Loading replaces the document; it is not an edit of the controls already in it.
-      this.view.dispatch(allowLockedContent(this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content)));
+      this.tracking = this.ctx.trackRevisions;
+      this.view.dispatch(bypassTrackChanges(allowLockedContent(this.view.state.tr.replaceWith(0, this.view.state.doc.content.size, d.doc.content))));
       return;
     }
     this.watchPackage(d.pkg);
     this.documentState = d;
     this.refreshContext();
+    this.tracking = this.ctx.trackRevisions;
     this.view.updateState(this.createState(d.doc));
     this.opts.onChange?.(this);
     this.opts.onUpdate?.(this);
@@ -694,6 +720,7 @@ export class EssmanEditor implements C.CommandHost {
       plugins: () => this.storyPlugins(),
       tabSheet: () => this.tabSheet(),
       tabScope: `${this.scopeClass}-story`,
+      transformTransaction: (state, tr) => (this.tracking ? trackTransaction(state, tr, { author: this.authorName }) : tr),
       changed: () => {
         frames.invalidatePart(part);
         this.relayout();
@@ -728,9 +755,10 @@ export class EssmanEditor implements C.CommandHost {
     return [
       history(),
       keymap({ Escape: () => (this.closeHeaderFooter(), true) }),
-      this.editingKeymap(pmUndo, pmRedo),
+      this.editingKeymap(pmUndoFree, pmRedoFree),
       keymap(baseKeymap),
       sdtPlugin(),
+      trackChangesPlugin(),
       dropCursor(),
       gapCursor(),
       layoutPlugin(() => this.ctx),
@@ -778,9 +806,55 @@ export class EssmanEditor implements C.CommandHost {
         const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? update(e) : e));
         // Word stores section properties in the paragraph's own properties,
         // inside the control: bookkeeping a content lock would refuse (sdt.ts).
-        this.view.dispatch(allowLockedContent(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false)));
+        this.view.dispatch(bypassTrackChanges(allowLockedContent(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false))));
       }
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Tracked changes
+  // -------------------------------------------------------------------------
+
+  /** Whether Track Changes recording is currently active. */
+  get trackChanges(): boolean {
+    return this.tracking;
+  }
+
+  /**
+   * Turn Track Changes on or off (omit `on` to toggle) and persist
+   * `w:trackRevisions` in `word/settings.xml`. Returns false in a read-only editor.
+   */
+  setTrackChanges(on?: boolean): boolean {
+    if (this.opts.editable === false) return false;
+    const next = on ?? !this.tracking;
+    if (next !== this.tracking || next !== this.ctx.trackRevisions) {
+      this.tracking = next;
+      setTrackRevisions(this.documentState, next);
+      this.ctx = loadContext(this.documentState);
+      this.opts.onChange?.(this);
+      this.opts.onUpdate?.(this);
+    }
+    return true;
+  }
+
+  /** Author name written to newly recorded tracked changes (`w:author`). */
+  get author(): string {
+    return this.authorName;
+  }
+
+  /** Set the author name written to newly recorded tracked changes. */
+  setAuthor(name: string) {
+    this.authorName = name || "Author";
+  }
+
+  /** All tracked changes in the active view, in document order. */
+  trackedChanges(): TrackedChange[] {
+    return listTrackedChanges(this.activeView.state.doc);
+  }
+
+  /** The tracked change touching the current selection in the active view, if any. */
+  trackedChangeAtSelection(): TrackedChange | null {
+    return trackedChangeAtSelection(this.activeView.state);
   }
 
   // -------------------------------------------------------------------------
@@ -981,6 +1055,13 @@ export class EssmanEditor implements C.CommandHost {
     table: (rows: number, cols: number) => this.exec(C.insertTable(this, rows, cols)),
     image: (bytes: Uint8Array, ext: string, widthPx: number, heightPx: number) => this.exec(C.insertImage(this, bytes, ext, widthPx, heightPx)),
     link: (href: string | null) => this.exec(C.setLink(this, href)),
+    trackChanges: (on?: boolean) => this.setTrackChanges(on),
+    acceptChange: (id?: string) => this.exec(resolveTrackedChange("accept", id)),
+    rejectChange: (id?: string) => this.exec(resolveTrackedChange("reject", id)),
+    acceptAllChanges: () => this.exec(resolveAllTrackedChanges("accept")),
+    rejectAllChanges: () => this.exec(resolveAllTrackedChanges("reject")),
+    nextChange: () => this.exec(navigateTrackedChange(1)),
+    previousChange: () => this.exec(navigateTrackedChange(-1)),
   };
 
   /** Formatting at the cursor, for toolbars. */
@@ -1020,6 +1101,9 @@ export class EssmanEditor implements C.CommandHost {
       link: (link?.attrs.href as string | null) ?? null,
       canUndo: undoManager ? undoManager.undoStack.length > 0 : undoDepth(state) > 0,
       canRedo: undoManager ? undoManager.redoStack.length > 0 : redoDepth(state) > 0,
+      trackChanges: this.tracking,
+      hasTrackedChanges: listTrackedChanges(state.doc).length > 0,
+      onTrackedChange: trackedChangeAtSelection(state) !== null,
     };
   }
 

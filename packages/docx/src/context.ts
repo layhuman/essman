@@ -18,6 +18,8 @@ export interface DocumentContext {
   defaultTabStopPt: number;
   /** settings.xml w:evenAndOddHeaders. */
   evenAndOddHeaders: boolean;
+  /** settings.xml w:trackRevisions. */
+  trackRevisions: boolean;
   stylesPart?: string;
   numberingPart?: string;
   footnotesPart?: string;
@@ -64,13 +66,18 @@ export function loadContext(d: EssmanDocument): DocumentContext {
   const body = child(pkg.getXml(mainPart)?.root, "w:body");
   const kids = elements(body);
   const last = kids[kids.length - 1];
+  const settingOn = (name: string) => {
+    const e = child(settings, name);
+    return !!e && attr(e, "w:val") !== "0" && attr(e, "w:val") !== "false";
+  };
   return {
     styles: stylesPart ? parseStyles(pkg.getXml(stylesPart)?.root) : EMPTY_STYLESHEET,
     numbering: numberingPart ? parseNumbering(pkg.getXml(numberingPart)?.root) : EMPTY_NUMBERING,
     theme: themePart ? parseTheme(pkg.getXml(themePart)?.root) : EMPTY_THEME,
     sectPr: last?.n === "w:sectPr" ? last : undefined,
     defaultTabStopPt: tab ? twipsToPt(tab) : 36,
-    evenAndOddHeaders: !!child(settings, "w:evenAndOddHeaders") && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "0" && attr(child(settings, "w:evenAndOddHeaders"), "w:val") !== "false",
+    evenAndOddHeaders: settingOn("w:evenAndOddHeaders"),
+    trackRevisions: settingOn("w:trackRevisions"),
     stylesPart,
     numberingPart,
     footnotesPart: pkg.relatedPart(mainPart, REL_TYPES.footnotes),

@@ -9,6 +9,10 @@ export interface EssmanEditorViewProps {
   /** Real-time collaboration through a Yjs document. Read once, at mount. */
   collab?: CollabOptions;
   editable?: boolean;
+  /** Record edits as OOXML tracked changes. Defaults to `w:trackRevisions` in settings.xml; synced when defined. */
+  trackChanges?: boolean;
+  /** Author name written to newly recorded tracked changes. Default `"Author"`. */
+  author?: string;
   /** "print" (paginated, the default) or "web" (one continuous page). Read once, at mount. */
   layout?: "print" | "web";
   /** Called after each pagination pass (page count, headers and footers are current). */
@@ -41,6 +45,8 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
       document: props.document,
       collab: props.collab,
       editable: props.editable,
+      trackChanges: props.trackChanges,
+      author: props.author,
       layout: props.layout,
       onLayout: (ed) => callbacks.current.onLayout?.(ed),
       onChange: (ed) => {
@@ -64,6 +70,18 @@ export const EssmanEditorView = forwardRef<EssmanEditor | null, EssmanEditorView
     editor.load(props.document);
     setStyles(editor.paragraphStyles());
   }, [editor, props.document]);
+
+  useEffect(() => {
+    if (editor && props.author !== undefined) editor.setAuthor(props.author);
+  }, [editor, props.author]);
+
+  const prevTrack = useRef(props.trackChanges);
+  useEffect(() => {
+    if (!editor || props.trackChanges === undefined) return;
+    if (prevTrack.current === props.trackChanges) return;
+    prevTrack.current = props.trackChanges;
+    editor.setTrackChanges(props.trackChanges);
+  }, [editor, props.trackChanges]);
 
   return (
     <div className={`essman-react ${props.className ?? ""}`} style={{ display: "flex", flexDirection: "column", minHeight: 0, ...props.style }}>

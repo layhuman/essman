@@ -60,11 +60,11 @@ export function withTitlePg(sectPr: XElement | undefined, on: boolean): XElement
 }
 
 /**
- * Switch "Different odd and even pages" (w:evenAndOddHeaders in the settings
- * part, for the whole document). Switching it on creates the settings part if
- * the document has none.
+ * Switch a boolean flag in the settings part (`w:evenAndOddHeaders`,
+ * `w:trackRevisions`, ...). Switching it on creates the settings part if the
+ * document has none.
  */
-export function setEvenAndOddHeaders(d: EssmanDocument, on: boolean): void {
+function setSettingsFlag(d: EssmanDocument, name: string, on: boolean): void {
   const { pkg, mainPart } = d;
   const related = pkg.relatedPart(mainPart, REL_TYPES.settings);
   const part = related ?? `${mainPart.slice(0, mainPart.lastIndexOf("/") + 1)}settings.xml`;
@@ -75,12 +75,29 @@ export function setEvenAndOddHeaders(d: EssmanDocument, on: boolean): void {
     xml = parseXml(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings ${ns}/>`);
   }
   const kids = elements(xml.root);
-  xml.root.c = on ? setProp(kids, el("w:evenAndOddHeaders"), SETTINGS_ORDER) : removeProp(kids, "w:evenAndOddHeaders");
+  xml.root.c = on ? setProp(kids, el(name), SETTINGS_ORDER) : removeProp(kids, name);
   pkg.setXml(part, xml);
   if (!related) {
     pkg.ensureContentType(part, CT.settings);
     pkg.addRelationship(mainPart, REL_TYPES.settings, "settings.xml");
   }
+}
+
+/**
+ * Switch "Different odd and even pages" (w:evenAndOddHeaders in the settings
+ * part, for the whole document). Switching it on creates the settings part if
+ * the document has none.
+ */
+export function setEvenAndOddHeaders(d: EssmanDocument, on: boolean): void {
+  setSettingsFlag(d, "w:evenAndOddHeaders", on);
+}
+
+/**
+ * Switch "Track changes" (w:trackRevisions in the settings part, for the whole
+ * document). Switching it on creates the settings part if the document has none.
+ */
+export function setTrackRevisions(d: EssmanDocument, on: boolean): void {
+  setSettingsFlag(d, "w:trackRevisions", on);
 }
 
 /** Replace the body's final section properties in the main part. */

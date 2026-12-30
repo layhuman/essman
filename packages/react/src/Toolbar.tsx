@@ -15,10 +15,11 @@ const HIGHLIGHTS: [string, string][] = [
 
 const CSS = `
 .essman-toolbar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:6px 8px;border-bottom:1px solid #dadce0;background:#f8f9fa;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124}
-.essman-toolbar .grp{display:flex;align-items:center;gap:2px;padding:0 6px;border-right:1px solid #dadce0}
+.essman-toolbar .grp{display:flex;flex-wrap:wrap;align-items:center;gap:2px;padding:0 6px;border-right:1px solid #dadce0}
 .essman-toolbar .grp:last-child{border-right:0}
-.essman-toolbar button{min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:4px;background:transparent;cursor:pointer;font:inherit;color:inherit;padding:0 6px}
+.essman-toolbar button{min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;border:1px solid transparent;border-radius:4px;background:transparent;cursor:pointer;font:inherit;color:inherit;padding:0 6px}
 .essman-toolbar button:hover{background:#e8eaed}
+.essman-toolbar button:focus-visible,.essman-toolbar select:focus-visible{outline:2px solid #1a73e8;outline-offset:-1px}
 .essman-toolbar button[aria-pressed="true"]{background:#d3e3fd;border-color:#a8c7fa}
 .essman-toolbar button:disabled{opacity:.4;cursor:default}
 .essman-toolbar select{height:28px;border:1px solid #dadce0;border-radius:4px;background:#fff;font:inherit;padding:0 4px}
@@ -243,6 +244,20 @@ export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
             e.target.value = "";
           }}
         />
+      </div>
+      <div className="grp">
+        <Btn title="Track changes (Ctrl+Shift+E)" onClick={() => c.trackChanges()} pressed={f.trackChanges}>
+          <Icon name="trackChanges" />
+          <span>Track</span>
+        </Btn>
+        <Btn title="Previous change" onClick={c.previousChange} disabled={!f.hasTrackedChanges}><Icon name="prevChange" /></Btn>
+        <Btn title="Next change" onClick={c.nextChange} disabled={!f.hasTrackedChanges}><Icon name="nextChange" /></Btn>
+        <Btn title="Accept change" onClick={() => c.acceptChange()} disabled={!f.onTrackedChange}><Icon name="accept" /></Btn>
+        <Btn title="Reject change" onClick={() => c.rejectChange()} disabled={!f.onTrackedChange}><Icon name="reject" /></Btn>
+      </div>
+      <div className="grp">
+        <Btn title="Accept all changes" onClick={c.acceptAllChanges} disabled={!f.hasTrackedChanges}>Accept all</Btn>
+        <Btn title="Reject all changes" onClick={c.rejectAllChanges} disabled={!f.hasTrackedChanges}>Reject all</Btn>
       </div>
       {link && (
         <div ref={linkCard} className="essman-toolbar-link">

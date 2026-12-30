@@ -4,7 +4,7 @@
  * header's position on one page. Every change is written back to the part
  * (writeStory), so the other pages, pagination and export see it at once.
  */
-import { EditorState, type Plugin } from "prosemirror-state";
+import { EditorState, type Plugin, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { schema, restoreAtomMarks } from "@essman/model";
@@ -40,6 +40,8 @@ export interface StoryHost {
   tabSheet(): CSSStyleSheet;
   /** Scope for this editor's tab width rules (see tabs.ts). */
   tabScope: string;
+  /** Optional transaction hook (e.g. Track Changes). */
+  transformTransaction?: (state: EditorState, tr: Transaction) => Transaction;
   /** Called after the part was rewritten. */
   changed(): void;
   /** Called after every transaction. */
@@ -78,8 +80,9 @@ export class StoryEditor {
       clipboardParser: clipboardParser({ document: () => host.document(), part: () => target.part }),
       attributes: { spellcheck: "true", lang: "en", "aria-label": target.kind === "header" ? "Header" : "Footer", "data-tab-scope": host.tabScope },
       dispatchTransaction(this: EditorView, tr) {
-        this.updateState(this.state.apply(tr));
-        if (tr.docChanged) self.save();
+        const nextTr = host.transformTransaction ? host.transformTransaction(this.state, tr) : tr;
+        this.updateState(this.state.apply(nextTr));
+        if (nextTr.docChanged) self.save();
         self.afterUpdate();
         host.updated();
       },
