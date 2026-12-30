@@ -43,6 +43,8 @@ essman takes a different approach:
 | Lists | Word numbering engine: multi-level, legal (`1.1.1`), letters, roman, bullets, `startOverride`, style-linked numbering, shared counters. Create, continue and indent lists |
 | Tables | Grid widths, merged cells (`gridSpan`, `vMerge`), borders, shading, cell margins, nested tables, Tab navigation |
 | Tracked changes | Record insertions, deletions, paragraph breaks, and run/paragraph formatting (`w:ins`, `w:del`, `w:rPrChange`, `w:pPrChange`, `w:trackRevisions`); navigate, accept and reject individually or all at once (`Ctrl+Shift+E`, toolbar and right-click menu) |
+| Comments | Show, add, reply (`commentsExtended.xml`), resolve/reopen and delete comments anchored to document ranges, with highlight decorations and a collapsible Comments side panel |
+| Legal drafting | Clause outline, move clause with nested sub-clauses, insert sub-clauses, live `REF` cross-references (simple and complex fields, stale refresh, broken-ref highlight), and defined-term detection with usage counts |
 | Other content | Hyperlinks, bookmarks, fields (simple and complex), footnote references, comment ranges, content controls, symbols (Symbol/Wingdings → Unicode), inline pictures. Block content controls in the body and in table cells lay out, paginate and edit like the text around them, honouring Word's locks; inline ones stay intact |
 | Floating pictures | `wp:anchor` with square/tight/through wrapping (text flows around the picture's box), top-and-bottom, in front of and behind text; aligned or offset positions |
 | Tab stops | Left, right, centre and decimal stops from styles and paragraphs, dot/hyphen/underscore leaders, default stops |
@@ -168,8 +170,8 @@ reproduction.
 
 1. **Foundation** *(done)*: OOXML model, lossless DOCX round trip, editor, numbering, tables, collaboration.
 2. **Pages** *(done)*: a pagination engine (page breaks, headers/footers, page numbers, sections, custom tab stops, floating images, long footnotes, endnotes) and PDF export.
-3. **Legal drafting** *(current)*: track-changes recording with accept/reject *(done)*, comments UI, cross-references, defined terms, clause tools.
-4. **PDF import**: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
+3. **Legal drafting** *(done)*: track-changes recording with accept/reject, comments UI, cross-references, defined terms, clause tools.
+4. **PDF import** *(next)*: best-effort reconstruction of paragraphs, tables and styles, plus OCR for scans. PDF is a layout format, so this will never be lossless.
 5. **Integrations**: collaboration server, conversion service, embedding guides.
 
 Known gaps in the page layout today:

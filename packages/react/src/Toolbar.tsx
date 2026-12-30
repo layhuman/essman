@@ -69,6 +69,12 @@ export interface ToolbarProps {
   editor: EssmanEditor;
   format: FormatState;
   styles: StyleOption[];
+  /** Currently open side panel tab, if the host uses `SidePanel`. */
+  panel?: "comments" | "drafting" | null;
+  /** Open the new-comment composer in the side panel. */
+  onAddComment?: () => void;
+  /** Toggle a side panel tab (`"comments"` or `"drafting"`). */
+  onTogglePanel?: (tab: "comments" | "drafting") => void;
 }
 
 /** The toolbar's link field while it is open. */
@@ -79,7 +85,7 @@ interface LinkState {
   error: string | null;
 }
 
-export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
+export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogglePanel }: ToolbarProps) {
   useToolbarCss();
   const c = editor.commands;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -259,6 +265,28 @@ export function Toolbar({ editor, format: f, styles }: ToolbarProps) {
         <Btn title="Accept all changes" onClick={c.acceptAllChanges} disabled={!f.hasTrackedChanges}>Accept all</Btn>
         <Btn title="Reject all changes" onClick={c.rejectAllChanges} disabled={!f.hasTrackedChanges}>Reject all</Btn>
       </div>
+      {(onAddComment || onTogglePanel) && (
+        <div className="grp">
+          {onAddComment && (
+            <Btn title="Add comment" onClick={onAddComment}>
+              <Icon name="commentAdd" />
+              <span>Comment</span>
+            </Btn>
+          )}
+          {onTogglePanel && (
+            <>
+              <Btn title="Comments" onClick={() => onTogglePanel("comments")} pressed={panel === "comments"}>
+                <Icon name="comment" />
+                <span>{f.commentCount ? `Comments (${f.commentCount})` : "Comments"}</span>
+              </Btn>
+              <Btn title="Clauses, cross-references and defined terms" onClick={() => onTogglePanel("drafting")} pressed={panel === "drafting"}>
+                <Icon name="clauses" />
+                <span>Clauses</span>
+              </Btn>
+            </>
+          )}
+        </div>
+      )}
       {link && (
         <div ref={linkCard} className="essman-toolbar-link">
           <LinkField

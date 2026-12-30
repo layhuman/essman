@@ -1186,3 +1186,255 @@ describe("tracked changes (GH-13 / GH-14)", () => {
     expect(new Set(ids).size).toBe(2);
   });
 });
+
+describe("comments (GH-15)", () => {
+  const bodyPara = (text: string) => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+
+  it("reads existing comments from legalAgreementDocx, adds, replies, resolves, deletes, and survives DOCX export/reopen", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()), author: "Alice" });
+    const initial = editor.comments();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]).toMatchObject({ id: "0", author: "Reviewer", text: "Should this be mutual?", resolved: false });
+    expect(initial[0]!.quote).toContain("by either party");
+
+    // Reply to existing comment -> creates commentsExtended.xml and links w15:paraIdParent.
+    const reply = editor.replyToComment("0", "Yes, let us make it mutual.");
+    expect(reply).not.toBeNull();
+    expect(editor.comments()[0]!.replies).toHaveLength(1);
+    expect(editor.comments()[0]!.replies[0]!.text).toBe("Yes, let us make it mutual.");
+
+    // Resolve and reopen the thread.
+    expect(editor.resolveComment("0", true)).toBe(true);
+    expect(editor.comments()[0]!.resolved).toBe(true);
+    expect(editor.resolveComment("0", false)).toBe(true);
+    expect(editor.comments()[0]!.resolved).toBe(false);
+    expect(editor.resolveComment("0")).toBe(true);
+    expect(editor.comments()[0]!.resolved).toBe(true);
+
+    // Add a new comment anchored on a selection (even with Track Changes on, anchors bypass tracking).
+    editor.setTrackChanges(true);
+    selectText(editor, "Acme Legal LLP");
+    const added = editor.addComment("Confirm registered name.");
+    expect(added).not.toBeNull();
+    expect(added!.quote).toBe("Acme Legal LLP");
+    expect(editor.comments()).toHaveLength(2);
+    expect(editor.trackedChanges().some((c) => c.author === "Alice")).toBe(false);
+
+    // Export and reopen -> comments, replies, resolved state, and anchors all round-trip.
+    const bytes = editor.exportDocx();
+    const reopened = new EssmanEditor(mount(), { document: importDocx(bytes) });
+    const threads = reopened.comments();
+    expect(threads).toHaveLength(2);
+    const t0 = threads.find((t) => t.id === "0")!;
+    expect(t0.resolved).toBe(true);
+    expect(t0.replies.map((r) => r.text)).toEqual(["Yes, let us make it mutual."]);
+    const tNew = threads.find((t) => t.text === "Confirm registered name.")!;
+    expect(tNew.quote).toBe("Acme Legal LLP");
+
+    // Delete thread 0 -> removes comment, its reply, and body commentRangeStart/End/Reference anchors.
+    expect(reopened.deleteComment("0")).toBe(true);
+    expect(reopened.comments()).toHaveLength(1);
+    const afterXml = docXml(reopened);
+    expect(afterXml).not.toContain('w:commentRangeStart w:id="0"');
+    expect(afterXml).not.toContain('w:commentReference w:id="0"');
+
+    reopened.destroy();
+    editor.destroy();
+  });
+
+  it("creates comments.xml on a blank document, syncs over Yjs, and refuses read-only or locked SDT", async () => {
+    const ya = new Y.Doc();
+    const yb = new Y.Doc();
+    ya.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(yb, u, "remote"));
+    yb.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(ya, u, "remote"));
+    const ea = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Review this clause"))), collab: { ydoc: ya }, author: "Alice" });
+    const eb = new EssmanEditor(mount(), { collab: { ydoc: yb }, author: "Bob" });
+    await tick();
+
+    selectText(ea, "this clause");
+    const c = ea.addComment("Clarify timeline.");
+    expect(c).not.toBeNull();
+    await tick();
+    expect(eb.comments()).toHaveLength(1);
+    expect(eb.comments()[0]!.text).toBe("Clarify timeline.");
+
+    eb.replyToComment(c!.id, "Updated to 30 days.");
+    await tick();
+    expect(ea.comments()[0]!.replies).toHaveLength(1);
+
+    ea.destroy();
+    eb.destroy();
+
+    const ro = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Read only"))), editable: false });
+    expect(ro.addComment("Nope")).toBeNull();
+    ro.destroy();
+
+    const locked = `<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${bodyPara("Locked")}</w:sdtContent></w:sdt>`;
+    const lockedEd = new EssmanEditor(mount(), { document: importDocx(buildDocx(locked)) });
+    selectText(lockedEd, "Locked");
+    expect(lockedEd.addComment("Nope")).toBeNull();
+    expect(lockedEd.comments()).toEqual([]);
+    lockedEd.destroy();
+  });
+
+  it("adds xmlns:w14 on minimal comments.xml, attaches reply commentReference, validates nonexistent parent, checks locked end anchors, and supports non-destructive selectComment", () => {
+    // 1. Minimal comments.xml without xmlns:w14 -> resolving & replying ensures xmlns:w14 and round-trips cleanly.
+    const pkg = OpcPackage.fromZip(buildDocx(
+      `<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Clause text</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>`,
+    ));
+    pkg.setText("word/comments.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" w:author="Old"><w:p><w:r><w:t>Original</w:t></w:r></w:p></w:comment></w:comments>`);
+    pkg.ensureContentType("word/comments.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml");
+    pkg.addRelationship("word/document.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", "comments.xml");
+    const ed = new EssmanEditor(mount(), { document: importDocx(pkg.toZip()), author: "Alice" });
+    expect(ed.resolveComment("0", true)).toBe(true);
+    const rep = ed.replyToComment("0", "Reply text");
+    expect(rep).not.toBeNull();
+    const exported = OpcPackage.fromZip(ed.exportDocx());
+    expect(exported.getText("word/comments.xml")).toContain("xmlns:w14=");
+    expect(exported.getText("word/document.xml")).toContain(`w:commentReference w:id="${rep!.id}"`);
+    // selectComment({ selectRange: false }) highlights without overwriting the caret.
+    ed.view.dispatch(ed.view.state.tr.setSelection(TextSelection.create(ed.view.state.doc, 4)));
+    expect(ed.selectComment("0", { selectRange: false })).toBe(true);
+    expect(ed.activeCommentId).toBe("0");
+    expect(ed.view.state.selection.from).toBe(4);
+    expect(ed.view.state.selection.empty).toBe(true);
+    // selectComment() with default selectRange selects the range.
+    expect(ed.selectComment("0")).toBe(true);
+    expect(ed.view.state.selection.empty).toBe(false);
+    ed.destroy();
+
+    // 2. Replying to a nonexistent parent on a blank doc does not create comments.xml.
+    const blankEd = new EssmanEditor(mount(), { document: importDocx(buildDocx(bodyPara("Blank"))) });
+    expect(blankEd.replyToComment("999", "Orphan")).toBeNull();
+    expect(OpcPackage.fromZip(blankEd.exportDocx()).has("word/comments.xml")).toBe(false);
+    blankEd.destroy();
+
+    // 3. Deleting a comment whose end anchor lies inside a locked SDT returns false without mutating comments.xml.
+    const splitPkg = OpcPackage.fromZip(buildDocx(
+      `<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Open</w:t></w:r></w:p>` +
+      `<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p></w:sdtContent></w:sdt>`,
+    ));
+    splitPkg.setText("word/comments.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" w:author="Old"><w:p><w:r><w:t>Span</w:t></w:r></w:p></w:comment></w:comments>`);
+    splitPkg.ensureContentType("word/comments.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml");
+    splitPkg.addRelationship("word/document.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments", "comments.xml");
+    const splitEd = new EssmanEditor(mount(), { document: importDocx(splitPkg.toZip()) });
+    expect(splitEd.deleteComment("0")).toBe(false);
+    expect(splitEd.comments()).toHaveLength(1);
+    splitEd.destroy();
+  });
+});
+
+describe("cross-references, defined terms and clause tools (GH-16)", () => {
+  it("lists clauses (excluding bullets), detects complex REF fields and defined terms on legalAgreementDocx", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()) });
+    const clauses = editor.clauses();
+    expect(clauses.some((c) => c.number === "1." && c.text === "Definitions")).toBe(true);
+    expect(clauses.some((c) => c.number === "1.1")).toBe(true);
+    expect(clauses.some((c) => c.number === "2." && c.text === "Payment")).toBe(true);
+    expect(clauses.some((c) => c.text === "Bullet one")).toBe(false);
+
+    // Complex REF field `REF _Ref_Client \h` -> resolved to "Client Pvt. Ltd.".
+    const refs = editor.crossReferences();
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toMatchObject({ target: "_Ref_Client", mode: "text", text: "Client Pvt. Ltd.", resolved: "Client Pvt. Ltd.", broken: false, stale: false });
+
+    // Defined terms: "Service Provider" (parenthetical) and "Confidential Information" (quoted + means), even with comment markers inside.
+    const terms = editor.definedTerms();
+    expect(terms.map((t) => t.term)).toContain("Service Provider");
+    expect(terms.map((t) => t.term)).toContain("Confidential Information");
+    editor.destroy();
+  });
+
+  it("inserts a REF cross-reference, moves a clause up/down updating live REFs (also with Track Changes on), refuses section-break moves, and resists ReDoS", () => {
+    const editor = new EssmanEditor(mount(), { document: importDocx(legalAgreementDocx()) });
+    const c11Init = editor.clauses().find((c) => c.number === "1.1")!;
+    const c12Init = editor.clauses().find((c) => c.number === "1.2")!;
+
+    // Insert a numbered cross-reference to clause 1.1 at the end of clause 1.2 (and test collapsed caret at target start too).
+    editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, c12Init.end - 1)));
+    expect(editor.commands.insertCrossReference(c11Init.pos, "number")).toBe(true);
+    expect(editor.crossReferences().find((r) => r.mode === "number")).toMatchObject({ text: "1.1", resolved: "1.1", stale: false, broken: false });
+
+    // Move clause 1.1 down past clause 1.2 (and its sub-clauses) with Track Changes ON -> no duplicate clauses, REF updates 1.1 -> 1.2!
+    editor.setTrackChanges(true);
+    const c11 = editor.clauses().find((c) => c.number === "1.1")!;
+    const totalBefore = editor.clauses().length;
+    expect(editor.commands.moveClause(c11.pos, "down")).toBe(true);
+    expect(editor.clauses().length).toBe(totalBefore);
+    const reordered = editor.clauses().filter((c) => c.level === 1);
+    expect(reordered[0]!.text).toContain("Services are described");
+    expect(reordered[1]!.text).toContain("Confidential Information");
+    expect(editor.crossReferences().find((r) => r.mode === "number")!.text).toBe("1.2");
+
+    // Move it back up -> REF updates 1.2 -> 1.1!
+    const movedDown = editor.clauses().find((c) => c.text.includes("Confidential Information"))!;
+    expect(editor.commands.moveClause(movedDown.pos, "up")).toBe(true);
+    expect(editor.crossReferences().find((r) => r.mode === "number")!.text).toBe("1.1");
+    editor.setTrackChanges(false);
+
+    // Inserting a cross-reference with caret at the very start of the target paragraph does not crash with RangeError.
+    const payClause = editor.clauses().find((c) => c.text === "Payment")!;
+    editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, payClause.pos + 1)));
+    expect(editor.commands.insertCrossReference(payClause.pos, "number")).toBe(true);
+
+    // Edit the bookmarked text "_Ref_Client" so the complex REF becomes stale, then refresh it.
+    selectText(editor, "Client Pvt. Ltd.");
+    const { from, to } = editor.view.state.selection;
+    editor.view.dispatch(editor.view.state.tr.insertText("Client Corp.", from, to));
+    const staleRef = editor.crossReferences().find((r) => r.target === "_Ref_Client")!;
+    expect(staleRef.stale).toBe(true);
+    expect(staleRef.resolved).toBe("Client Corp.");
+    expect(editor.commands.updateCrossReferences()).toBe(true);
+    expect(editor.crossReferences().find((r) => r.target === "_Ref_Client")!.text).toBe("Client Corp.");
+
+    // Insert a sub-clause under Definitions -> creates a new level-1 numbered paragraph.
+    const defAfter = editor.clauses().find((c) => c.text === "Definitions")!;
+    editor.view.dispatch(editor.view.state.tr.setSelection(TextSelection.create(editor.view.state.doc, defAfter.pos + 1)));
+    const countBefore = editor.clauses().length;
+    expect(editor.commands.insertSubClause()).toBe(true);
+    expect(editor.clauses().length).toBe(countBefore + 1);
+
+    // goToRange jumps selection into range.
+    expect(editor.goToRange(defAfter.pos + 1, defAfter.pos + 5)).toBe(true);
+    expect(editor.view.state.selection.from).toBe(defAfter.pos + 1);
+
+    // Refuses to move a clause across a paragraph-level w:sectPr.
+    const sectBody =
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>SecOne</w:t></w:r></w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>SecTwo</w:t></w:r></w:p>`;
+    const sectEd = new EssmanEditor(mount(), { document: importDocx(buildDocx(sectBody)) });
+    expect(sectEd.commands.moveClause(sectEd.clauses()[0]!.pos, "down")).toBe(false);
+    sectEd.destroy();
+
+    // Broken REF field is flagged broken: true and decorated with .essman-broken-ref.
+    const brokenDoc = importDocx(buildDocx(`<w:p><w:fldSimple w:instr=" REF _Missing_Clause \\r "><w:r><w:t>9.9</w:t></w:r></w:fldSimple></w:p>`));
+    const brokenEd = new EssmanEditor(mount(), { document: brokenDoc });
+    const bRefs = brokenEd.crossReferences();
+    expect(bRefs).toHaveLength(1);
+    expect(bRefs[0]).toMatchObject({ target: "_Missing_Clause", broken: true, resolved: null });
+    expect(brokenEd.root.querySelector(".essman-broken-ref")).not.toBeNull();
+    brokenEd.destroy();
+
+    // Export and reopen to verify inserted bookmarks, simple/complex REF fields, and clause edits round-trip cleanly.
+    const saved = editor.exportDocx();
+    const reopened = new EssmanEditor(mount(), { document: importDocx(saved) });
+    expect(reopened.crossReferences().find((r) => r.target === "_Ref_Client")?.text).toBe("Client Corp.");
+    expect(reopened.crossReferences().filter((r) => r.mode === "number").length).toBeGreaterThanOrEqual(2);
+    expect(reopened.clauses().length).toBe(countBefore + 1);
+    reopened.destroy();
+
+    // Defined terms handles adversarial ReDoS inputs in linear time and ignores embedded bookmarks/comments splitting runs.
+    const evilPrefix = `(${"each  ".repeat(40)}x) (${"each a ".repeat(40)}x) (${"collectively the ".repeat(40)}x) “Acme” means `;
+    const t0 = Date.now();
+    const evilEd = new EssmanEditor(mount(), {
+      document: importDocx(buildDocx(
+        `<w:p><w:r><w:t xml:space="preserve">${evilPrefix}</w:t></w:r><w:r><w:t>Ac</w:t></w:r><w:bookmarkStart w:id="1" w:name="b"/><w:r><w:t>me</w:t></w:r><w:bookmarkEnd w:id="1"/><w:r><w:t>.</w:t></w:r></w:p>`,
+      )),
+    });
+    const dt = evilEd.definedTerms();
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(dt.find((t) => t.term === "Acme")?.usages.length).toBe(1);
+    evilEd.destroy();
+    editor.destroy();
+  });
+});

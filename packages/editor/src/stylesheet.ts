@@ -163,6 +163,13 @@ tr.essman-spacer-row>td{border:none!important;padding:0!important;background:tra
 .essman-root .essman-opaque[data-kind="footnoteReference"]::after,.essman-root .essman-opaque[data-kind="endnoteReference"]::after,.essman-root .essman-note-ref::after{content:attr(data-note)}
 .essman-root .essman-opaque[data-kind="commentReference"]{position:relative}
 .essman-root .essman-opaque[data-kind="commentReference"]::after{content:"";position:absolute;top:0;left:1px;width:.55em;height:.55em;background:#f2b600;border-radius:2px}
+.essman-root .essman-comment-range{background-color:rgba(251,188,4,.18);border-radius:2px}
+.essman-root .essman-comment-range.essman-comment-resolved{background-color:transparent}
+.essman-root .essman-comment-range.essman-comment-active{background-color:rgba(251,188,4,.42)}
+.essman-root .essman-broken-ref{text-decoration:underline wavy #c62828;text-decoration-skip-ink:none}
+.essman-root.essman-printing .essman-comment-range,.essman-root.essman-printing .essman-comment-range.essman-comment-active{background-color:transparent!important}
+.essman-root.essman-printing .essman-broken-ref{text-decoration:none!important}
+@media print{.essman-root .essman-comment-range,.essman-root .essman-comment-range.essman-comment-active{background-color:transparent!important}.essman-root .essman-broken-ref{text-decoration:none!important}}
 .essman-root .essman-opaque[data-kind="sdt"]{background:rgba(66,133,244,.10);border-bottom:1px solid rgba(66,133,244,.5)}
 .essman-root .essman-opaque[data-kind="customXml"],.essman-root .essman-opaque[data-kind="smartTag"]{border-bottom:1px dotted #9aa3ad}
 .essman-root .essman-opaque img{vertical-align:baseline;max-width:100%}

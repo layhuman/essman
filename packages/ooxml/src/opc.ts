@@ -22,6 +22,7 @@ export const REL_TYPES = {
   footnotes: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes",
   endnotes: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes",
   comments: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments",
+  commentsExtended: "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
 } as const;
 
 export interface Relationship {

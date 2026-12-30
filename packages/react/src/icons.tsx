@@ -22,6 +22,9 @@ const PATHS = {
   nextChange: "M5.5 3.5L10 8l-4.5 4.5",
   accept: "M3 8.5l3.5 3.5L13 4.5",
   reject: "M4 4l8 8M12 4l-8 8",
+  comment: "M2.5 3h11v8H6.5L3.5 13.5V11h-1z",
+  commentAdd: "M2.5 3h11v8H6.5L3.5 13.5V11h-1zM8 5v4M6 7h4",
+  clauses: "M3 3.5h10M5 7h8M5 10.5h8M3 14h10",
 };
 
 export type IconName = keyof typeof PATHS;
