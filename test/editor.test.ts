@@ -5,8 +5,8 @@ import { AllSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import { OpcPackage, el, child, attr, elements, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
-import { EssmanEditor, importDocx, createDocument, commands, readSharedDocument } from "@essman/editor";
-import { exportDocx, loadContext, splitPart, mergePart, readComments, withTitlePg, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
+import { EssmanEditor, importDocx, createDocument, commands, readSharedDocument, PAGE_SIZES, PAGE_MARGINS, type PageSetup } from "@essman/editor";
+import { exportDocx, loadContext, splitPart, mergePart, readComments, withTitlePg, withPageSetup, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -787,6 +787,164 @@ describe("different first page and odd/even pages", () => {
     e1.setEvenAndOddHeaders(true);
     await tick();
     expect(e2.evenAndOddHeaders).toBe(true);
+    e1.destroy();
+    e2.destroy();
+  });
+});
+
+describe("page setup", () => {
+  const p = (t: string, pPr = "") => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${t}</w:t></w:r></w:p>`;
+  const PORTRAIT = `<w:pgSz w:w="12240" w:h="15840" w:code="1"/><w:pgMar w:top="1440" w:right="1000" w:bottom="1200" w:left="1800" w:header="700" w:footer="600" w:gutter="200"/>`;
+  const LANDSCAPE = `<w:pgSz w:w="15840" w:h="12240" w:orient="landscape" w:code="1"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="400" w:gutter="0"/>`;
+  const REST = `<w:pgNumType w:start="4"/><w:cols w:num="2" w:space="500"/><w:titlePg/><w:docGrid w:linePitch="360"/>`;
+  const sect = (inner: string) => `<w:sectPr w:rsidR="00AB12CD"><w:type w:val="nextPage"/>${inner}${REST}</w:sectPr>`;
+  /** A portrait section, a landscape one that ends inside a locked control, and a final portrait one. */
+  const three = () => {
+    const pkg = OpcPackage.fromZip(buildDocx(
+      p("one", sect(PORTRAIT)) + `<w:sdt><w:sdtPr><w:id w:val="31"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${p("two", sect(LANDSCAPE))}</w:sdtContent></w:sdt>` + p("three"),
+      { header: p("HEAD") },
+    ));
+    const xml = pkg.getText("word/document.xml")!;
+    const at = xml.lastIndexOf("<w:sectPr");
+    const refs = xml.slice(at).match(/<w:headerReference [^>]*\/>/g)!.join("");
+    pkg.setText("word/document.xml", xml.slice(0, at) + `<w:sectPr w:rsidR="00EF">${refs}${PORTRAIT}${REST}</w:sectPr></w:body></w:document>`);
+    return importDocx(pkg.toZip());
+  };
+  const open = (options: object = {}) => new EssmanEditor(mount(), { document: three(), ...options });
+  const setups = (e: EssmanEditor) => [0, 1, 2].map((s) => e.pageSetup(s));
+  const mainXml = (e: EssmanEditor) => OpcPackage.fromZip(e.exportDocx()).getText("word/document.xml")!;
+  /** The XML of each section's properties. */
+  const sectXml = (e: EssmanEditor) => mainXml(e).match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g)!;
+  const cursorAt = (e: EssmanEditor, text: string) => selectText(e, text);
+  const first: PageSetup = { widthPt: 612, heightPt: 792, orientation: "portrait", marginTopPt: 72, marginRightPt: 50, marginBottomPt: 60, marginLeftPt: 90 };
+
+  it("reads each section, by default the cursor's, without the gutter", () => {
+    const e = open();
+    expect(e.pageSetup(0)).toEqual(first);
+    expect(e.pageSetup(1)).toEqual({ widthPt: 792, heightPt: 612, orientation: "landscape", marginTopPt: 36, marginRightPt: 36, marginBottomPt: 36, marginLeftPt: 36 });
+    cursorAt(e, "two");
+    expect(e.pageSetup()).toEqual(e.pageSetup(1));
+    cursorAt(e, "three");
+    expect(e.pageSetup()).toEqual(first);
+    e.destroy();
+  });
+
+  it("changes one section, inside a locked control too, and nothing else in the file", () => {
+    for (const [section, old, now] of [
+      [0, 'w:w="12240" w:h="15840" w:code="1"', 'w:w="11906" w:h="16838"'],
+      [1, 'w:w="15840" w:h="12240" w:orient="landscape" w:code="1"', 'w:w="11906" w:h="16838"'],
+      [2, 'w:w="12240" w:h="15840" w:code="1"', 'w:w="11906" w:h="16838"'],
+    ] as const) {
+      const e = open();
+      const before = sectXml(e);
+      const whole = mainXml(e);
+      expect(e.setPageSetup({ ...PAGE_SIZES.a4, marginRightPt: 80 }, section)).toBe(true);
+      const expected = before.map((x, i) => (i === section ? x.replace(old, now).replace(/w:right="\d+"/, 'w:right="1600"') : x));
+      expect(expected[section]).not.toBe(before[section]);
+      expect(sectXml(e)).toEqual(expected);
+      const strip = (x: string) => x.replace(/<w:sectPr[\s\S]*?<\/w:sectPr>/g, "");
+      expect(strip(mainXml(e))).toBe(strip(whole));
+      const back = new EssmanEditor(mount(), { document: importDocx(e.exportDocx()) });
+      expect(setups(back)).toEqual(setups(e));
+      expect(back.pageSetup(section)).toMatchObject({ widthPt: 595.3, heightPt: 841.9, marginRightPt: 80 });
+      e.destroy();
+      back.destroy();
+    }
+  });
+
+  it("changes only the given values in all sections", () => {
+    const e = open();
+    const before = setups(e);
+    expect(e.setPageSetup({ marginTopPt: 100 })).toBe(true);
+    expect(setups(e)).toEqual(before.map((s) => ({ ...s, marginTopPt: 100 })));
+    expect(sectXml(e).every((x) => x.includes('w:code="1"'))).toBe(true);
+    e.destroy();
+  });
+
+  it("turns the pages that are not so already, their margins with them, and back", () => {
+    const e = open();
+    const before = sectXml(e);
+    expect(e.setPageSetup({ orientation: "landscape" })).toBe(true);
+    const turned: PageSetup = { widthPt: 792, heightPt: 612, orientation: "landscape", marginTopPt: 90, marginRightPt: 72, marginBottomPt: 50, marginLeftPt: 60 };
+    expect(e.pageSetup(0)).toEqual(turned);
+    expect(e.pageSetup(2)).toEqual(turned);
+    expect(sectXml(e)[1]).toBe(before[1]);
+    // The paper is the same: its code stays.
+    expect(sectXml(e)[0]).toMatch(/<w:pgSz w:w="15840" w:h="12240" (w:orient="landscape" w:code="1"|w:code="1" w:orient="landscape")\/>/);
+    expect(e.setPageSetup({ orientation: "portrait" }, 0)).toBe(true);
+    expect(sectXml(e)[0]).toBe(before[0]);
+    // An upright preset with an orientation, and margins that are those of the turned page.
+    expect(e.setPageSetup({ ...PAGE_SIZES.legal, orientation: "landscape", ...PAGE_MARGINS.moderate })).toBe(true);
+    expect(setups(e)).toEqual([0, 1, 2].map(() => ({ widthPt: 1008, heightPt: 612, orientation: "landscape", ...PAGE_MARGINS.moderate })));
+    e.destroy();
+  });
+
+  it("keeps exact margins exact, and completes properties a section does not have", () => {
+    const exact = el("w:sectPr", null, [el("w:pgMar", { "w:top": "-1440", "w:right": "720", "w:bottom": "1440", "w:left": "720", "w:header": "1", "w:footer": "2", "w:gutter": "3" }), el("w:cols")]);
+    expect(withPageSetup(exact, { marginTopPt: 36 }).c![0]).toEqual(el("w:pgMar", { "w:top": "-720", "w:right": "720", "w:bottom": "1440", "w:left": "720", "w:header": "1", "w:footer": "2", "w:gutter": "3" }));
+    expect(withPageSetup(exact, { marginTopPt: 72 })).toBe(exact);
+    expect(withPageSetup(undefined, { ...PAGE_SIZES.a5, marginLeftPt: 36 }).c).toEqual([
+      el("w:pgSz", { "w:w": "8391", "w:h": "11906" }),
+      el("w:pgMar", { "w:top": "1440", "w:right": "1440", "w:bottom": "1440", "w:left": "720", "w:header": "720", "w:footer": "720", "w:gutter": "0" }),
+    ]);
+  });
+
+  it("refuses what leaves no room, sections that are not there and a read-only editor, and then changes nothing", () => {
+    let updates = 0;
+    const e = open({ onUpdate: () => updates++ });
+    const before = mainXml(e);
+    updates = 0;
+    const bad: [Partial<PageSetup>, (number | "all")?][] = [
+      [{ widthPt: 35 }], [{ heightPt: 1585 }], [{ widthPt: NaN }], [{ heightPt: Infinity }], [{ marginTopPt: -1 }], [{ marginLeftPt: NaN }],
+      [{ orientation: "sideways" as never }],
+      // 612 - 400 - 90 - 10 (gutter) leaves 112 pt; 442 leaves 70.
+      [{ marginRightPt: 442 }, 0],
+      // Enough room in the upright sections, not in the landscape one between them.
+      [{ marginTopPt: 520 }],
+      [{ marginTopPt: 80 }, 3], [{ marginTopPt: 80 }, -1], [{ marginTopPt: 80 }, 0.5],
+    ];
+    for (const [change, section] of bad) expect(e.setPageSetup(change, section), JSON.stringify([change, section])).toBe(false);
+    expect(mainXml(e)).toBe(before);
+    expect(e.setPageSetup({ marginRightPt: 440 }, 0)).toBe(true);
+    expect(updates).toBeGreaterThan(0);
+    updates = 0;
+    expect(e.setPageSetup({ marginRightPt: 440 }, 0)).toBe(true);
+    expect(e.setPageSetup({})).toBe(true);
+    expect(updates).toBe(0);
+    e.destroy();
+
+    const locked = open({ editable: false });
+    expect(locked.setPageSetup({ marginTopPt: 80 })).toBe(false);
+    expect(mainXml(locked)).toBe(before);
+    expect(locked.pageSetup(0)).toEqual(first);
+    locked.destroy();
+  });
+
+  it("is not undone by Undo, nor recorded as a tracked change", () => {
+    const e = open({ trackChanges: true });
+    e.setPageSetup(PAGE_SIZES.a4);
+    e.commands.undo();
+    expect(e.pageSetup(0).widthPt).toBe(595.3);
+    expect(mainXml(e)).not.toMatch(/w:(sectPrChange|pPrChange|ins|del)\b/);
+    e.destroy();
+  });
+
+  it("reaches a collaborating editor, for the last section and for earlier ones", async () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(b, u, "remote"));
+    b.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(a, u, "remote"));
+    const e1 = open({ collab: { ydoc: a } });
+    const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
+    await tick();
+    for (const section of [2, 0, 1, "all"] as const) {
+      const change = { marginTopPt: 80 + (section === "all" ? 9 : section) };
+      expect(e1.setPageSetup(change, section)).toBe(true);
+      await tick();
+      expect(setups(e2), String(section)).toEqual(setups(e1));
+      expect(e2.pageSetup(section === "all" ? 1 : section).marginTopPt).toBe(change.marginTopPt);
+    }
+    expect(e2.pageGeometry().marginTopPt).toBe(89);
     e1.destroy();
     e2.destroy();
   });

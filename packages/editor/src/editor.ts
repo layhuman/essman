@@ -23,10 +23,12 @@ import {
 import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, type DocxComment, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
-  addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, setEvenAndOddHeaders, setTrackRevisions,
+  addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, withPageSetup, setEvenAndOddHeaders, setTrackRevisions,
+  type PageSetup,
   readComments, addCommentPart, setCommentResolved, deleteCommentPart,
 } from "@essman/docx";
 import { BASE_CSS, documentCss, pageGeometry, sectionGeometry, type PageGeometry } from "./stylesheet.js";
+import { readPageSetup, isValidChange, hasRoomForText } from "./page-setup.js";
 import { documentSections, columnFrame, bodyBlocks, anchorFrameOf } from "./sections.js";
 import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult, type NoteMetrics } from "./pagination.js";
@@ -779,33 +781,29 @@ export class EssmanEditor implements C.CommandHost {
   }
 
   /**
-   * Rewrite the w:sectPr of section `target` of `count`: the body's final one,
-   * or the one in the paragraph that ends the section. The caller refreshes
-   * the context afterwards.
+   * Rewrite the w:sectPr of section `target` of `count`, or of all of them:
+   * the body's final one, and those in the paragraphs that end a section. The
+   * caller refreshes the context afterwards.
    */
-  private updateSectionProps(target: number, count: number, update: (sectPr: XElement | undefined) => XElement) {
-    if (target >= count - 1) {
-      setFinalSectPr(this.documentState, update(this.ctx.sectPr));
-    } else {
-      // A section ending at a paragraph: its w:sectPr is in that paragraph's
-      // properties — inside a content control too (the shared walk, sections.ts).
-      let seen = 0;
-      let at = -1;
-      for (const b of bodyBlocks(this.view.state.doc)) {
-        if (b.node.type.name !== "paragraph" || !getProp(b.node.attrs.pPr as PropList | null, "w:sectPr")) continue;
-        if (seen++ === target) {
-          at = b.pos;
-          break;
-        }
-      }
-      if (at >= 0) {
-        const node = this.view.state.doc.nodeAt(at)!;
-        const pPr = (node.attrs.pPr as PropList).map((e) => (e.n === "w:sectPr" ? update(e) : e));
-        // Word stores section properties in the paragraph's own properties,
-        // inside the control: bookkeeping a content lock would refuse (sdt.ts).
-        this.view.dispatch(bypassTrackChanges(allowLockedContent(this.view.state.tr.setNodeMarkup(at, undefined, { ...node.attrs, pPr }).setMeta("addToHistory", false))));
-      }
+  private updateSectionProps(target: number | "all", count: number, update: (sectPr: XElement | undefined) => XElement) {
+    if (target === "all" || target >= count - 1) {
+      const next = update(this.ctx.sectPr);
+      if (next !== this.ctx.sectPr) setFinalSectPr(this.documentState, next);
     }
+    // A section ending at a paragraph: its w:sectPr is in that paragraph's
+    // properties — inside a content control too (the shared walk, sections.ts).
+    const tr = this.view.state.tr;
+    for (const b of bodyBlocks(this.view.state.doc)) {
+      if (target !== "all" && b.section !== target) continue;
+      const pPr = b.node.type.name === "paragraph" ? (b.node.attrs.pPr as PropList | null) : null;
+      const sectPr = getProp(pPr, "w:sectPr");
+      if (!sectPr) continue;
+      const next = update(sectPr);
+      if (next !== sectPr) tr.setNodeMarkup(b.pos, undefined, { ...b.node.attrs, pPr: pPr!.map((e) => (e === sectPr ? next : e)) });
+    }
+    // Word stores section properties in the paragraph's own properties,
+    // inside the control: bookkeeping a content lock would refuse (sdt.ts).
+    if (tr.docChanged) this.view.dispatch(bypassTrackChanges(allowLockedContent(tr.setMeta("addToHistory", false))));
   }
 
   // -------------------------------------------------------------------------
@@ -1068,6 +1066,36 @@ export class EssmanEditor implements C.CommandHost {
     if (this.opts.editable === false) return false;
     const next = on ?? !this.evenAndOddHeaders;
     if (next !== this.evenAndOddHeaders) this.changePageSetting(() => setEvenAndOddHeaders(this.documentState, next));
+    return true;
+  }
+
+  /**
+   * Page size, orientation and margins of section `section` (0-based). Defaults
+   * to the section of the open header/footer, or else of the cursor.
+   */
+  pageSetup(section = this.currentSection()): PageSetup {
+    return readPageSetup(documentSections(this.view.state.doc, this.ctx.sectPr)[section]);
+  }
+
+  /**
+   * Change the page size, orientation or margins of one section, or of all of
+   * them. What `change` leaves out stays as it is in each section, except that
+   * a page turned by `orientation` turns its margins too, as in Word. Not
+   * undone by Undo.
+   *
+   * Returns false, and changes nothing, in a read-only editor, if there is no
+   * such section, if a side of the page is not between 36 and 1584 pt (Word's
+   * limits), or if a section would have less than 72 pt for text either way.
+   */
+  setPageSetup(change: Partial<PageSetup>, section: number | "all" = "all"): boolean {
+    if (this.opts.editable === false || !isValidChange(change)) return false;
+    const sections = documentSections(this.view.state.doc, this.ctx.sectPr);
+    if (section !== "all" && !(Number.isInteger(section) && section >= 0 && section < sections.length)) return false;
+    const targets = section === "all" ? sections : [sections[section]];
+    const update = (sectPr: XElement | undefined) => withPageSetup(sectPr, change);
+    const results = targets.map(update);
+    if (!results.every(hasRoomForText)) return false;
+    if (results.some((next, i) => next !== targets[i])) this.changePageSetting(() => this.updateSectionProps(section, sections.length, update));
     return true;
   }
 
