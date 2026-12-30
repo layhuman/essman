@@ -467,6 +467,9 @@ describe("link targets", () => {
     ];
     for (const target of dead) expect(safeLinkTarget(target), target).toBeUndefined();
     expect(safeLinkTarget(null)).toBeUndefined();
+    const t0 = performance.now();
+    expect(safeLinkTarget(`x${" ".repeat(400_000)}x`)).toBeUndefined();
+    expect(performance.now() - t0, "linear in the length").toBeLessThan(1000);
     expect(safeLinkTarget(undefined)).toBeUndefined();
   });
 

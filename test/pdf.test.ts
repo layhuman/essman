@@ -616,6 +616,7 @@ describe("PDF import unit helpers", () => {
     const spans: Record<string, ExtractedPage["spans"]> = {
       links: Array.from({ length: n }, (_, i) => line(i * 28, "link", { href: `https://example.org/${i}` })),
       "one line": Array.from({ length: n }, (_, i) => line(72, "xy", { left: i * 3, width: 1 })),
+      "spaces in a link": [line(72, "link", { href: `http:${" ".repeat(400_000)}x` })],
       "one endless number": [line(0, "1.".repeat(30_000), { width: 460 }), ...Array.from({ length: n / 3 }, (_, i) => line((i + 1) * 12, "1.1 more words", { width: 460 }))],
       "one paragraph": Array.from({ length: n }, (_, i) => line(i * 12, "some words", { width: 460 })),
       // Three columns; a last row joins the first two, so that every row before it has one column only.
@@ -756,6 +757,23 @@ describe("PDF import unit helpers", () => {
       "Page 1 is shown as a picture; its text cannot be edited.",
       "Page(s) 2 have little text; if there are pictures or drawings on them, those were left out.",
     ] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("limits the time for rendering all pages together", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      const slow = join(dir, "pdftoppm");
+      writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n");
+      chmodSync(slow, 0o755);
+      const t0 = performance.now();
+      // Every program but this one is quick; a page takes its whole timeout.
+      const res = await pdfToDocx(pdfWithImages(Array.from({ length: 20 }, () => "scan" as const)), { pdftoppmPath: slow, timeoutMs: 1000 });
+      expect(performance.now() - t0).toBeLessThan(9000);
+      expect(res.picturePages).toEqual([]);
+      expect(res.warnings.at(-1)).toContain("too slow to render");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("keeps short pages with a ruled table or a coloured band editable, and shows scans before looking for drawings", async () => {

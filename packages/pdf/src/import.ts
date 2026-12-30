@@ -76,6 +76,10 @@ const MAX_TABLE_COLUMNS = 63;
  * need a few hundred; a crafted one would otherwise take quadratic time.
  */
 const TABLE_SCAN_BUDGET = 100_000;
+/** Longest link target; the text of a longer one is kept without the link. */
+const MAX_LINK_CHARS = 8192;
+/** Rendering the pages of one PDF may take as long as this many programs (timeoutMs). */
+const RENDER_TIMEOUTS = 5;
 /** Numbered lists created per document; further ones keep their numbers as text. */
 const MAX_NUMBERED_LISTS = 1000;
 
@@ -245,6 +249,7 @@ function sanitizeXmlText(s: string): string {
 
 function sanitizeFontName(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
+  if (raw.length > MAX_LINK_CHARS) return undefined;
   const cleaned = sanitizeXmlText(raw).replace(/["'<>&]/g, "").trim().slice(0, 128);
   return cleaned || undefined;
 }
@@ -1653,6 +1658,7 @@ function buildRunElement(
 
 function cleanExternalHref(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
+  if (raw.length > MAX_LINK_CHARS) return undefined;
   const cleaned = sanitizeXmlText(raw).replace(/[\t\r\n]/g, "").trim();
   const safe = safeLinkTarget(cleaned);
   return safe && !safe.startsWith("#") ? safe : undefined;
@@ -1990,6 +1996,18 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     const scans = new Set(littleText.filter((p) => covered.has(p.number)));
     const unreadable = pages.filter((p) => scans.has(p) || chars(p) < ocrMinChars);
 
+    // One page can take its whole timeout, so all of them together have a limit too.
+    let renderMs = RENDER_TIMEOUTS * timeout;
+    const timed = async <T>(render: (timeout: number) => Promise<T>): Promise<T> => {
+      if (renderMs <= 0) throw new Error("rendering the pages of this PDF takes too long");
+      const start = performance.now();
+      try {
+        return await render(Math.max(1, Math.min(timeout, Math.ceil(renderMs))));
+      } finally {
+        renderMs -= performance.now() - start;
+      }
+    };
+
     // 1. OCR, if the caller asked for it.
     const read = new Set<ExtractedPage>();
     const targets = ocrMode === "always" ? pages : ocrMode === "auto" ? unreadable : [];
@@ -2009,9 +2027,13 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         warnings.push(`Skipped OCR on ${targets.length - maxScannedPages} page(s): only the first ${maxScannedPages} are read (maxScannedPages).`);
       }
       for (const page of targets.slice(0, maxScannedPages)) {
+        if (renderMs <= 0 && ocrMode === "auto") {
+          warnings.push(`Skipped OCR from page ${page.number} on: rendering the pages takes too long (timeoutMs).`);
+          break;
+        }
         try {
           const dpi = dpiFor(page, ocrDpi, MAX_OCR_PIXELS);
-          const { image, ...size } = await rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, timeout);
+          const { image, ...size } = await timed((t) => rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, t));
           const info: OcrPageInfo = { page: page.number, ...size, dpi };
           const spans = ocrResultToSpans(await provider(new Uint8Array(image), info), info);
           if (spans.some((s) => spanText(s).trim())) {
@@ -2039,7 +2061,7 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     const show = async (page: ExtractedPage) => {
       const own = chars(page) > 0;
       try {
-        const { image, ...size } = await rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout);
+        const { image, ...size } = await timed((t) => rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, t));
         Object.assign(page, size, { picture: new Uint8Array(image) });
         bytes += image.length;
         picturePages.push(page.number);
@@ -2048,11 +2070,11 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         warnings.push(`Page ${page.number} could not be shown as a picture: ${reasonOf(e)}`);
       }
     };
-    const full = () => picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES;
+    const full = () => picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES || renderMs <= 0;
     // Scans come first: they are known to need it.
     for (const [i, page] of known.entries()) {
       if (full()) {
-        warnings.push(`Left out scanned page(s) ${named(known.slice(i))}: too many or too large (maxScannedPages).`);
+        warnings.push(`Left out scanned page(s) ${named(known.slice(i))}: too many, too large or too slow to render (maxScannedPages, timeoutMs).`);
         break;
       }
       await show(page);
@@ -2061,11 +2083,11 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
     const leftOut: ExtractedPage[] = [];
     for (const [i, page] of others.entries()) {
       if (known.length + i >= maxScannedPages || full()) {
-        warnings.push(`Did not look for drawings on page(s) ${named(others.slice(i))}, which have little text (maxScannedPages).`);
+        warnings.push(`Did not look for drawings on page(s) ${named(others.slice(i))}, which have little text (maxScannedPages, timeoutMs).`);
         break;
       }
       try {
-        const drawn = await drawnPart(pdfPath, page, pdftoppmPath, timeout);
+        const drawn = await timed((t) => drawnPart(pdfPath, page, pdftoppmPath, t));
         if (!drawn) continue; // blank, or only its text
         // A page with text of its own stays editable: what is drawn may be the lines of a table.
         if (!chars(page) || (chars(page) < ocrMinChars && drawn >= DRAWN_PAGE)) await show(page);

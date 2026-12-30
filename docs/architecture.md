@@ -368,7 +368,7 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   process, where no timeout applies, so its steps are linear in the input, the
   vain part of table detection has a budget per page, and what is taken from
   one PDF is limited (pages, pieces of text, characters, table cells, bytes of
-  pictures). Rendering a page is held under a number of pixels by lowering the
+  pictures, time for rendering). Rendering a page is held under a number of pixels by lowering the
   resolution, which `OcrPageInfo.dpi` reports.
 
 ## Editing semantics

@@ -10,6 +10,7 @@
  */
 export function safeLinkTarget(target: string | null | undefined): string | undefined {
   if (!target) return undefined;
-  const seen = target.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+  // Only the start is judged. A pattern for the end would take quadratic time on many spaces.
+  const seen = target.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+/, "");
   return /^(?:https?|mailto|tel|ftp):/i.test(seen) || seen.startsWith("#") ? target : undefined;
 }

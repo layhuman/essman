@@ -184,8 +184,9 @@ Word's 22 inches are reduced to that. Always compare the result with the PDF.
 A PDF from someone else is untrusted input. A file with more
 than 5,000 pages, or 50,000 pieces of text (`maxTextPieces`, about 1,000 pages
 of a contract), is refused, and `maxBytes`, `timeoutMs` (per program that is
-run) and `maxScannedPages` limit what one file can cost. Even so, a file can
-take 1 GB of memory and some seconds: for a public service, run the import in a
+run) and `maxScannedPages` limit what one file can cost. Rendering all pages may take five times
+`timeoutMs` in total. Even so, a file can
+take 1 GB of memory and, at the defaults, several minutes: for a public service, run the import in a
 process of its own, with limits on both.
 
 ## Testing fidelity with your own documents
