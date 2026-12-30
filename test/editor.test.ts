@@ -861,6 +861,21 @@ describe("page setup", () => {
     e.destroy();
   });
 
+  it("keeps landscape sections landscape when all get another paper", () => {
+    const e = open();
+    const before = setups(e);
+    expect(e.setPageSetup(PAGE_SIZES.a4)).toBe(true);
+    expect(setups(e)).toEqual([
+      { ...before[0], widthPt: 595.3, heightPt: 841.9 },
+      { ...before[1], widthPt: 841.9, heightPt: 595.3 },
+      { ...before[2], widthPt: 595.3, heightPt: 841.9 },
+    ]);
+    // One section takes the size as it is given.
+    expect(e.setPageSetup(PAGE_SIZES.a4, 1)).toBe(true);
+    expect(e.pageSetup(1)).toMatchObject({ widthPt: 595.3, heightPt: 841.9, orientation: "portrait" });
+    e.destroy();
+  });
+
   it("turns the pages that are not so already, their margins with them, and back", () => {
     const e = open();
     const before = sectXml(e);

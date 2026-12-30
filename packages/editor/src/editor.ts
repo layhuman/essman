@@ -1080,8 +1080,9 @@ export class EssmanEditor implements C.CommandHost {
   /**
    * Change the page size, orientation or margins of one section, or of all of
    * them. What `change` leaves out stays as it is in each section, except that
-   * a page turned by `orientation` turns its margins too, as in Word. Not
-   * undone by Undo.
+   * a page turned by `orientation` turns its margins too, as in Word. A new
+   * width and height for all sections, without an `orientation`, leaves
+   * landscape sections landscape. Not undone by Undo.
    *
    * Returns false, and changes nothing, in a read-only editor, if there is no
    * such section, if a side of the page is not between 36 and 1584 pt (Word's
@@ -1092,7 +1093,10 @@ export class EssmanEditor implements C.CommandHost {
     const sections = documentSections(this.view.state.doc, this.ctx.sectPr);
     if (section !== "all" && !(Number.isInteger(section) && section >= 0 && section < sections.length)) return false;
     const targets = section === "all" ? sections : [sections[section]];
-    const update = (sectPr: XElement | undefined) => withPageSetup(sectPr, change);
+    // New paper for the whole document: each section keeps its own orientation.
+    const paperOnly = section === "all" && change.orientation === undefined && change.widthPt !== undefined && change.heightPt !== undefined;
+    const update = (sectPr: XElement | undefined) =>
+      withPageSetup(sectPr, paperOnly ? { ...change, orientation: readPageSetup(sectPr).orientation } : change);
     const results = targets.map(update);
     if (!results.every(hasRoomForText)) return false;
     if (results.some((next, i) => next !== targets[i])) this.changePageSetting(() => this.updateSectionProps(section, sections.length, update));

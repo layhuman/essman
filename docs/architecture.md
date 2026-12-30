@@ -318,7 +318,7 @@ the rest of the `w:sectPr` alone. All sections are checked before any changes,
 so a value that leaves one of them without room for text changes none. As in
 Word, turning a page turns its margins (top becomes right, right becomes
 bottom), and a negative top or bottom margin, which a tall header does not push,
-stays negative. The paper code `w:code` goes when the paper changes. Section
+stays negative. New paper for all sections keeps each one's orientation. The paper code `w:code` goes when the paper changes. Section
 properties sit in the package or in a paragraph's `pPr`, so collaborators get
 the change as they get any other; like "Different first page", it is left out of
 Undo and of tracked changes.
