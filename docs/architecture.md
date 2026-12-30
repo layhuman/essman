@@ -368,7 +368,7 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   fax header, or one of drawings with hardly any text. It becomes a JPEG of what a
   viewer shows of the page (its crop box), behind the text of a section of its
   own. Warnings name such pages if they had text, and pages with little text
-  whose pictures or drawings were left out.
+  whose drawings were left out.
   OCR runs only on request: `ocr` is
   `"off"` by default. With `"auto"`, pages without text are rendered with
   `pdftoppm` and go to the caller's `OcrProvider` or to `tesseractOcr()`, and a
@@ -376,6 +376,30 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   read too, and a failure of OCR ends the import. In both, pages beyond
   `maxScannedPages` or the time limit are not read, with a warning: they become
   pictures if they have little text, up to the same limits.
+- **Embedded pictures of other pages stay pictures** (`pictures.ts`). For each
+  such page `pdftohtml` gives the boxes and `pdfimages` the pixels, matched by
+  order; `pdftohtml`'s own picture files lose transparency and rotation. A gray
+  or RGB JPEG keeps its bytes, except that its EXIF orientation is set to
+  upright, as PDF viewers ignore it. A mask becomes the transparency of a PNG
+  of the larger of the two sizes. A picture that is turned, mirrored, a stencil,
+  or a JPEG in another colour space (CMYK, a spot colour) or of another size
+  than the PDF declares is cut out of the page as `pdftoppm`
+  renders it, unless text lies on it. Text flows on from page to page, so a
+  picture is tied to a paragraph, not to a page: one with no text beside it is
+  inline in its own paragraph, or, if it does not fit the text column, floats
+  from an empty one of its height (a negative indent is not laid out); pictures
+  that touch it or share its band float from that paragraph (one nearly as tall
+  as its page may push text to the next, as margins are at least 36 pt); any other floats behind the text from the nearest
+  paragraph. On a page at least half covered by pictures with most of its text
+  on them, they are left out: it may be a scan with its recognised text, whose
+  words would show twice. Poppler's lists do not show some things, so
+  a clipped picture shows whole, a faint one (`/ca`) solid, a slightly tilted
+  one upright, a square one that is both turned and mirrored unturned, and a
+  JPEG with an inverting `/Decode` inverted. The number
+  (`maxEmbeddedImages`) and the pixels are checked in the list from
+  `pdfimages` before anything is decoded, and the pixels again in a JPEG's own
+  header; the bytes, where a repeated picture counts once, and the time are
+  limited too. A picture that fails does not cost the page's others. One warning per reason names the pages where something was left out.
 - **A hyphen at a line's end stays**, unless the document has the word elsewhere
   in one piece and nowhere with the hyphen. That is still a guess: "re-" and
   "sign" become "resign" if that word is used elsewhere.

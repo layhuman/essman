@@ -51,7 +51,7 @@ essman takes a different approach:
 | Pages | Live pagination as you type: page size, orientation and margins per section, changed for one section or the whole document from the toolbar or with `setPageSetup` (printed and exported to PDF at each page's size), page breaks, page-break-before, section breaks (next/even/odd page), keep with next, keep lines together, widow/orphan control, tables split between rows and inside rows, with header rows repeated on each page |
 | Headers and footers | Edited in place: double-click a header or footer (or call `editHeaderFooter`) to edit it on every page that shows it, Esc or a double-click on the body to return; a page without one gets a new one. Default, first-page and even-page headers/footers with inheritance between sections; pictures (inline, in front of and behind text); tall headers and footers push the body as in Word; `PAGE`, `NUMPAGES` and `SECTIONPAGES` fields; page-number restart and formats |
 | PDF export | In the browser through the print dialog, or on a server with [`@essman/pdf`](packages/pdf); both use the editor's own page layout |
-| PDF import | Best-effort server-side PDF → DOCX import in [`@essman/pdf`](packages/pdf) (`pdfToDocx` / `importPdf`): paragraphs, headings, inline styles, lists, tables, mixed page sizes. Scanned pages are shown as pictures, or read with OCR (pluggable, or Tesseract) on request |
+| PDF import | Best-effort server-side PDF → DOCX import in [`@essman/pdf`](packages/pdf) (`pdfToDocx` / `importPdf`): paragraphs, headings, inline styles, lists, tables, embedded pictures at about their place, mixed page sizes. Vector drawings on pages with text are left out, with a warning if the page has little text. Scanned pages are shown as pictures, or read with OCR (pluggable, or Tesseract) on request |
 | Collaboration | Yjs binding (`y-prosemirror`). Edits to the body, headers and footers merge as people type; lists, comments, pictures, links, styles and settings made at the same moment are all kept. Remote cursors, and undo of one's own changes only |
 
 ## Packages
@@ -187,8 +187,11 @@ const { docx, ocrPages, warnings } = await pdfToDocx(readFileSync("scan.pdf"), {
 ```
 
 The result is a starting point for editing, not a copy of the PDF. Not
-imported today: pictures and drawings on pages with text are left out (a
-warning names pages with little text, where that may matter), the invisible text that
+imported today: vector drawings on pages with text are left out (a
+warning names pages with little text, where that may matter), and so is a
+picture behind most of the text of a page, as in a scan with its recognised
+text (with a warning); a picture that the PDF clips, fades or slightly tilts
+shows whole, solid and upright; the invisible text that
 scanning software adds is not used, text outside a page's crop box is kept,
 links inside the document keep their text but lose their target, headers, footers and page numbers become
 body text, and text set in columns may come out as a table. Pages larger than
@@ -197,11 +200,13 @@ Word's 22 inches are reduced to that. Always compare the result with the PDF.
 A PDF from someone else is untrusted input. A file with more
 than 5,000 pages, or 50,000 pieces of text (`maxTextPieces`, about 1,000 pages
 of a contract), is refused, and `maxBytes`, `timeoutMs` (per program that is
-run) and `maxScannedPages` limit what one file can cost. Rendering pages for OCR, and rendering
-pages as pictures, may each take about five times `timeoutMs` in total: pages
+run), `maxScannedPages` and `maxEmbeddedImages` (1,000 pictures on pages with
+text) limit what one file can cost. Rendering pages for OCR, rendering
+pages as pictures, and extracting the pictures of pages with text may each take
+about five times `timeoutMs` in total: pages
 that OCR does not reach are shown as pictures if they have little text, pages
-that are not rendered are left out, and a warning names them. Even so, a file
-can take 1 GB of memory and, at the defaults, about ten minutes. OCR comes on
+and pictures that are not reached are left out, and a warning names their pages. Even so, a file
+can take 1 GB of memory and, at the defaults, about fifteen minutes. OCR comes on
 top: it can take up to `timeoutMs` for each of `maxScannedPages` pages, which is
 over three hours at the defaults. For a public service, run the import in a
 process of its own, with limits on both.
