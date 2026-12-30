@@ -927,7 +927,7 @@ describe("page setup", () => {
     expect(mainXml(e)).toBe(before);
     // The first section changes; the last one has these margins already.
     expect(e.setPageSetup(PAGE_MARGINS.normal)).toBe(true);
-    expect(sectXml(e)).toHaveLength(1);
+    expect(mainXml(e).match(/<w:sectPr\b/g)).toHaveLength(1);
     expect(e.setPageSetup(PAGE_SIZES.a4)).toBe(true);
     expect(sectXml(e)).toHaveLength(2);
     e.destroy();
