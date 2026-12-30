@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { inflateSync } from "node:zlib";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hasPdftotext, fidelityDocx, expectCleanPages, words, darkPixelsOnLine } from "./pdf-words.js";
 import { buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "./build-docx.js";
 import {
@@ -9,9 +12,11 @@ import {
   parsePdftohtmlXml,
   parseTesseractTsv,
   reconstructDocxFromPages,
+  tesseractOcr,
+  type ExtractedPage,
 } from "@essman/pdf";
-import { OpcPackage, parseXml } from "@essman/ooxml";
-import { importDocx, exportDocx } from "@essman/docx";
+import { NumberingTracker, OpcPackage, attr, child, elements, parseXml, type XElement } from "@essman/ooxml";
+import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
 import { findChromium } from "./browser/harness.js";
 
@@ -259,7 +264,7 @@ describe.skipIf(!chromium)("@essman/pdf", () => {
     const xml = imported.pkg.getText("word/document.xml")!;
     expect(xml).toContain("Master Overview");
     expect(xml).toContain("Landscape Schedule Page");
-    expect(xml).toMatch(/w:pStyle w:val="(?:Title|Heading[123])"/);
+    expect(xml).toMatch(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r><w:t>Master Overview/);
     expect(xml).toContain("<w:b/>");
     expect(xml).toContain("<w:i/>");
     // PDF float RGB conversion may round channel values by ±1 LSB (0x5F -> 0x5E).
@@ -474,6 +479,142 @@ describe("PDF import unit helpers", () => {
     expect(doc.doc.textContent).toContain("1. Introduction");
     expect(doc.doc.textContent).toContain("First bullet");
     expect(doc.doc.textContent).toContain("Back to portrait");
+  });
+
+  /** A line of text at `top`; `more` sets its size, weight or place. */
+  const line = (top: number, text: string, more: { left?: number; width?: number; size?: number; bold?: boolean; href?: string } = {}) => ({
+    top, left: more.left ?? 72, width: more.width ?? 300, height: more.size ?? 11,
+    runs: [{ text, fontSizePt: more.size ?? 11, bold: more.bold, href: more.href }],
+  });
+  const page = (spans: ExtractedPage["spans"], number = 1): ExtractedPage => ({ number, widthPt: 612, heightPt: 792, spans });
+  /** One line per paragraph of the result: style, then the number Word would print, then the text. */
+  const outline = (pages: ExtractedPage[]) => {
+    const d = importDocx(reconstructDocxFromPages(pages).toZip());
+    const tracker = new NumberingTracker(loadContext(d).numbering);
+    return elements(child(d.pkg.getXml("word/document.xml")!.root, "w:body"), "w:p").map((p) => {
+      const pPr = child(p, "w:pPr");
+      const numId = attr(child(child(pPr, "w:numPr"), "w:numId"), "w:val");
+      const label = numId ? `${tracker.next(numId, 0)?.text}|` : "";
+      const text = (e: XElement): string => (e.c ?? []).map((c) => (typeof c === "string" ? c : text(c))).join("");
+      return `${attr(child(pPr, "w:pStyle"), "w:val") ?? "Normal"}: ${label}${text(p)}`;
+    });
+  };
+
+  it("keeps every printed number: a start other than 1, an interruption, a page break, a restart and a gap", () => {
+    expect(outline([
+      page([
+        line(72, "5. Payment is due"), line(100, "6. Interest is due"), line(128, "Some other text"), line(156, "7. Notices are sent"),
+        line(184, "1. A restart"), line(212, "2. Its second"),
+        line(240, "1. Directly again"), line(268, "2. And its second"),
+        line(296, "12. Alone"), line(324, "40. Also alone"), line(352, "007. Not a number"),
+      ]),
+      page([line(72, "3. On the next page"), line(100, "2026. A year")], 2),
+    ])).toEqual([
+      "ListParagraph: 5.|Payment is due", "ListParagraph: 6.|Interest is due", "Normal: Some other text", "ListParagraph: 7.|Notices are sent",
+      "ListParagraph: 1.|A restart", "ListParagraph: 2.|Its second",
+      "ListParagraph: 1.|Directly again", "ListParagraph: 2.|And its second",
+      "Normal: 12. Alone", "Normal: 40. Also alone", "Normal: 007. Not a number",
+      "ListParagraph: 3.|On the next page", "Normal: 2026. A year",
+    ]);
+  });
+
+  it("removes exactly the number of a list item that starts with spaces", () => {
+    expect(outline([page([line(72, "  1. Leading"), line(100, " 2.  Second"), line(128, "  • Bullet")])])).toEqual([
+      "ListParagraph: 1.|Leading", "ListParagraph: 2.|Second", expect.stringMatching(/^ListParagraph: .*\|Bullet$/),
+    ]);
+  });
+
+  it("keeps numbered headings headings, and ranks heading levels by size", () => {
+    const body = (top: number) => line(top, "Body text that is long enough to be the most common size in it", { width: 440 });
+    expect(outline([page([
+      line(72, "1. Definitions", { size: 18, bold: true }), line(110, "2. Interpretation", { size: 18, bold: true }), body(150),
+      line(180, "A smaller one", { size: 14 }), body(210), line(240, "The smallest", { size: 12.5 }), body(270),
+    ])]).filter((l) => !l.includes("Body"))).toEqual([
+      "Heading1: 1. Definitions", "Heading1: 2. Interpretation", "Heading2: A smaller one", "Heading3: The smallest",
+    ]);
+    expect(outline([page([line(72, "The Agreement", { size: 28 }), body(130), line(160, "Part", { size: 20 }), body(200)])])[0]).toBe("Title: The Agreement");
+  });
+
+  it("joins a word divided at a line's end, and separates other lines by one space", () => {
+    const wide = { width: 468 };
+    expect(outline([page([line(72, "The first line of the agree-", wide), line(85, "ment goes on ", wide), line(98, "and ends", wide)])])).toEqual([
+      "Normal: The first line of the agreement goes on and ends",
+    ]);
+  });
+
+  it("stays within Word's limits for page sizes and table columns, and keeps tables apart", () => {
+    const huge = reconstructDocxFromPages([{ number: 1, widthPt: 1e300, heightPt: Number.NaN, spans: [line(72, "x")] }]).getText("word/document.xml")!;
+    expect(huge).toContain('<w:pgSz w:w="31680" w:h="15840" w:orient="landscape"/>');
+    const row = (top: number, columns: number, step: number) => Array.from({ length: columns }, (_, i) => line(top, "x", { left: 20 + i * step, width: 2 }));
+    const many = reconstructDocxFromPages([page([...row(72, 70, 20), ...row(90, 70, 20)])]).getText("word/document.xml")!;
+    expect(many).not.toContain("<w:tbl>");
+    expect(many.match(/x/g)!.length).toBeGreaterThanOrEqual(140);
+    const table = [...row(72, 3, 100), ...row(90, 3, 100)];
+    const two = reconstructDocxFromPages([page(table), page(table, 2)]).getText("word/document.xml")!;
+    expect(two.match(/<w:tbl>/g)).toHaveLength(2);
+    expect(two).not.toContain("</w:tbl><w:tbl>");
+    expect(two).not.toContain("</w:tbl><w:sectPr>");
+  });
+
+  it("reconstructs crafted pages in linear time", () => {
+    const n = 30_000;
+    const spans: Record<string, ExtractedPage["spans"]> = {
+      links: Array.from({ length: n }, (_, i) => line(i * 28, "link", { href: `https://example.org/${i}` })),
+      "one line": Array.from({ length: n }, (_, i) => line(72, "xy", { left: i * 3, width: 1 })),
+      "one paragraph": Array.from({ length: n }, (_, i) => line(i * 12, "some words", { width: 460 })),
+      // Three columns; a last row joins the first two, so that every row before it has one column only.
+      "no table": Array.from({ length: n / 2 }, (_, i) => [line(i * 14, "a", { width: 20 }), line(i * 14, "b", { left: 110, width: i ? 20 : 400 })]).flat(),
+    };
+    for (const [name, s] of Object.entries(spans)) {
+      const t0 = performance.now();
+      reconstructDocxFromPages([page(s)]);
+      expect(performance.now() - t0, name).toBeLessThan(5000);
+    }
+  }, 60_000);
+
+  /** A PDF of empty pages of this size. */
+  const emptyPdf = (width: number, height: number, pages = 1) => new TextEncoder().encode(
+    `%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[${Array.from({ length: pages }, (_, i) => `${i + 3} 0 R`).join(" ")}]/Count ${pages}>>endobj\n` +
+    Array.from({ length: pages }, (_, i) => `${i + 3} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${width} ${height}]>>endobj\n`).join("") + "trailer<</Root 1 0 R>>\n",
+  );
+  const pngSide = (png: Uint8Array) => new DataView(png.buffer, png.byteOffset).getUint32(16);
+
+  it.skipIf(!hasPdftotext())("limits the size and number of the images made for OCR", async () => {
+    let seen = { side: 0, dpi: 0 };
+    await pdfToDocx(emptyPdf(14400, 14400), { ocrProvider: (png, info) => { seen = { side: pngSide(png), dpi: info.dpi }; return "x"; } });
+    expect(seen.side ** 2).toBeLessThanOrEqual(40_000_000);
+    expect(seen.side).toBeGreaterThan(5000);
+    expect(seen.dpi).toBeCloseTo((seen.side / 14400) * 72, 0);
+    const res = await pdfToDocx(emptyPdf(612, 792, 3), { maxOcrPages: 2, ocrDpi: 72, ocrProvider: () => "x" });
+    expect(res.ocrPages).toEqual([1, 2]);
+    expect(res.warnings).toEqual([expect.stringContaining("Skipped OCR on 1 page")]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps the other pages when OCR fails on one, but fails with ocr: always", async () => {
+    const pdf = emptyPdf(612, 792, 3);
+    const ocrProvider = (_: Uint8Array, info: { page: number }) => {
+      if (info.page === 1) throw new Error("no language pack");
+      return info.page === 2 ? ({} as never) : "Readable text";
+    };
+    const res = await pdfToDocx(pdf, { ocrDpi: 72, ocrProvider });
+    expect(res.ocrPages).toEqual([3]);
+    expect(res.warnings).toEqual(["OCR failed on page 1: no language pack", expect.stringMatching(/^OCR failed on page 2: .*valid spans/)]);
+    expect(importDocx(res.docx).doc.textContent).toBe("Readable text");
+    await expect(pdfToDocx(pdf, { ocr: "always", ocrDpi: 72, ocrProvider })).rejects.toThrow("OCR failed on page 1: no language pack");
+  }, 60_000);
+
+  it("runs tesseract with the image, language and resolution, and reads its output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
+    try {
+      // Stands in for tesseract: prints its arguments and the image as the recognized word.
+      const bin = join(dir, "tesseract");
+      writeFileSync(bin, `#!/bin/sh\nprintf 'header\\n5\\t1\\t1\\t1\\t1\\t1\\t100\\t100\\t50\\t10\\t90\\t%s/%s\\n' "$(cat "$1")" "$2 $3 $4 $5 $6 $7"\n`);
+      chmodSync(bin, 0o755);
+      const res = await tesseractOcr({ tesseractPath: bin, lang: "deu" })(new TextEncoder().encode("IMAGE"), { page: 1, widthPt: 612, heightPt: 792, dpi: 100 });
+      expect(res).toMatchObject({ spans: [{ top: 72, left: 72, runs: [{ text: "IMAGE/stdout -l deu --dpi 100 tsv" }] }] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects non-PDF, invalid maxBytes, or oversized buffers", async () => {

@@ -349,6 +349,18 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
 to a caller-supplied `OcrProvider` or the built-in `tesseractOcr()` TSV
 provider.
 
+- **Numbers are never changed.** A numbered paragraph becomes a list item only
+  where the list prints the same number: it continues the last list, or starts
+  one at its own number if the next one follows on. Otherwise the number stays
+  text. Heading levels come from the order of the font sizes used.
+- **A crafted file must not block the server.** Reconstruction runs in the
+  process, where no timeout applies, so its steps are linear in the input, and
+  the vain part of table detection has a budget per page. Rasterizing is held
+  under a number of pixels by lowering the resolution, which `OcrPageInfo.dpi`
+  reports.
+- With `ocr: "auto"`, a page whose OCR fails keeps what it had and adds a
+  warning; with `"always"` the import fails.
+
 ## Editing semantics
 
 Commands (in `commands.ts`) edit property lists through `setProp`, which

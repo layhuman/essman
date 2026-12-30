@@ -172,6 +172,16 @@ const { docx, pages, ocrPages } = await pdfToDocx(readFileSync("scan.pdf"), {
 const doc = await importPdf(readFileSync("contract.pdf"));
 ```
 
+The result is a starting point for editing, not a copy of the PDF. Not
+imported today: pictures and drawings are left out, links inside the document
+keep their text but lose their target, headers, footers and page numbers become
+body text, and text set in columns may come out as a table. Pages larger than
+Word's 22 inches are reduced to that. Always compare the result with the PDF.
+
+A PDF from someone else is untrusted input. `maxBytes`, `timeoutMs` (per
+program that is run) and `maxOcrPages` limit what one file can cost; for a
+public service, also limit the memory and time of the process.
+
 ## Testing fidelity with your own documents
 
 Put `.docx` files in [`fixtures/private/`](fixtures/private) (git-ignored)

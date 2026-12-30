@@ -43,6 +43,21 @@ const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Default subprocess stdout buffer (64 MiB). */
 const MAX_BUFFER = 64 * 1024 * 1024;
+/** Most pixels a page is rasterized to for OCR (A4 at 600 dpi is 35 million). */
+const MAX_OCR_PIXELS = 40_000_000;
+/** Default limit on the number of pages sent to OCR. */
+const DEFAULT_MAX_OCR_PAGES = 200;
+/** Word's largest page side: 22 inches. */
+const MAX_PAGE_PT = 1584;
+/** Word's largest number of table columns. */
+const MAX_TABLE_COLUMNS = 63;
+/**
+ * Segments that table detection may look at in vain on one page. Real pages
+ * need a few hundred; a crafted one would otherwise take quadratic time.
+ */
+const TABLE_SCAN_BUDGET = 100_000;
+/** Numbered lists created per document; further ones keep their numbers as text. */
+const MAX_NUMBERED_LISTS = 1000;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -85,6 +100,7 @@ export interface OcrPageInfo {
   page: number;
   widthPt: number;
   heightPt: number;
+  /** The resolution the image was really rendered at. */
   dpi: number;
 }
 
@@ -114,10 +130,12 @@ export interface PdfImportOptions {
   ocrProvider?: OcrProvider;
   /** Language passed to the default Tesseract provider when `ocrProvider` is omitted. Default `"eng"`. */
   ocrLang?: string;
-  /** DPI used when rasterizing pages for OCR. Default `200`. */
+  /** DPI used when rasterizing pages for OCR, lowered for very large pages (see `OcrPageInfo.dpi`). Default `200`. */
   ocrDpi?: number;
   /** Character threshold below which a page is considered scanned in `"auto"` mode. Default `20`. */
   ocrMinChars?: number;
+  /** Most pages sent to OCR; the others are left as they are, with a warning. Default `200`. */
+  maxOcrPages?: number;
   /** Maximum PDF byte length accepted. Default 50 MiB. */
   maxBytes?: number;
   /** Per-subprocess timeout in milliseconds. Default 60 000. */
@@ -150,6 +168,16 @@ export type ImportedPdfDocument = EssmanDocument & {
 // ---------------------------------------------------------------------------
 // Input validation & XML safety helpers
 // ---------------------------------------------------------------------------
+
+function maxOf<T>(items: readonly T[], value: (item: T) => number): number {
+  let out = -Infinity;
+  for (const item of items) out = Math.max(out, value(item));
+  return out;
+}
+
+function minOf<T>(items: readonly T[], value: (item: T) => number): number {
+  return -maxOf(items, (item) => -value(item));
+}
 
 /** Remove illegal XML 1.0 control characters and noncharacters (keep tab, LF, CR). */
 function sanitizeXmlText(s: string): string {
@@ -461,7 +489,7 @@ function parseInlineRuns(inner: string, spec: FontSpec | undefined): ExtractedRu
  * Groups recognized words by `(block_num, par_num, line_num)` into visual lines.
  */
 export function parseTesseractTsv(tsv: string, dpi = 200): ExtractedSpan[] {
-  const scale = 72 / Math.max(36, dpi);
+  const scale = 72 / Math.max(1, dpi);
   const lines = tsv.split(/\r?\n/);
   if (lines.length < 2) return [];
 
@@ -504,8 +532,8 @@ export function parseTesseractTsv(tsv: string, dpi = 200): ExtractedSpan[] {
     let seg: WordBox[] = [];
     const flush = () => {
       if (!seg.length) return;
-      const top = Math.min(...seg.map((w) => w.top));
-      const bottom = Math.max(...seg.map((w) => w.bottom));
+      const top = minOf(seg, (w) => w.top);
+      const bottom = maxOf(seg, (w) => w.bottom);
       const left = seg[0]!.left;
       const right = seg[seg.length - 1]!.right;
       const height = Math.max(6, bottom - top);
@@ -593,25 +621,49 @@ async function hasBinary(bin: string, arg = "--version"): Promise<boolean> {
   }
 }
 
+/** The resolution for a page: `wanted`, or less if the image would become too large. */
+function ocrDpiFor(page: ExtractedPage, wanted: number): number {
+  const most = Math.sqrt((MAX_OCR_PIXELS * 72 * 72) / (page.widthPt * page.heightPt));
+  return Math.max(1, Math.floor(Math.min(wanted, most)));
+}
+
 async function rasterizePagePng(
   pdfPath: string,
-  pageNumber: number,
+  page: ExtractedPage,
   dpi: number,
   pdftoppmPath: string,
   timeout: number,
 ): Promise<Uint8Array> {
+  // Below 1 dpi the pixel limit cannot hold any more; no real page is that large.
+  if (page.widthPt * page.heightPt * (dpi / 72) ** 2 > MAX_OCR_PIXELS) throw new Error("the page is too large to rasterize");
   const dir = await mkdtemp(join(tmpdir(), "essman-ppm-"));
   try {
     const outPrefix = join(dir, "page");
+    const n = String(page.number);
     await execFileAsync(
       pdftoppmPath,
-      ["-png", "-r", String(dpi), "-f", String(pageNumber), "-l", String(pageNumber), "-singlefile", "--", pdfPath, outPrefix],
+      ["-png", "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
       { timeout, maxBuffer: MAX_BUFFER },
     );
-    return new Uint8Array(await readFile(`${outPrefix}.png`));
+    const png = await readFile(`${outPrefix}.png`);
+    // pdftoppm can fail to allocate the image, write a 1 x 1 one and still exit with 0.
+    const side = png.length >= 24 && png.readUInt32BE(0) === 0x89504e47 ? Math.max(png.readUInt32BE(16), png.readUInt32BE(20)) : 0;
+    if (side < Math.floor((Math.max(page.widthPt, page.heightPt) * dpi) / 72 / 2)) throw new Error("pdftoppm did not produce an image of the page");
+    return new Uint8Array(png);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** Check what an OCR provider returned: it is outside code, or reads outside data. */
+function ocrResultToSpans(res: OcrResult, info: OcrPageInfo): ExtractedSpan[] {
+  if (typeof res === "string") return ocrTextToSpans(res, info);
+  const spans: unknown = (res as { spans?: unknown } | null | undefined)?.spans;
+  const valid = Array.isArray(spans) && spans.every((s: Partial<ExtractedSpan> | null) =>
+    s && [s.top, s.left, s.width, s.height].every((n) => Number.isFinite(n)) &&
+    Array.isArray(s.runs) && s.runs.every((r) => typeof r?.text === "string"));
+  if (!valid) throw new Error("the OCR provider returned neither text nor valid spans");
+  return spans as ExtractedSpan[];
 }
 
 // ---------------------------------------------------------------------------
@@ -642,7 +694,7 @@ interface VisualLine {
 }
 
 type PageBlock =
-  | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; stripPrefixLen?: number }
+  | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; listNumber?: number; stripPrefixLen?: number }
   | { kind: "table"; colWidthsPt: number[]; headerRow: boolean; rows: VisualLine[][][] };
 
 function spanText(s: ExtractedSpan): string {
@@ -705,29 +757,50 @@ function computeBodyStyle(pages: ExtractedPage[]): { font?: string; fontSizePt: 
   return { font, fontSizePt };
 }
 
-function mergeRuns(target: ExtractedRun[], incoming: ExtractedRun[], addSpace: boolean): void {
-  if (addSpace && target.length && incoming.length) {
-    const prev = target[target.length - 1]!;
-    const next = incoming[0]!;
-    if (!/\s$/.test(prev.text) && !/^\s/.test(next.text)) {
-      prev.text += " ";
+/**
+ * Runs being joined. The text is collected in parts, because looking at the
+ * end of one growing string for every span takes quadratic time.
+ */
+class RunJoiner {
+  private items: { run: ExtractedRun; parts: string[] }[] = [];
+
+  /** The text added last ("" at the start). */
+  get tail(): string {
+    return this.items[this.items.length - 1]?.parts.at(-1) ?? "";
+  }
+
+  dropLastChar(): void {
+    const parts = this.items[this.items.length - 1]?.parts;
+    if (parts?.length) parts.push(parts.pop()!.slice(0, -1));
+  }
+
+  /** Add runs, joining those with the same formatting; `addSpace` separates them from what is there. */
+  add(incoming: ExtractedRun[], addSpace: boolean): void {
+    let space = addSpace && this.tail !== "" && !/\s/.test(this.tail.slice(-1));
+    for (const r of incoming) {
+      if (!r.text) continue;
+      const prev = this.items[this.items.length - 1];
+      if (space && prev && !/^\s/.test(r.text)) prev.parts.push(" ");
+      space = false;
+      const p = prev?.run;
+      if (
+        p &&
+        p.fontFamily === r.fontFamily &&
+        p.fontSizePt === r.fontSizePt &&
+        p.bold === r.bold &&
+        p.italic === r.italic &&
+        p.color === r.color &&
+        p.href === r.href
+      ) {
+        prev.parts.push(r.text);
+      } else {
+        this.items.push({ run: r, parts: [r.text] });
+      }
     }
   }
-  for (const r of incoming) {
-    const prev = target[target.length - 1];
-    if (
-      prev &&
-      prev.fontFamily === r.fontFamily &&
-      prev.fontSizePt === r.fontSizePt &&
-      prev.bold === r.bold &&
-      prev.italic === r.italic &&
-      prev.color === r.color &&
-      prev.href === r.href
-    ) {
-      prev.text += r.text;
-    } else {
-      target.push({ ...r });
-    }
+
+  runs(): ExtractedRun[] {
+    return this.items.map(({ run, parts }) => ({ ...run, text: parts.join("") }));
   }
 }
 
@@ -738,25 +811,36 @@ function groupSpansIntoLines(spans: ExtractedSpan[], bodyFontSizePt: number): Vi
   if (!sorted.length) return [];
 
   const groups: ExtractedSpan[][] = [];
+  let refH = 0; // the tallest span of the last group
   for (const sp of sorted) {
     const lastGroup = groups[groups.length - 1];
     if (lastGroup) {
       const refTop = lastGroup[0]!.top;
-      const refH = Math.max(...lastGroup.map((x) => x.height));
       const tol = Math.max(3, Math.min(refH, sp.height) * 0.48);
       if (Math.abs(sp.top - refTop) <= tol) {
         lastGroup.push(sp);
+        refH = Math.max(refH, sp.height);
         continue;
       }
     }
     groups.push([sp]);
+    refH = sp.height;
   }
 
   return groups.map((grp) => {
     grp.sort((a, b) => a.left - b.left);
-    const allRuns: ExtractedRun[] = [];
+    const lineRuns = new RunJoiner();
     const segments: VisualSegment[] = [];
     let curSeg: VisualSegment | null = null;
+    let segRuns = new RunJoiner();
+    const closeSegment = () => {
+      if (!curSeg) return;
+      curSeg.runs = segRuns.runs();
+      curSeg.text = curSeg.runs.map((r) => r.text).join("").trim();
+      segments.push(curSeg);
+      curSeg = null;
+      segRuns = new RunJoiner();
+    };
     let maxRight = -Infinity;
 
     for (const sp of grp) {
@@ -766,8 +850,7 @@ function groupSpansIntoLines(spans: ExtractedSpan[], bodyFontSizePt: number): Vi
       const colGapThreshold = Math.max(14, spSize * 1.35);
 
       if (curSeg && sp.left - curSeg.right >= colGapThreshold) {
-        segments.push(curSeg);
-        curSeg = null;
+        closeSegment();
       }
 
       if (!curSeg) {
@@ -777,30 +860,30 @@ function groupSpansIntoLines(spans: ExtractedSpan[], bodyFontSizePt: number): Vi
           top: sp.top,
           bottom: spBottom,
           height: sp.height,
-          runs: sp.runs.map((r) => ({ ...r })),
+          runs: [],
           text: "",
         };
+        segRuns.add(sp.runs, false);
       } else {
         const gap = sp.left - curSeg.right;
         const needSpace = gap > Math.max(1.2, spSize * 0.14);
-        mergeRuns(curSeg.runs, sp.runs, needSpace);
+        segRuns.add(sp.runs, needSpace);
         curSeg.right = Math.max(curSeg.right, spRight);
         curSeg.top = Math.min(curSeg.top, sp.top);
         curSeg.bottom = Math.max(curSeg.bottom, spBottom);
         curSeg.height = Math.max(curSeg.height, sp.height);
       }
 
-      const lineGap = allRuns.length > 0 ? sp.left - maxRight : 0;
-      mergeRuns(allRuns, sp.runs, allRuns.length > 0 && lineGap > Math.max(1.2, spSize * 0.14));
+      lineRuns.add(sp.runs, sp.left - maxRight > Math.max(1.2, spSize * 0.14));
       if (spRight > maxRight) maxRight = spRight;
     }
-    if (curSeg) segments.push(curSeg);
-    for (const seg of segments) seg.text = seg.runs.map((r) => r.text).join("").trim();
+    closeSegment();
+    const allRuns = lineRuns.runs();
 
-    const top = Math.min(...grp.map((s) => s.top));
-    const bottom = Math.max(...grp.map((s) => s.top + s.height));
+    const top = minOf(grp, (s) => s.top);
+    const bottom = maxOf(grp, (s) => s.top + s.height);
     const left = grp[0]!.left;
-    const right = Math.max(...grp.map((s) => s.left + s.width));
+    const right = maxOf(grp, (s) => s.left + s.width);
     const text = allRuns.map((r) => r.text).join("").trim();
     const nonWsRuns = allRuns.filter((r) => r.text.trim().length > 0);
     const allBold = nonWsRuns.length > 0 && nonWsRuns.every((r) => r.bold);
@@ -828,12 +911,25 @@ interface ColumnBand {
   right: number;
 }
 
+/** Sort bands and join those that touch: the table's columns. */
+function mergeBands(bands: ColumnBand[]): ColumnBand[] {
+  const merged: ColumnBand[] = [];
+  for (const b of [...bands].sort((x, y) => x.left - y.left)) {
+    const prev = merged[merged.length - 1];
+    if (prev && b.left <= prev.right + 4) prev.right = Math.max(prev.right, b.right);
+    else merged.push({ ...b });
+  }
+  return merged;
+}
+
 function tryBuildTable(
   lines: VisualLine[],
   startIdx: number,
   bodyWidthPt: number,
+  budget: { segments: number },
 ): { block: Extract<PageBlock, { kind: "table" }>; endIdx: number } | null {
-  if (lines[startIdx]!.segments.length < 2) return null;
+  const startSegments = lines[startIdx]!.segments.length;
+  if (startSegments < 2 || startSegments > MAX_TABLE_COLUMNS || budget.segments <= 0) return null;
 
   // Reject single-line header + page number or list-marker + text pairs:
   // a list item like "1.1   Confidential Information" has a tiny first segment
@@ -847,7 +943,13 @@ function tryBuildTable(
 
   // Cluster initial columns from consecutive multi-column lines (allowing wrapped cell lines).
   const candidateIdxs: number[] = [startIdx];
-  const bands: ColumnBand[] = lines[startIdx]!.segments.map((s) => ({ left: s.left, right: s.right }));
+  let multiCount = 1; // candidate lines with several columns
+  let seen = startSegments;
+  const reject = () => {
+    budget.segments -= seen;
+    return null;
+  };
+  let bands: ColumnBand[] = lines[startIdx]!.segments.map((s) => ({ left: s.left, right: s.right }));
 
   const assignBand = (seg: VisualSegment): number => {
     // Find best matching band by horizontal overlap or nearby left edge.
@@ -874,7 +976,8 @@ function tryBuildTable(
     const prev = lines[endIdx]!;
     const vGap = ln.top - prev.bottom;
     if (vGap > Math.max(24, prev.height * 2.2)) break;
-    if (isListPair(ln)) break;
+    if (isListPair(ln) || ln.segments.length > MAX_TABLE_COLUMNS) break;
+    seen += ln.segments.length;
 
     if (ln.segments.length >= 2) {
       // Check how many segments fit existing bands or cleanly split into new non-overlapping columns.
@@ -883,7 +986,8 @@ function tryBuildTable(
         if (assignBand(seg) !== -1) matched++;
       }
       if (matched === 0) break;
-      // Expand or add bands.
+      // Expand or add bands, unless that would leave fewer than two columns, or more than Word has.
+      const before = bands.map((b) => ({ ...b }));
       for (const seg of ln.segments) {
         const bi = assignBand(seg);
         if (bi !== -1) {
@@ -894,7 +998,12 @@ function tryBuildTable(
           bands.sort((a, b) => a.left - b.left);
         }
       }
+      if (bands.length > MAX_TABLE_COLUMNS || mergeBands(bands).length < 2) {
+        bands = before;
+        break;
+      }
       candidateIdxs.push(i);
+      multiCount++;
       endIdx = i;
     } else if (ln.segments.length === 1) {
       // Allow a single-segment wrapped continuation inside one of the column bands,
@@ -910,7 +1019,6 @@ function tryBuildTable(
       if (vGap > prev.height * 1.15) break;
       const next = lines[i + 1];
       const nextContinues = next && next.segments.length >= 2 && !isListPair(next) && next.top - ln.bottom <= Math.max(24, ln.height * 2.2);
-      const multiCount = candidateIdxs.filter((idx) => lines[idx]!.segments.length >= 2).length;
       if (!nextContinues && multiCount < 2) break;
       band.left = Math.min(band.left, seg.left);
       band.right = Math.max(band.right, seg.right);
@@ -919,20 +1027,8 @@ function tryBuildTable(
     }
   }
 
-  // Merge any bands that became overlapping.
-  bands.sort((a, b) => a.left - b.left);
-  const mergedBands: ColumnBand[] = [];
-  for (const b of bands) {
-    const prev = mergedBands[mergedBands.length - 1];
-    if (prev && b.left <= prev.right + 4) {
-      prev.right = Math.max(prev.right, b.right);
-    } else {
-      mergedBands.push({ ...b });
-    }
-  }
-
-  const multiLines = candidateIdxs.filter((idx) => lines[idx]!.segments.length >= 2);
-  if (mergedBands.length < 2 || multiLines.length < 2) return null;
+  const mergedBands = mergeBands(bands);
+  if (mergedBands.length < 2 || multiCount < 2) return reject();
 
   // Build rows: each multi-column line starts a new row; single-segment lines append to the previous row's cell.
   const rows: VisualLine[][][] = [];
@@ -981,7 +1077,7 @@ function tryBuildTable(
 
   // Ensure at least 2 rows occupy >= 2 distinct columns.
   const populatedMultiRows = rows.filter((r) => r.filter((c) => c.length > 0).length >= 2).length;
-  if (populatedMultiRows < 2) return null;
+  if (populatedMultiRows < 2) return reject();
 
   // Compute column widths proportional to band span, normalized to bodyWidthPt.
   const rawWidths = mergedBands.map((b, i) => {
@@ -1008,28 +1104,61 @@ function tryBuildTable(
 // Page-level block reconstruction (paragraphs, headings, lists, tables)
 // ---------------------------------------------------------------------------
 
-function detectListPrefix(text: string): { kind: "bullet" | "decimal"; stripLen: number } | null {
+function detectListPrefix(text: string): { kind: "bullet" | "decimal"; stripLen: number; number?: number } | null {
   const b = /^([•●◦▪■‣])\s+/.exec(text);
   if (b) return { kind: "bullet", stripLen: b[0].length };
-  const n = /^(\d+\.)\s+/.exec(text);
-  if (n) return { kind: "decimal", stripLen: n[0].length };
+  // No leading zero, and at most four digits: anything else could not be printed again as it was.
+  const n = /^([1-9]\d{0,3})\.\s+/.exec(text);
+  if (n) return { kind: "decimal", stripLen: n[0].length, number: parseInt(n[1]!, 10) };
   return null;
+}
+
+/** Smallest font size, relative to body text, that makes a short paragraph a heading. */
+const HEADING_RATIO = 1.08;
+
+/**
+ * The font sizes used for headings, largest first, so that the largest becomes
+ * Heading 1. Sizes within 6% count as one: OCR measures them roughly.
+ */
+function headingSizes(pages: VisualLine[][], bodyFontSizePt: number): number[] {
+  const sizes = new Set<number>();
+  let first = true;
+  for (const lines of pages) {
+    for (const l of lines) {
+      const isTitle = first && isTitleSize(l.fontSizePt, bodyFontSizePt);
+      first = false;
+      if (isTitle || l.segments.length > 1 || l.text.length > 140) continue;
+      if (l.fontSizePt / Math.max(6, bodyFontSizePt) >= HEADING_RATIO) sizes.add(l.fontSizePt);
+    }
+  }
+  const out: number[] = [];
+  for (const size of [...sizes].sort((a, b) => b - a)) {
+    if (!out.length || size < out[out.length - 1]! * 0.94) out.push(size);
+  }
+  return out;
+}
+
+/** Word's Title is about 2.5 times the body text, its Heading 1 at most 1.8 times. */
+function isTitleSize(sizePt: number, bodyFontSizePt: number): boolean {
+  return sizePt / Math.max(6, bodyFontSizePt) >= 2.1;
 }
 
 function classifyHeading(
   lines: VisualLine[],
   bodyFontSizePt: number,
+  sizes: number[],
   isFirstBlockOnDoc: boolean,
   gapBeforePt: number,
 ): string | null {
+  if (lines.length > 2) return null;
   const text = lines.map((l) => l.text).join(" ").trim();
-  if (!text || text.length > 140 || lines.length > 2) return null;
-  const maxSz = Math.max(...lines.map((l) => l.fontSizePt));
-  const ratio = maxSz / Math.max(6, bodyFontSizePt);
-  if (isFirstBlockOnDoc && ratio >= 1.75) return "Title";
-  if (ratio >= 1.38) return "Heading1";
-  if (ratio >= 1.18) return "Heading2";
-  if (ratio >= 1.08) return "Heading3";
+  if (!text || text.length > 140) return null;
+  const maxSz = maxOf(lines, (l) => l.fontSizePt);
+  if (isFirstBlockOnDoc && isTitleSize(maxSz, bodyFontSizePt)) return "Title";
+  if (maxSz / Math.max(6, bodyFontSizePt) >= HEADING_RATIO) {
+    const rank = sizes.findIndex((size) => maxSz >= size * 0.94);
+    return `Heading${Math.min(3, rank < 0 ? 3 : rank + 1)}`;
+  }
   if (
     lines.length === 1 &&
     lines[0]!.allBold &&
@@ -1092,10 +1221,12 @@ function estimatePageMargins(lines: VisualLine[], pageWidthPt: number, pageHeigh
 
 function reconstructPageBlocks(
   page: ExtractedPage,
+  lines: VisualLine[],
   bodyFontSizePt: number,
+  sizes: number[],
   isFirstPage: boolean,
 ): { blocks: PageBlock[]; margins: { leftPt: number; rightPt: number; topPt: number; bottomPt: number } } {
-  const lines = groupSpansIntoLines(page.spans, bodyFontSizePt);
+  const budget = { segments: TABLE_SCAN_BUDGET };
   const margins = estimatePageMargins(lines, page.widthPt, page.heightPt);
   const bodyLeft = margins.leftPt;
   const bodyRight = Math.max(bodyLeft + 100, page.widthPt - margins.rightPt);
@@ -1107,7 +1238,7 @@ function reconstructPageBlocks(
 
   while (i < lines.length) {
     // 1. Try table detection first.
-    const tbl = tryBuildTable(lines, i, bodyWidth);
+    const tbl = tryBuildTable(lines, i, bodyWidth, budget);
     if (tbl) {
       blocks.push(tbl.block);
       prevBottom = lines[tbl.endIdx]!.bottom;
@@ -1120,12 +1251,12 @@ function reconstructPageBlocks(
     const gapBefore = i === 0 ? 0 : Math.max(0, first.top - prevBottom);
     const paraLines: VisualLine[] = [first];
     const firstList = detectListPrefix(first.text);
-    const firstHeading = !firstList && classifyHeading([first], bodyFontSizePt, isFirstPage && blocks.length === 0, gapBefore);
+    const firstHeading = classifyHeading([first], bodyFontSizePt, sizes, isFirstPage && blocks.length === 0, gapBefore);
 
     let j = i + 1;
     while (j < lines.length) {
       // Stop if the next line begins a table.
-      if (tryBuildTable(lines, j, bodyWidth)) break;
+      if (tryBuildTable(lines, j, bodyWidth, budget)) break;
       const cur = lines[j]!;
       const prev = paraLines[paraLines.length - 1]!;
       const vGap = cur.top - prev.bottom;
@@ -1154,9 +1285,9 @@ function reconstructPageBlocks(
     const align = detectAlignment(paraLines, page.widthPt, bodyLeft, bodyRight);
     // Keep the non-list style (Heading/Title/Normal) so single numbered headings
     // excluded from decimal lists retain their heading style instead of ListParagraph.
-    const styleId = classifyHeading(paraLines, bodyFontSizePt, isFirstPage && blocks.length === 0, gapBefore) ?? "Normal";
+    const styleId = classifyHeading(paraLines, bodyFontSizePt, sizes, isFirstPage && blocks.length === 0, gapBefore) ?? "Normal";
 
-    const baseLeft = paraLines.length > 1 ? Math.min(...paraLines.slice(1).map((l) => l.left)) : first.left;
+    const baseLeft = paraLines.length > 1 ? minOf(paraLines.slice(1), (l) => l.left) : first.left;
     const leftIndentPt = align === "left" || align === "both" ? Math.max(0, baseLeft - bodyLeft) : 0;
     const firstLinePt =
       (align === "left" || align === "both") && paraLines.length > 1 && first.left > baseLeft + 8
@@ -1173,6 +1304,7 @@ function reconstructPageBlocks(
       firstLinePt: firstLinePt > 6 ? firstLinePt : 0,
       spaceBeforePt: spaceBeforePt > 3 ? spaceBeforePt : 0,
       listKind: firstList?.kind,
+      listNumber: firstList?.number,
       stripPrefixLen: firstList?.stripLen,
     });
     prevBottom = paraLines[paraLines.length - 1]!.bottom;
@@ -1187,7 +1319,7 @@ function reconstructPageBlocks(
 // ---------------------------------------------------------------------------
 
 function ptToTwips(pt: number): number {
-  return Number.isFinite(pt) ? Math.max(0, Math.round(pt * 20)) : 0;
+  return Number.isFinite(pt) ? Math.max(0, Math.min(MAX_PAGE_PT * 20, Math.round(pt * 20))) : 0;
 }
 
 function buildSectionPr(
@@ -1219,6 +1351,10 @@ function buildSectionPr(
   return el("w:sectPr", null, children);
 }
 
+function isHeadingStyle(styleId: string): boolean {
+  return styleId === "Title" || styleId.startsWith("Heading");
+}
+
 function stripLeadingChars(runs: ExtractedRun[], count: number): ExtractedRun[] {
   let rem = count;
   const out: ExtractedRun[] = [];
@@ -1236,23 +1372,20 @@ function stripLeadingChars(runs: ExtractedRun[], count: number): ExtractedRun[] 
 }
 
 function mergeParagraphRuns(lines: VisualLine[], stripPrefixLen?: number): ExtractedRun[] {
-  const merged: ExtractedRun[] = [];
+  const merged = new RunJoiner();
   for (let i = 0; i < lines.length; i++) {
-    let lineRuns = lines[i]!.runs.map((r) => ({ ...r }));
+    let lineRuns = lines[i]!.runs;
     if (i === 0 && stripPrefixLen && stripPrefixLen > 0) {
-      lineRuns = stripLeadingChars(lineRuns, stripPrefixLen);
+      // The prefix was measured on the trimmed text.
+      const text = lineRuns.map((r) => r.text).join("");
+      lineRuns = stripLeadingChars(lineRuns, text.length - text.trimStart().length + stripPrefixLen);
     }
-    if (i > 0 && merged.length) {
-      const prev = merged[merged.length - 1]!;
-      if (prev.text.endsWith("-") && !prev.text.endsWith(" -") && lineRuns[0] && /^[a-z]/.test(lineRuns[0].text)) {
-        prev.text = prev.text.slice(0, -1);
-        mergeRuns(merged, lineRuns, false);
-        continue;
-      }
-    }
-    mergeRuns(merged, lineRuns, i > 0);
+    // A word divided at the end of the line.
+    const divided = merged.tail.endsWith("-") && !merged.tail.endsWith(" -") && /^[a-z]/.test(lineRuns[0]?.text ?? "");
+    if (divided) merged.dropLastChar();
+    merged.add(lineRuns, !divided);
   }
-  return merged;
+  return merged.runs();
 }
 
 function buildRunElement(
@@ -1339,7 +1472,9 @@ function buildParagraphChildren(
 /**
  * Reconstruct a valid OOXML `.docx` `OpcPackage` from extracted PDF pages.
  */
-export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
+export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage {
+  const side = (pt: number, fallback: number) => (Number.isFinite(pt) ? Math.max(36, Math.min(MAX_PAGE_PT, pt)) : fallback);
+  const pages = extracted.map((p) => ({ ...p, widthPt: side(p.widthPt, 612), heightPt: side(p.heightPt, 792) }));
   const rawBodyStyle = computeBodyStyle(pages);
   const bodyStyle = { font: sanitizeFontName(rawBodyStyle.font), fontSizePt: rawBodyStyle.fontSizePt };
   const firstPage = pages[0];
@@ -1351,13 +1486,18 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
   });
 
   const numParsed = parseXml(pkg.getText("word/numbering.xml")!);
-  let numberingDirty = false;
+  // Relationships are written once at the end: a file can hold thousands of links.
+  const relsPart = "word/_rels/document.xml.rels";
+  const relsParsed = parseXml(pkg.getText(relsPart)!);
+  const linkRels: XElement[] = [];
   const linkRelCache = new Map<string, string>();
   const addExternalLink = (href: string): string => {
-    const existing = linkRelCache.get(href);
-    if (existing) return existing;
-    const rId = pkg.addRelationship("word/document.xml", REL_TYPES.hyperlink, href, true);
-    linkRelCache.set(href, rId);
+    let rId = linkRelCache.get(href);
+    if (!rId) {
+      rId = `rIdLink${linkRelCache.size + 1}`;
+      linkRelCache.set(href, rId);
+      linkRels.push(el("Relationship", { Id: rId, Type: REL_TYPES.hyperlink, Target: href, TargetMode: "External" }));
+    }
     return rId;
   };
 
@@ -1373,39 +1513,47 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
     return pkg;
   }
 
-  let activeListKind: "bullet" | "decimal" | null = null;
-  let activeNumId: string | null = null;
-
+  const pageLines = pages.map((p) => groupSpansIntoLines(p.spans, bodyStyle.fontSizePt));
+  const sizes = headingSizes(pageLines, bodyStyle.fontSizePt);
   const pageReconstructions = pages.map((p, idx) => ({
     page: p,
-    ...reconstructPageBlocks(p, bodyStyle.fontSizePt, idx === 0),
+    ...reconstructPageBlocks(p, pageLines[idx]!, bodyStyle.fontSizePt, sizes, idx === 0),
   }));
+
+  // Every number must come out as it was printed, or references to a clause go
+  // wrong. A numbered paragraph continues the last list if its number follows
+  // on, also after other text or on another page. It starts a list, at its own
+  // number, if the next numbered paragraph follows on. Otherwise the number
+  // stays text, as it does in headings.
+  type ParagraphBlock = Extract<PageBlock, { kind: "paragraph" }>;
+  const numbered = pageReconstructions
+    .flatMap((r) => r.blocks)
+    .filter((b): b is ParagraphBlock => b.kind === "paragraph" && b.listKind === "decimal" && !isHeadingStyle(b.styleId));
+  const decimalNumIds = new Map<PageBlock, string>();
+  let lists = 0;
+  let list: { numId: string; last: number } | null = null;
+  numbered.forEach((b, i) => {
+    const n = b.listNumber!;
+    if (list && list.last === n - 1) {
+      list.last = n;
+    } else if (numbered[i + 1]?.listNumber === n + 1 && lists < MAX_NUMBERED_LISTS) {
+      list = { numId: addList(numParsed.root, "decimal", n), last: n };
+      lists++;
+    } else {
+      return;
+    }
+    decimalNumIds.set(b, list.numId);
+  });
+  let bulletNumId: string | null = null;
 
   for (let pIdx = 0; pIdx < pageReconstructions.length; pIdx++) {
     const { page, blocks, margins } = pageReconstructions[pIdx]!;
 
-    // Decide which decimal list runs have >= 2 items so single numbered headings aren't forced into a list.
-    const decimalListIdx = new Set<number>();
-    for (let bi = 0; bi < blocks.length; bi++) {
-      const b = blocks[bi]!;
-      if (b.kind !== "paragraph" || b.listKind !== "decimal") continue;
-      let runEnd = bi;
-      while (runEnd + 1 < blocks.length) {
-        const nb = blocks[runEnd + 1]!;
-        if (nb.kind === "paragraph" && nb.listKind === "decimal") runEnd++;
-        else break;
-      }
-      if (runEnd > bi) {
-        for (let k = bi; k <= runEnd; k++) decimalListIdx.add(k);
-      }
-      bi = runEnd;
-    }
-
     for (let bi = 0; bi < blocks.length; bi++) {
       const blk = blocks[bi]!;
       if (blk.kind === "table") {
-        activeListKind = null;
-        activeNumId = null;
+        // Word joins two tables with nothing between them.
+        if (bodyChildren[bodyChildren.length - 1]?.n === "w:tbl") bodyChildren.push(el("w:p"));
 
         let tblPr: PropList = [];
         tblPr = setProp(tblPr, el("w:tblStyle", { "w:val": "TableGrid" }), TBLPR_ORDER);
@@ -1434,21 +1582,12 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
         continue;
       }
 
-      const useList = blk.listKind === "bullet" || (blk.listKind === "decimal" && decimalListIdx.has(bi));
-      let numId: string | null = null;
-      if (useList && blk.listKind) {
-        if (activeListKind === blk.listKind && activeNumId !== null) {
-          numId = activeNumId;
-        } else {
-          numId = addList(numParsed.root, blk.listKind);
-          numberingDirty = true;
-          activeListKind = blk.listKind;
-          activeNumId = numId;
-        }
-      } else {
-        activeListKind = null;
-        activeNumId = null;
+      let numId: string | null = decimalNumIds.get(blk) ?? null;
+      if (blk.listKind === "bullet" && !isHeadingStyle(blk.styleId)) {
+        bulletNumId ??= addList(numParsed.root, "bullet");
+        numId = bulletNumId;
       }
+      const useList = numId !== null;
 
       let pPr: PropList = [];
       const styleId = useList ? "ListParagraph" : blk.styleId;
@@ -1471,7 +1610,7 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
         pPr = setProp(pPr, el("w:jc", { "w:val": blk.align }), PPR_ORDER);
       }
 
-      const isHeading = styleId === "Title" || styleId.startsWith("Heading");
+      const isHeading = isHeadingStyle(styleId);
       const runs = mergeParagraphRuns(blk.lines, useList ? blk.stripPrefixLen : undefined);
       const pContent = buildParagraphChildren(runs, { font: bodyStyle.font, fontSizePt: bodyStyle.fontSizePt, isHeading }, addExternalLink);
       const pChildren: XElement[] = [];
@@ -1483,8 +1622,6 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
     // If the next page has a different page size or orientation, terminate the current section with w:sectPr.
     const nextRec = pageReconstructions[pIdx + 1];
     if (nextRec && (Math.abs(nextRec.page.widthPt - page.widthPt) > 4 || Math.abs(nextRec.page.heightPt - page.heightPt) > 4)) {
-      activeListKind = null;
-      activeNumId = null;
       const sectPr = buildSectionPr(page.widthPt, page.heightPt, margins);
       const lastBlock = blocks.length > 0 ? bodyChildren[bodyChildren.length - 1] : undefined;
       const existingPPr = lastBlock && lastBlock.n === "w:p" ? child(lastBlock, "w:pPr") : undefined;
@@ -1499,14 +1636,17 @@ export function reconstructDocxFromPages(pages: ExtractedPage[]): OpcPackage {
     }
   }
 
-  if (!bodyChildren.length) bodyChildren.push(el("w:p"));
+  // A body ends with a paragraph, also after a table.
+  if (bodyChildren[bodyChildren.length - 1]?.n !== "w:p") bodyChildren.push(el("w:p"));
   const lastRec = pageReconstructions[pageReconstructions.length - 1]!;
   bodyChildren.push(buildSectionPr(lastRec.page.widthPt, lastRec.page.heightPt, lastRec.margins));
 
   body.c = bodyChildren;
   pkg.setText("word/document.xml", serializeXml(docParsed));
-  if (numberingDirty) {
-    pkg.setText("word/numbering.xml", serializeXml(numParsed));
+  if (lists || bulletNumId !== null) pkg.setText("word/numbering.xml", serializeXml(numParsed));
+  if (linkRels.length) {
+    relsParsed.root.c = [...(relsParsed.root.c ?? []), ...linkRels];
+    pkg.setText(relsPart, serializeXml(relsParsed));
   }
   return pkg;
 }
@@ -1531,6 +1671,8 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
   const rawDpi = opts.ocrDpi ?? 200;
   const ocrDpi = Number.isFinite(rawDpi) ? Math.max(72, Math.min(600, Math.round(rawDpi))) : 200;
   const ocrMinChars = opts.ocrMinChars ?? 20;
+  const rawMaxPages = opts.maxOcrPages ?? DEFAULT_MAX_OCR_PAGES;
+  const maxOcrPages = Number.isFinite(rawMaxPages) ? Math.max(0, Math.floor(rawMaxPages)) : DEFAULT_MAX_OCR_PAGES;
 
   const dir = await mkdtemp(join(tmpdir(), "essman-pdfin-"));
   try {
@@ -1568,12 +1710,24 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
         }
 
         if (provider) {
-          for (const page of targetPages) {
-            const png = await rasterizePagePng(pdfPath, page.number, ocrDpi, pdftoppmPath, timeout);
-            const info: OcrPageInfo = { page: page.number, widthPt: page.widthPt, heightPt: page.heightPt, dpi: ocrDpi };
-            const res = await provider(png, info);
-            page.spans = typeof res === "string" ? ocrTextToSpans(res, info) : res.spans;
-            ocrPages.push(page.number);
+          if (targetPages.length > maxOcrPages) {
+            warnings.push(`Skipped OCR on ${targetPages.length - maxOcrPages} page(s): only the first ${maxOcrPages} are read (maxOcrPages).`);
+          }
+          for (const page of targetPages.slice(0, maxOcrPages)) {
+            try {
+              const dpi = ocrDpiFor(page, ocrDpi);
+              const png = await rasterizePagePng(pdfPath, page, dpi, pdftoppmPath, timeout);
+              const info: OcrPageInfo = { page: page.number, widthPt: page.widthPt, heightPt: page.heightPt, dpi };
+              const spans = ocrResultToSpans(await provider(png, info), info);
+              // What little text the page has is better than none.
+              if (ocrMode === "always" || spans.length) page.spans = spans;
+              ocrPages.push(page.number);
+            } catch (e) {
+              const reason = (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 2).join(" ").slice(0, 300);
+              if (ocrMode === "always") throw new Error(`OCR failed on page ${page.number}: ${reason}`, { cause: e });
+              // One unreadable scan must not cost the pages that could be read.
+              warnings.push(`OCR failed on page ${page.number}: ${reason}`);
+            }
           }
         }
       }

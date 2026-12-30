@@ -13,7 +13,7 @@ Layers, bottom up. A package imports only from those above it in this list ([ADR
 - `packages/docx` (`@essman/docx`): DOCX import and export, document context, header and footer parts. No DOM.
 - `packages/editor` (`@essman/editor`): the framework-agnostic engine: editing, layout, pagination, print, collaboration. It draws the document and no application chrome.
 - `packages/react` (`@essman/react`): the optional React component and toolbar.
-- `packages/pdf` (`@essman/pdf`): server-side PDF export in headless Chromium, using the editor's own layout.
+- `packages/pdf` (`@essman/pdf`): server-side PDF export in headless Chromium, using the editor's own layout, and best-effort PDF import.
 - `apps/playground`: Vite demo app, `http://localhost:5173`. Never published.
 - `test/`, `fixtures/`: tests and the synthetic sample. `fixtures/private/` holds real documents, on this machine only.
 

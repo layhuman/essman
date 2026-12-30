@@ -72,7 +72,8 @@ function heading(level: number, sizePt: number, color: string, before: number, a
 export function blankDocx(opts: BlankOptions = {}): OpcPackage {
   const a4 = opts.pageSize === "a4";
   const sz = Math.round((opts.fontSize ?? 11) * 2);
-  const font = opts.font ? escapeAttr(opts.font) : undefined;
+  // eslint-disable-next-line no-control-regex
+  const font = opts.font ? escapeAttr(opts.font.replace(/[\u0000-\u001F\uFFFE\uFFFF]/g, "")) : undefined;
   const fontsXml = font
     ? `<w:rFonts w:ascii="${font}" w:eastAsia="${font}" w:hAnsi="${font}" w:cs="${font}"/>`
     : `<w:rFonts w:asciiTheme="minorHAnsi" w:eastAsiaTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"/>`;

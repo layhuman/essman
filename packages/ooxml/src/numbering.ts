@@ -301,7 +301,7 @@ const NUMBER_PATTERN: [string, string][] = [
   ["decimal", "%7."], ["lowerLetter", "%8."], ["lowerRoman", "%9."],
 ];
 
-function levelXml(ilvl: number, kind: ListKind): XElement {
+function levelXml(ilvl: number, kind: ListKind, start: number): XElement {
   const left = 720 * (ilvl + 1);
   let fmt: string;
   let text: string;
@@ -315,7 +315,7 @@ function levelXml(ilvl: number, kind: ListKind): XElement {
     [fmt, text] = NUMBER_PATTERN[ilvl];
   }
   return el("w:lvl", { "w:ilvl": String(ilvl) }, [
-    el("w:start", { "w:val": "1" }),
+    el("w:start", { "w:val": String(ilvl === 0 ? start : 1) }),
     el("w:numFmt", { "w:val": fmt }),
     el("w:lvlText", { "w:val": text }),
     el("w:lvlJc", { "w:val": "left" }),
@@ -326,9 +326,9 @@ function levelXml(ilvl: number, kind: ListKind): XElement {
 
 /**
  * Add a new abstractNum + num to a numbering.xml root (mutates `root`) and
- * return the new numId.
+ * return the new numId. The first level counts from `start`.
  */
-export function addList(root: XElement, kind: ListKind): string {
+export function addList(root: XElement, kind: ListKind, start = 1): string {
   const kids = root.c ?? [];
   const absIds = elements(root, "w:abstractNum").map((a) => parseInt(attr(a, "w:abstractNumId") ?? "0", 10));
   const numIds = elements(root, "w:num").map((n) => parseInt(attr(n, "w:numId") ?? "0", 10));
@@ -336,7 +336,7 @@ export function addList(root: XElement, kind: ListKind): string {
   const numId = String(Math.max(0, ...numIds) + 1);
   const abs = el("w:abstractNum", { "w:abstractNumId": absId }, [
     el("w:multiLevelType", { "w:val": kind === "bullet" ? "hybridMultilevel" : "multilevel" }),
-    ...Array.from({ length: 9 }, (_, i) => levelXml(i, kind)),
+    ...Array.from({ length: 9 }, (_, i) => levelXml(i, kind, start)),
   ]);
   const num = el("w:num", { "w:numId": numId }, [el("w:abstractNumId", { "w:val": absId })]);
   // All abstractNums must precede all nums.
