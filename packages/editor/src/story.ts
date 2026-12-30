@@ -8,6 +8,7 @@ import { EditorState, type Plugin, type Transaction } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { schema, restoreAtomMarks } from "@essman/model";
+import type * as Y from "yjs";
 import { type EssmanDocument, readStory, writeStory, getMedia } from "@essman/docx";
 import type { PageGeometry } from "./stylesheet.js";
 import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
@@ -36,7 +37,9 @@ export interface StoryHost {
   pageTopPx(): number;
   /** Field values on the edited page. */
   fields(): { page: string; numPages: string };
-  plugins(): Plugin[];
+  /** The part's content in a shared document, which is then edited directly. */
+  fragment?: Y.XmlFragment;
+  plugins(fragment?: Y.XmlFragment): Plugin[];
   tabSheet(): CSSStyleSheet;
   /** Scope for this editor's tab width rules (see tabs.ts). */
   tabScope: string;
@@ -61,11 +64,10 @@ export class StoryEditor {
     layer.appendChild(this.box);
     this.place();
 
-    const d = host.document();
-    const story = readStory(d.pkg, target.part);
-    const fields = host.fields();
+    // Shared content cannot show this page's number: it is the same for everybody.
     const blocks: PMNode[] = [];
-    story.forEach((b) => blocks.push(fillFields(b, fields)));
+    if (!host.fragment) readStory(host.document().pkg, target.part).forEach((b) => blocks.push(fillFields(b, host.fields())));
+    let ready = false;
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const self = this;
     const media = {
@@ -74,20 +76,30 @@ export class StoryEditor {
       anchorFrame: () => anchorFrameOf(host.geometry()),
     };
     this.view = new EditorView(this.box, {
-      state: EditorState.create({ schema, doc: schema.nodes.doc.create(null, blocks), plugins: host.plugins() }),
+      state: EditorState.create({ schema, doc: host.fragment ? undefined : schema.nodes.doc.create(null, blocks), plugins: host.plugins(host.fragment) }),
       nodeViews: { opaque_inline: opaqueInlineView(media) },
       clipboardSerializer: clipboardSerializer({ document: () => host.document(), part: () => target.part }),
       clipboardParser: clipboardParser({ document: () => host.document(), part: () => target.part }),
       attributes: { spellcheck: "true", lang: "en", "aria-label": target.kind === "header" ? "Header" : "Footer", "data-tab-scope": host.tabScope },
       dispatchTransaction(this: EditorView, tr) {
-        const nextTr = host.transformTransaction ? host.transformTransaction(this.state, tr) : tr;
+        // The plugin for shared cursors dispatches with a delay, when the header may be closed.
+        if (this.isDestroyed) return;
+        // Plugins may dispatch while the view is being constructed.
+        const nextTr = ready && host.transformTransaction ? host.transformTransaction(this.state, tr) : tr;
         this.updateState(this.state.apply(nextTr));
+        if (!ready) return;
         if (nextTr.docChanged) self.save();
         self.afterUpdate();
         host.updated();
       },
     });
+    ready = true;
     this.afterUpdate();
+  }
+
+  /** The shared content being edited, if the document is shared. */
+  get fragment(): Y.XmlFragment | undefined {
+    return this.host.fragment;
   }
 
   /** Position the box over page `target.page`'s header or footer area. */
@@ -107,6 +119,8 @@ export class StoryEditor {
   }
 
   private save() {
+    // The part of a shared document is written from its fragment (shared.ts).
+    if (this.host.fragment) return this.host.changed();
     const d = this.host.document();
     d.pkg.setXml(this.target.part, writeStory(this.content(), d.pkg, this.target.part));
     this.host.changed();

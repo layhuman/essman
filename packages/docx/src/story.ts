@@ -23,7 +23,8 @@ const STYLE_XML: Record<StoryKind, string> = {
 export function addHeaderFooterPart(d: EssmanDocument, kind: StoryKind): { part: string; rId: string } {
   const { pkg } = d;
   let n = 1;
-  while (pkg.parts.has(`word/${kind}${n}.xml`)) n++;
+  if (pkg.ids) n = pkg.ids.next((i) => pkg.parts.has(`word/${kind}${i}.xml`));
+  else while (pkg.parts.has(`word/${kind}${n}.xml`)) n++;
   const part = `word/${kind}${n}.xml`;
   const styleId = kind === "header" ? "Header" : "Footer";
   const ns = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");

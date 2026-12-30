@@ -3,10 +3,10 @@ import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
 import { AllSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
-import { OpcPackage, el, child, attr, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
+import { OpcPackage, el, child, attr, elements, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
-import { EssmanEditor, importDocx, createDocument, commands } from "@essman/editor";
-import { exportDocx, loadContext, withTitlePg, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
+import { EssmanEditor, importDocx, createDocument, commands, readSharedDocument } from "@essman/editor";
+import { exportDocx, loadContext, splitPart, mergePart, readComments, withTitlePg, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
@@ -1436,5 +1436,490 @@ describe("cross-references, defined terms and clause tools (GH-16)", () => {
     expect(dt.find((t) => t.term === "Acme")?.usages.length).toBe(1);
     evilEd.destroy();
     editor.destroy();
+  });
+});
+
+describe("concurrent edits to one part (ADR-0004)", () => {
+  const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+  const HEADER = "word/header1.xml";
+
+  /** A document with a header, "Draft contract", on every page. */
+  const withHeader = () => {
+    const seed = new EssmanEditor(mount(), { document: importDocx(buildDocx("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>")) });
+    return seed.layoutSettled().then(() => {
+      seed.editHeaderFooter("header", 0);
+      type(seed, "Draft contract");
+      const bytes = seed.exportDocx();
+      seed.destroy();
+      return importDocx(bytes);
+    });
+  };
+  const type = (ed: EssmanEditor, text: string, at?: number) => {
+    const v = ed.activeView;
+    v.dispatch(v.state.tr.insertText(text, at ?? v.state.doc.content.size - 1));
+  };
+
+  /** Editors that are offline from each other until `sync`. */
+  async function peers(document = importDocx(buildDocx("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>")), count = 2) {
+    const docs = Array.from({ length: count }, () => new Y.Doc());
+    const editors: EssmanEditor[] = [];
+    const sync = async () => {
+      // Twice, as what one peer writes after an update must reach the others too.
+      for (let round = 0; round < 2; round++) for (const from of docs) for (const to of docs) if (from !== to) Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)), "remote");
+      await tick();
+      for (const e of editors) await e.layoutSettled();
+    };
+    for (const ydoc of docs) {
+      editors.push(new EssmanEditor(mount(), { document: editors.length ? undefined : document, collab: { ydoc } }));
+      await editors.at(-1)!.layoutSettled();
+      await sync();
+    }
+    return { docs, editors, sync };
+  }
+  /** Every peer, a server and a peer that joins now see the same package. */
+  function expectSame({ docs, editors }: Awaited<ReturnType<typeof peers>>) {
+    const parts = (pkg: OpcPackage) => Object.fromEntries([...pkg.parts.keys()].sort().map((k) => [k, Buffer.from(pkg.getBytes(k)!).toString("latin1")]));
+    const first = parts(editors[0]!.getDocument().pkg);
+    for (const e of editors.slice(1)) expect(parts(e.getDocument().pkg)).toEqual(first);
+    for (const d of docs) expect(parts(readSharedDocument(d)!.pkg)).toEqual(first);
+  }
+  const headerPart = (ed: EssmanEditor) => ed.getDocument().pkg.getText(ed.getDocument().pkg.relatedPart("word/document.xml", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header")!)!;
+  const textOf = (xml: string) => xml.replace(/<[^>]+>/g, "").replace(/^[\r\n]+/, "");
+  const drawn = (ed: EssmanEditor) => ed.root.querySelector(".essman-header:not(.essman-hf-editing)")?.textContent;
+
+  it("merges what two people type into one header, also when both open it for the first time at once", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    b.editHeaderFooter("header", 0);
+    type(a, "A: ", 1);
+    type(b, " (B)");
+    await p.sync();
+    for (const e of [a, b]) {
+      expect(e.activeView.state.doc.textContent).toBe("A: Draft contract (B)");
+      expect(textOf(headerPart(e))).toBe("A: Draft contract (B)");
+    }
+    expectSame(p);
+    // And again, now that both are bound to the same text.
+    type(a, "!", 3);
+    type(b, "?");
+    await p.sync();
+    expect(a.activeView.state.doc.textContent).toBe("A:! Draft contract (B)?");
+    expect(b.activeView.state.doc.textContent).toBe("A:! Draft contract (B)?");
+    expectSame(p);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("undoes only one's own changes in a shared header", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    b.editHeaderFooter("header", 0);
+    type(a, "A: ", 1);
+    await p.sync();
+    type(b, " (B)");
+    await p.sync();
+    expect(a.formatState().canUndo).toBe(true);
+    a.commands.undo();
+    await p.sync();
+    for (const e of [a, b]) expect(textOf(headerPart(e))).toBe("Draft contract (B)");
+    a.commands.redo();
+    await p.sync();
+    for (const e of [a, b]) expect(textOf(headerPart(e))).toBe("A: Draft contract (B)");
+    expectSame(p);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("shows a header changed elsewhere on the pages of somebody who is not editing it, and to who joins later", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    type(a, " v2");
+    await p.sync();
+    expect(drawn(b)).toBe("Draft contract v2");
+    a.closeHeaderFooter();
+    const late = new Y.Doc();
+    Y.applyUpdate(late, Y.encodeStateAsUpdate(p.docs[0]!));
+    const c = new EssmanEditor(mount(), { collab: { ydoc: late } });
+    await c.layoutSettled();
+    expect(drawn(c)).toBe("Draft contract v2");
+    expect(textOf(OpcPackage.fromZip(c.exportDocx()).getText(HEADER)!)).toBe("Draft contract v2");
+    for (const e of [...p.editors, c]) e.destroy();
+  });
+
+  it("keeps a link that somebody adds to a shared header", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    for (const [e, host] of [[a, "a"], [b, "b"]] as const) {
+      e.editHeaderFooter("header", 0);
+      const v = e.activeView;
+      const [from, to] = host === "a" ? [1, 6] : [7, 15];
+      v.dispatch(v.state.tr.addMark(from, to, schema.marks.link.create({ href: `https://${host}.example/` })));
+    }
+    await p.sync();
+    expectSame(p);
+    const pkg = b.getDocument().pkg;
+    const rels = new Map(pkg.getRelationships(HEADER).map((r) => [r.id, r.target]));
+    const targets = [...headerPart(b).matchAll(/<w:hyperlink [^>]*r:id="([^"]+)"/g)].map((m) => rels.get(m[1]!));
+    expect(targets).toEqual(["https://a.example/", "https://b.example/"]);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("keeps both lists that two people start at once, each with its own number", async () => {
+    const p = await peers();
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    selectText(a, "one");
+    a.commands.numberedList();
+    selectText(b, "two");
+    b.commands.bulletList();
+    await p.sync();
+    expectSame(p);
+    for (const e of p.editors) {
+      const ids: string[] = [];
+      e.view.state.doc.forEach((n) => ids.push(attr(child((n.attrs.pPr as XElement[]).find((x) => x.n === "w:numPr"), "w:numId"), "w:val")!));
+      expect(new Set(ids).size).toBe(2);
+      const { nums, abstracts } = loadContext(e.getDocument()).numbering;
+      const format = (id: string) => abstracts.get(nums.get(id)!.abstractNumId)!.levels.get(0)!.numFmt;
+      expect(ids.map(format)).toEqual(["decimal", "bullet"]);
+      // Word needs every w:abstractNum before every w:num.
+      const root = e.getDocument().pkg.getXml("word/numbering.xml")!.root;
+      const names = elements(root).map((x) => x.n);
+      expect(names.lastIndexOf("w:abstractNum")).toBeLessThan(names.indexOf("w:num"));
+    }
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("keeps comments, a reply and a resolved flag that are made at once", async () => {
+    const p = await peers(undefined, 3);
+    const [a, b, c] = p.editors as [EssmanEditor, EssmanEditor, EssmanEditor];
+    selectText(a, "one");
+    a.addComment("From A");
+    selectText(b, "two");
+    b.addComment("From B");
+    await p.sync();
+    expectSame(p);
+    const threads = c.comments();
+    expect(threads.map((t) => t.text).sort()).toEqual(["From A", "From B"]);
+    const id = threads.find((t) => t.text === "From A")!.id;
+    b.replyToComment(id, "Reply");
+    selectText(c, "two");
+    c.addComment("From C");
+    await p.sync();
+    expectSame(p);
+    b.replyToComment(id, "Second reply");
+    c.resolveComment(id, true);
+    await p.sync();
+    expectSame(p);
+    for (const e of p.editors) {
+      const all = readComments(e.getDocument());
+      expect(all).toHaveLength(5);
+      for (const text of ["Reply", "Second reply"]) expect(all.find((x) => x.text === text)!.parentId).toBe(id);
+      expect(all.find((x) => x.id === id)!.resolved).toBe(true);
+    }
+    // A deleted one stays deleted when somebody else adds one at the same moment.
+    a.deleteComment(threads.find((t) => t.text === "From B")!.id);
+    selectText(b, "one");
+    b.addComment("Another");
+    await p.sync();
+    expectSame(p);
+    expect(readComments(c.getDocument()).map((x) => x.text).sort()).toEqual(["Another", "From A", "From C", "Reply", "Second reply"]);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("keeps two pictures, and two settings, that are added at once", async () => {
+    const p = await peers();
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    const ids = [a.addImage(PNG, "png"), b.addImage(Uint8Array.from([...PNG, 1]), "png")];
+    a.setEvenAndOddHeaders(true);
+    b.setTrackChanges(true);
+    await p.sync();
+    expectSame(p);
+    expect(new Set(ids).size).toBe(2);
+    for (const e of p.editors) {
+      const d = e.getDocument();
+      const sizes = ids.map((id) => d.pkg.getBytes(d.pkg.resolveTarget("word/document.xml", d.pkg.getRelationships("word/document.xml").find((r) => r.id === id)!.target))!.length);
+      expect(sizes).toEqual([4, 5]);
+      expect(loadContext(d)).toMatchObject({ evenAndOddHeaders: true, trackRevisions: true });
+    }
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("writes parts that nobody edited back byte for byte, also after opening a header", async () => {
+    const source = importDocx(exportDocx(await withHeader()));
+    const p = await peers(source);
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    a.closeHeaderFooter();
+    await p.sync();
+    for (const e of [a, b]) for (const [name, bytes] of source.pkg.parts) if (name !== "word/document.xml") expect(Buffer.from(e.getDocument().pkg.getBytes(name)!).equals(Buffer.from(bytes)), name).toBe(true);
+    for (const e of p.editors) e.destroy();
+  });
+
+  describe("with an essman that knows only bytes", () => {
+    /** What an older version does: rewrite the whole part from the bytes it sees. */
+    const oldWrite = (ydoc: Y.Doc, part: string, change: (xml: string) => string) => {
+      const map = ydoc.getMap<Uint8Array>("parts");
+      map.set(part, Uint8Array.from(new TextEncoder().encode(change(new TextDecoder().decode(map.get(part)!)))));
+    };
+
+    it("opens a document that it shared, and it sees what is written now", async () => {
+      const ydoc = new Y.Doc();
+      const source = await withHeader();
+      const map = ydoc.getMap<Uint8Array>("parts");
+      for (const [name, bytes] of source.pkg.parts) map.set(name, Uint8Array.from(bytes));
+      const a = new EssmanEditor(mount(), { collab: { ydoc } });
+      await a.layoutSettled();
+      expect(drawn(a)).toBe("Draft contract");
+      a.editHeaderFooter("header", 0);
+      type(a, " v2");
+      a.closeHeaderFooter();
+      a.setEvenAndOddHeaders(true);
+      const text = (part: string) => new TextDecoder().decode(map.get(part)!);
+      expect(textOf(text(HEADER))).toBe("Draft contract v2");
+      expect(text("word/settings.xml")).toContain("<w:evenAndOddHeaders/>");
+      a.destroy();
+    });
+
+    it("takes its change to a header and to an entry, and keeps the entries that it did not know", async () => {
+      const p = await peers(await withHeader());
+      const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+      a.editHeaderFooter("header", 0);
+      type(a, " v2");
+      a.setEvenAndOddHeaders(true);
+      await p.sync();
+      const c = new Y.Doc();
+      Y.applyUpdate(c, Y.encodeStateAsUpdate(p.docs[0]!));
+      p.docs.push(c);
+      b.setTrackChanges(true);
+      oldWrite(c, HEADER, (x) => x.replace("v2", "v3"));
+      await p.sync();
+      oldWrite(c, "word/settings.xml", (x) => x.replace("<w:trackRevisions/>", "").replace("<w:evenAndOddHeaders/>", '<w:evenAndOddHeaders w:val="0"/>'));
+      await p.sync();
+      expectSame(p);
+      // The header that was open is closed, as its text was replaced.
+      expect(a.headerFooter).toBeNull();
+      for (const e of [a, b]) {
+        expect(textOf(headerPart(e))).toBe("Draft contract v3");
+        expect(loadContext(e.getDocument())).toMatchObject({ evenAndOddHeaders: false, trackRevisions: true });
+      }
+      // Editing goes on from its version.
+      b.editHeaderFooter("header", 0);
+      type(b, "!");
+      a.editHeaderFooter("header", 0);
+      type(a, "A ", 1);
+      await p.sync();
+      expect(textOf(headerPart(a))).toBe("A Draft contract v3!");
+      expectSame(p);
+      for (const e of p.editors) e.destroy();
+    });
+  });
+
+  it("keeps what an older essman writes over an entry that was deleted", async () => {
+    const p = await peers();
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    const old = new Y.Doc();
+    p.docs.push(old);
+    const oldWrite = (part: string, change: (xml: string) => string) => {
+      const map = old.getMap<Uint8Array>("parts");
+      map.set(part, Uint8Array.from(new TextEncoder().encode(change(new TextDecoder().decode(map.get(part)!)))));
+    };
+    a.setEvenAndOddHeaders(true);
+    a.setEvenAndOddHeaders(false);
+    selectText(a, "one");
+    const deleted = a.addComment("First")!.id;
+    a.deleteComment(deleted);
+    await p.sync();
+    expect(readComments(b.getDocument())).toEqual([]);
+    oldWrite("word/settings.xml", (x) => x.replace(/<w:evenAndOddHeaders[^>]*>/, "").replace(/(<w:settings[^>]*>)/, "$1<w:evenAndOddHeaders/>"));
+    // It numbers comments by the ones it sees, so it can take the deleted one's number.
+    oldWrite("word/comments.xml", (x) => x.replace(/<w:comments([^>]*?)\/?>(<\/w:comments>)?/, `<w:comments$1><w:comment w:id="${deleted}" w:author="Old"><w:p><w:r><w:t>Theirs</w:t></w:r></w:p></w:comment></w:comments>`));
+    await p.sync();
+    expectSame(p);
+    expect(readComments(b.getDocument()).map((c) => c.text)).toEqual(["Theirs"]);
+    expect(loadContext(b.getDocument()).evenAndOddHeaders).toBe(true);
+    // Also after the next change by somebody who knows the format.
+    b.setTrackChanges(true);
+    await p.sync();
+    expectSame(p);
+    expect(loadContext(a.getDocument())).toMatchObject({ evenAndOddHeaders: true, trackRevisions: true });
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("shares a header again after the same document is loaded again", async () => {
+    const source = exportDocx(await withHeader());
+    const p = await peers(importDocx(source));
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    type(a, " v2");
+    await p.sync();
+    a.load(source);
+    await p.sync();
+    for (const e of [a, b]) {
+      expect(drawn(e)).toBe("Draft contract");
+      e.editHeaderFooter("header", 0);
+    }
+    type(a, "A ", 1);
+    type(b, " B");
+    await p.sync();
+    for (const e of [a, b]) expect(textOf(headerPart(e))).toBe("A Draft contract B");
+    a.commands.undo();
+    await p.sync();
+    for (const e of [a, b]) expect(textOf(headerPart(e))).toBe("Draft contract B");
+    expectSame(p);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("shares a header whose part has a bar in its name", async () => {
+    const source = await withHeader();
+    const name = "word/hea|der1.xml";
+    source.pkg.setBytes(name, source.pkg.getBytes(HEADER)!);
+    source.pkg.parts.delete(HEADER);
+    for (const part of ["word/_rels/document.xml.rels", "[Content_Types].xml"]) source.pkg.setText(part, source.pkg.getText(part)!.replace("header1.xml", "hea|der1.xml"));
+    const p = await peers(source);
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    a.editHeaderFooter("header", 0);
+    type(a, " v2");
+    await p.sync();
+    for (const e of [a, b]) expect(textOf(e.getDocument().pkg.getText(name)!)).toBe("Draft contract v2");
+    expectSame(p);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("opens the text that is shown after an older essman restores the header's first bytes", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    const map = p.docs[0]!.getMap<Uint8Array>("parts");
+    const first = Uint8Array.from(map.get(HEADER)!);
+    a.editHeaderFooter("header", 0);
+    type(a, " v2");
+    await p.sync();
+    map.set(HEADER, first);
+    await p.sync();
+    for (const e of [a, b]) {
+      e.editHeaderFooter("header", 0);
+      expect(e.activeView.state.doc.textContent).toBe("Draft contract");
+    }
+    expectSame(p);
+    for (const e of p.editors) e.destroy();
+  });
+
+  it("opens a document whose shared header cannot be read, and leaves the header as it was", async () => {
+    const damage: Record<string, (stories: Y.Map<any>, key: string) => void> = {
+      "an unknown node": (s, k) => s.get(k).insert(0, [new Y.XmlElement("hologram")]),
+      "text without a paragraph": (s, k) => s.get(k).insert(0, [new Y.XmlText("loose")]),
+      "attributes of the wrong form": (s, k) => (s.get(k).get(0) as Y.XmlElement).setAttribute("pPr", 5 as never),
+      "a map": (s, k) => s.set(k, new Y.Map()),
+      "a string": (s, k) => s.set(k, "x"),
+    };
+    for (const [what, change] of Object.entries(damage)) {
+      const p = await peers(await withHeader());
+      const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+      a.editHeaderFooter("header", 0);
+      type(a, " v2");
+      a.closeHeaderFooter();
+      await p.sync();
+      const outside = new Y.Doc();
+      Y.applyUpdate(outside, Y.encodeStateAsUpdate(p.docs[0]!));
+      const stories = outside.getMap<any>("parts.stories");
+      change(stories, [...stories.keys()][0]!);
+      p.docs.push(outside);
+      await p.sync();
+      const late = new EssmanEditor(mount(), { collab: { ydoc: outside } });
+      await late.layoutSettled();
+      for (const e of [a, b, late]) {
+        expect(textOf(headerPart(e)), what).toBe("Draft contract v2");
+        expect(e.editHeaderFooter("header", 0), what).toBe(false);
+        expect(e.view.state.doc.textContent, what).toBe("onetwo");
+      }
+      for (const e of [...p.editors, late]) e.destroy();
+    }
+  });
+
+  it("merges two deletions that together empty a cell or a table, whether or not the text is open", async () => {
+    const cell = (...texts: string[]) => `<w:tc>${texts.map((t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`).join("")}</w:tc>`;
+    const table = (...rows: string[]) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${rows.map((r) => `<w:tr>${r}</w:tr>`).join("")}</w:tbl>`;
+    const cases = [
+      { xml: table(cell("first", "second") + cell("other")), left: "otherDraft contract A B" },
+      { xml: table(cell("first"), cell("second")), left: "Draft contract A B" },
+    ];
+    /** Delete the paragraph with this text, or its row if it is alone in it. */
+    const remove = (v: EssmanEditor["activeView"], text: string) => {
+      v.state.doc.descendants((n, pos) => {
+        if (n.type.name !== "paragraph" || n.textContent !== text) return;
+        const $p = v.state.doc.resolve(pos);
+        const alone = $p.parent.childCount === 1;
+        v.dispatch(alone ? v.state.tr.delete($p.before($p.depth - 1), $p.after($p.depth - 1)) : v.state.tr.delete(pos, pos + n.nodeSize));
+        return false;
+      });
+    };
+    for (const { xml, left } of cases) {
+      for (const where of ["closed header", "open header", "body"]) {
+        const source = await withHeader();
+        const target = where === "body" ? "word/document.xml" : HEADER;
+        source.pkg.setText(target, source.pkg.getText(target)!.replace(/<w:p[ >]/, (p) => xml + p));
+        const p = await peers(importDocx(exportDocx(where === "body" ? importDocx(source.pkg.toZip()) : source)));
+        for (const [i, e] of p.editors.entries()) {
+          if (where !== "body") expect(e.editHeaderFooter("header", 0)).not.toBe(false);
+          remove(e.activeView, ["first", "second"][i]!);
+          type(e, [" A", " B"][i]!);
+          if (where === "closed header") e.closeHeaderFooter();
+        }
+        // What a server sees before any view has repaired it.
+        const server = new Y.Doc();
+        for (const d of p.docs) Y.applyUpdate(server, Y.encodeStateAsUpdate(d));
+        const read = readSharedDocument(server)!;
+        const xmlOf = (d: Parameters<typeof exportDocx>[0]) => OpcPackage.fromZip(exportDocx(d)).getText(target)!;
+        expect(xmlOf(read), where).not.toMatch(/<w:(tc|tr|tbl)>(<w:(tcPr|trPr)[^>]*\/>)?<\/w:/);
+        await p.sync();
+        expectSame(p);
+        for (const e of p.editors) {
+          expect(textOf(xmlOf(e.getDocument())), where).toBe(textOf(xmlOf(read)));
+          if (where === "body") continue;
+          expect([left, left.replace("A B", "B A")].map((s) => s.replace(/ /g, "")), where).toContain(textOf(headerPart(e)).replace(/ /g, ""));
+          expect(e.editHeaderFooter("header", 0), where).not.toBe(false);
+        }
+        for (const e of p.editors) e.destroy();
+      }
+    }
+  });
+
+  it("splits a part into entries only when they can be told apart, and lays changes over them in a fixed order", () => {
+    const parse = (inner: string, root = "w:settings") => {
+      const pkg = new OpcPackage();
+      pkg.setText("x.xml", `<${root} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</${root}>`);
+      return pkg.getXml("x.xml")!;
+    };
+    const names = (xml: ReturnType<typeof parse>) => elements(xml.root).map((x) => x.n);
+    const lang = (l: string) => `<w:activeWritingStyle w:lang="${l}" w:vendorID="64" w:dllVersion="6"/>`;
+    expect(splitPart(parse(lang("en-US") + lang("en-GB")))!.size).toBe(2);
+    expect(splitPart(parse(lang("en-US") + lang("en-US")))).toBeNull();
+    expect(splitPart(parse("<w:zoom/><w:zoom/>"))).toBeNull();
+    expect(splitPart(parse(`<w:num/>`, "w:numbering"))).toBeNull();
+    expect(splitPart(parse("<w:p/>", "w:hdr"))).toBeNull();
+    const base = parse(`<w:zoom w:percent="100"/><w:unknownThing/><w:defaultTabStop w:val="720"/>`);
+    const change = new Map([["w:trackRevisions", JSON.stringify({ n: "w:trackRevisions" })], ["w:zoom", ""]]);
+    expect(names(mergePart(base, change)!)).toContain("w:unknownThing");
+    expect(names(mergePart(base, change)!)).not.toContain("w:zoom");
+    expect(names(mergePart(base, new Map([...change].reverse()))!)).toEqual(names(mergePart(base, change)!));
+    expect(names(mergePart(base, change, true)!)).toContain("w:zoom");
+    expect(mergePart(base, new Map())).toBeNull();
+    expect(() => mergePart(base, new Map([["w:zoom", "{"]]))).toThrow();
+  });
+
+  it("replaces everything when another document is loaded", async () => {
+    const p = await peers(await withHeader());
+    const [a, b] = p.editors as [EssmanEditor, EssmanEditor];
+    b.editHeaderFooter("header", 0);
+    type(b, " v2");
+    b.setEvenAndOddHeaders(true);
+    await p.sync();
+    a.load(buildDocx("<w:p><w:r><w:t>new</w:t></w:r></w:p>"));
+    await p.sync();
+    expectSame(p);
+    expect(b.headerFooter).toBeNull();
+    expect(b.view.state.doc.textContent).toBe("new");
+    expect(b.getDocument().pkg.has(HEADER)).toBe(false);
+    expect(loadContext(b.getDocument()).evenAndOddHeaders).toBe(false);
+    for (const e of p.editors) e.destroy();
   });
 });

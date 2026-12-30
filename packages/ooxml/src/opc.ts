@@ -32,12 +32,26 @@ export interface Relationship {
   targetMode?: string;
 }
 
+/**
+ * Where a package takes new ids from. A shared document needs ids that two
+ * people creating something at the same moment do not both choose.
+ */
+export interface IdSource {
+  /** An unused id that nobody else gets. */
+  next(taken: (id: number) => boolean): number;
+  /** The id for something that everybody must give the same id, described by `what`. */
+  stable(what: string, taken: (id: number) => boolean): number;
+}
+
 export class OpcPackage {
   /** Part name (no leading slash, e.g. `word/document.xml`) → bytes. Insertion order is zip order. */
   readonly parts = new Map<string, Uint8Array>();
 
   /** Called after a part is written or deleted (used to share parts with collaborators). */
   onChange?: (partName: string, data: Uint8Array | undefined) => void;
+
+  /** Set for shared documents; otherwise new ids count on from those in use. */
+  ids?: IdSource;
 
   static fromZip(data: Uint8Array | ArrayBuffer): OpcPackage {
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -144,7 +158,8 @@ export class OpcPackage {
     if (existing) return attr(existing, "Id")!;
     const used = new Set(rels.map((r) => attr(r, "Id")));
     let n = rels.length + 1;
-    while (used.has(`rId${n}`)) n++;
+    if (this.ids) n = this.ids.stable(`${type}|${target}|${external}`, (i) => used.has(`rId${i}`));
+    else while (used.has(`rId${n}`)) n++;
     const id = `rId${n}`;
     x.root.c = [...(x.root.c ?? []), el("Relationship", { Id: id, Type: type, Target: target, TargetMode: external ? "External" : undefined })];
     this.setXml(relsPath, x);
