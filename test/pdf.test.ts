@@ -535,12 +535,43 @@ describe("PDF import unit helpers", () => {
     expect(outline([page([line(72, "The Agreement", { size: 28 }), body(130), line(160, "Part", { size: 20 }), body(200)])])[0]).toBe("Title: The Agreement");
   });
 
-  it("joins a word divided at a line's end, and separates other lines by one space", () => {
+  it("joins lines, and keeps a hyphen unless the document shows that it only divides the word", () => {
     const wide = { width: 468 };
-    expect(outline([page([line(72, "The first line of the agree-", wide), line(85, "ment goes on ", wide), line(98, "and ends", wide)])])).toEqual([
-      "Normal: The first line of the agreement goes on and ends",
-    ]);
+    const join = (first: string, second: string, ...others: string[]) =>
+      outline([page([line(72, first, wide), line(85, second, wide), ...others.map((t, i) => line(150 + i * 40, t))])])[0];
+    expect(join("The first line goes on ", "and ends")).toBe("Normal: The first line goes on and ends");
+    expect(join("Notice of thirty-", "day periods")).toBe("Normal: Notice of thirty-day periods");
+    expect(join("Notice of 30-", "day periods")).toBe("Normal: Notice of 30-day periods");
+    expect(join("The Anglo-", "American rule")).toBe("Normal: The Anglo-American rule");
+    expect(join("A pause -", "and more")).toBe("Normal: A pause - and more");
+    expect(join("This agree-", "ment is made", "Another Agreement")).toBe("Normal: This agreement is made");
+    expect(join("This agree\u00AD", "ment is made")).toBe("Normal: This agreement is made");
+    // Both forms are used elsewhere, so nothing tells which one this is.
+    expect(join("A long-", "term plan", "longterm and long-term")).toBe("Normal: A long-term plan");
   });
+
+  it("keeps a wrapped clause with a number such as 1.1 or (a) in one paragraph, with a hanging indent", () => {
+    const more = { left: 108, width: 432 };
+    const pages = [page([
+      line(72, "1.1 Information that is disclosed by", { width: 468 }), line(85, "either party.", more),
+      line(120, "(a) A second clause that also wraps to", { width: 468 }), line(133, "one more line.", more),
+    ])];
+    expect(outline(pages)).toEqual(["Normal: 1.1 Information that is disclosed by either party.", "Normal: (a) A second clause that also wraps to one more line."]);
+    expect(reconstructDocxFromPages(pages).getText("word/document.xml")).toContain('<w:ind w:left="720" w:hanging="720"/>');
+  });
+
+  it("refuses a PDF that would not fit in memory, and does not multiply table cells", () => {
+    const many = Array.from({ length: 50_001 }, () => '<text top="1" left="1" width="1" height="1" font="0">x</text>').join("");
+    expect(() => parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`)).toThrow(/too large to import/);
+    expect(parsePdftohtmlXml(`<page number="1" width="612" height="792">${many}</page>`, 60_000)[0]!.spans).toHaveLength(50_001);
+    expect(() => parsePdftohtmlXml('<page number="1" width="612" height="792"/>'.repeat(5001))).toThrow(/too large to import/);
+    expect(() => reconstructDocxFromPages([page([line(72, "x".repeat(5_000_001))])])).toThrow(/too large to import/);
+    // A first row of 63 columns, and thousands of rows with two.
+    const rows = Array.from({ length: 10_000 }, (_, i) => Array.from({ length: i ? 2 : 63 }, (_, c) => line(72 + i * 14, "x", { left: 20 + c * 20, width: 2 }))).flat();
+    const xml = reconstructDocxFromPages([page(rows)]).getText("word/document.xml")!;
+    expect((xml.match(/<w:tc>/g) ?? []).length).toBeLessThanOrEqual(50_000);
+    expect(xml.match(/x<|x x/g)!.length).toBeGreaterThanOrEqual(10_000);
+  }, 60_000);
 
   it("stays within Word's limits for page sizes and table columns, and keeps tables apart", () => {
     const huge = reconstructDocxFromPages([{ number: 1, widthPt: 1e300, heightPt: Number.NaN, spans: [line(72, "x")] }]).getText("word/document.xml")!;
@@ -581,11 +612,11 @@ describe("PDF import unit helpers", () => {
 
   it.skipIf(!hasPdftotext())("limits the size and number of the images made for OCR", async () => {
     let seen = { side: 0, dpi: 0 };
-    await pdfToDocx(emptyPdf(14400, 14400), { ocrProvider: (png, info) => { seen = { side: pngSide(png), dpi: info.dpi }; return "x"; } });
+    await pdfToDocx(emptyPdf(14400, 14400), { ocr: "auto", ocrProvider: (png, info) => { seen = { side: pngSide(png), dpi: info.dpi }; return "x"; } });
     expect(seen.side ** 2).toBeLessThanOrEqual(40_000_000);
     expect(seen.side).toBeGreaterThan(5000);
     expect(seen.dpi).toBeCloseTo((seen.side / 14400) * 72, 0);
-    const res = await pdfToDocx(emptyPdf(612, 792, 3), { maxOcrPages: 2, ocrDpi: 72, ocrProvider: () => "x" });
+    const res = await pdfToDocx(emptyPdf(612, 792, 3), { ocr: "auto", maxScannedPages: 2, ocrDpi: 72, ocrProvider: () => "x" });
     expect(res.ocrPages).toEqual([1, 2]);
     expect(res.warnings).toEqual([expect.stringContaining("Skipped OCR on 1 page")]);
   }, 60_000);
@@ -596,11 +627,71 @@ describe("PDF import unit helpers", () => {
       if (info.page === 1) throw new Error("no language pack");
       return info.page === 2 ? ({} as never) : "Readable text";
     };
-    const res = await pdfToDocx(pdf, { ocrDpi: 72, ocrProvider });
+    const res = await pdfToDocx(pdf, { ocr: "auto", ocrDpi: 72, ocrProvider });
     expect(res.ocrPages).toEqual([3]);
     expect(res.warnings).toEqual(["OCR failed on page 1: no language pack", expect.stringMatching(/^OCR failed on page 2: .*valid spans/)]);
     expect(importDocx(res.docx).doc.textContent).toBe("Readable text");
     await expect(pdfToDocx(pdf, { ocr: "always", ocrDpi: 72, ocrProvider })).rejects.toThrow("OCR failed on page 1: no language pack");
+  }, 60_000);
+
+  /** A PDF with one page per entry: "scan" is one image over the page, "logo" a small image and some text. */
+  const pdfWithImages = (kinds: ("scan" | "logo")[]) => {
+    const text = "BT /F 12 Tf 72 600 Td (Exhibit A) Tj ET";
+    const obj = (body: string) => `${body}endobj\n`;
+    const stream = (dict: string, data: string) => obj(`<<${dict}/Length ${data.length}>>stream\n${data}\nendstream `);
+    const bodies = [
+      obj("<</Type/Catalog/Pages 2 0 R>>"),
+      obj(`<</Type/Pages/Kids[${kinds.map((_, i) => `${5 + i * 2} 0 R`).join(" ")}]/Count ${kinds.length}>>`),
+      stream("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode", "00FF FF00>"),
+      obj("<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"),
+      ...kinds.flatMap((kind, i) => [
+        obj(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents ${6 + i * 2} 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>`),
+        stream("", kind === "scan" ? "q 612 0 0 792 0 0 cm /I Do Q" : `q 60 0 0 60 72 700 cm /I Do Q ${text}`),
+      ]),
+    ];
+    return new TextEncoder().encode(`%PDF-1.4\n${bodies.map((b, i) => `${i + 1} 0 obj${b}`).join("")}trailer<</Root 1 0 R>>\n`);
+  };
+
+  it.skipIf(!hasPdftotext())("shows a scanned page as a picture that fills its page, and keeps the few words of other pages as text", async () => {
+    const pdf = pdfWithImages(["logo", "scan", "scan", "logo"]);
+    const res = await importPdf(pdf);
+    expect(res).toMatchObject({ pages: 4, picturePages: [2, 3], ocrPages: [], warnings: [] });
+    expect(res.doc.textContent).toBe("Exhibit AExhibit A");
+    const xml = res.pkg.getText("word/document.xml")!;
+    // 612 x 792 pt, from the corner of the page.
+    expect(xml.match(/<wp:positionH relativeFrom="page"><wp:posOffset>0<\/wp:posOffset><\/wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0<\/wp:posOffset><\/wp:positionV><wp:extent cx="7772400" cy="10058400"\/>/g)).toHaveLength(2);
+    // Each page is a section, so nothing shares a page with a picture.
+    expect(xml.match(/<w:sectPr>/g)).toHaveLength(4);
+    for (const n of [2, 3]) expect([...res.pkg.getBytes(`word/media/page${n}.jpeg`)!.slice(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    const again = importDocx(exportDocx(res));
+    expect(again.pkg.has("word/media/page2.jpeg")).toBe(true);
+    if (chromium) {
+      const renderer = await PdfRenderer.launch({ executablePath: chromium });
+      try {
+        expect((await renderer.render(exportDocx(res))).pages).toBe(4);
+      } finally {
+        await renderer.close();
+      }
+    }
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("reads a scan with OCR when asked, and shows the picture if OCR fails or finds nothing", async () => {
+    const pdf = pdfWithImages(["scan", "scan", "scan"]);
+    const res = await pdfToDocx(pdf, { ocr: "auto", ocrDpi: 72, ocrProvider: (_, info) => {
+      if (info.page === 1) throw new Error("no language pack");
+      return info.page === 2 ? " " : "Read";
+    } });
+    expect(res).toMatchObject({ ocrPages: [2, 3], picturePages: [1, 2], warnings: ["OCR failed on page 1: no language pack"] });
+    expect(importDocx(res.docx).doc.textContent).toBe("Read");
+    const limited = await pdfToDocx(pdf, { maxScannedPages: 1 });
+    expect(limited).toMatchObject({ picturePages: [1], warnings: [expect.stringContaining("Left out 2 scanned page(s) from page 2")] });
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("ignores formatting of the wrong type from an OCR provider, and reads very low pages", async () => {
+    const bad = { text: "Read", fontFamily: 5, fontSizePt: "9", href: {}, color: [] } as never;
+    const ocrProvider = () => ({ spans: [{ top: 10, left: 10, width: 40, height: 10, runs: [bad] }] });
+    const res = await pdfToDocx(emptyPdf(200, 30), { ocr: "always", ocrProvider });
+    expect(importDocx(res.docx).doc.textContent).toBe("Read");
   }, 60_000);
 
   it("runs tesseract with the image, language and resolution, and reads its output", async () => {

@@ -1,7 +1,8 @@
 /**
  * Best-effort PDF import: reconstructs an editable OOXML `.docx` package
  * (paragraphs, headings, inline styles, lists, tables, safe links, and
- * per-section page sizes) from a PDF, with optional OCR for scanned pages.
+ * per-section page sizes) from a PDF. Scanned pages become pictures of the
+ * page, or text if OCR is asked for.
  *
  * Uses Poppler (`pdftohtml` / `pdftoppm`) for extraction and rasterization,
  * and either a caller-supplied `OcrProvider` or Tesseract (`tesseractOcr`) for
@@ -45,8 +46,23 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_BUFFER = 64 * 1024 * 1024;
 /** Most pixels a page is rasterized to for OCR (A4 at 600 dpi is 35 million). */
 const MAX_OCR_PIXELS = 40_000_000;
-/** Default limit on the number of pages sent to OCR. */
-const DEFAULT_MAX_OCR_PAGES = 200;
+/** Default limit on the number of pages that are rasterized. */
+const DEFAULT_MAX_SCANNED_PAGES = 200;
+/** Resolution of the pictures that stand for scanned pages, and the most pixels one may have. */
+const SCAN_DPI = 150;
+const MAX_SCAN_PIXELS = 10_000_000;
+/** Most bytes of such pictures in one document. */
+const MAX_SCAN_BYTES = 100 * 1024 * 1024;
+/**
+ * Most that is taken from one PDF. The document is built in memory, and a small
+ * file can expand to millions of pieces; running out of memory would end the
+ * whole process. At these limits, `importPdf` needs about 1 GB.
+ */
+const MAX_PAGES = 5_000;
+const DEFAULT_MAX_TEXT_PIECES = 50_000;
+const MAX_CHARS = 5_000_000;
+/** Most table cells in one document, empty ones included; further tables stay text. */
+const MAX_TABLE_CELLS = 50_000;
 /** Word's largest page side: 22 inches. */
 const MAX_PAGE_PT = 1584;
 /** Word's largest number of table columns. */
@@ -93,6 +109,8 @@ export interface ExtractedPage {
   widthPt: number;
   heightPt: number;
   spans: ExtractedSpan[];
+  /** A picture of the whole page (JPEG), shown instead of `spans`. */
+  picture?: Uint8Array;
 }
 
 export interface OcrPageInfo {
@@ -121,9 +139,10 @@ export interface TesseractOcrOptions {
 export interface PdfImportOptions {
   /**
    * When to run OCR:
-   * - `"auto"` (default): OCR pages with fewer than `ocrMinChars` extracted characters.
-   * - `"always"`: OCR every page (ignores embedded PDF text layer).
-   * - `"off"`: never run OCR.
+   * - `"off"` (default): never. A scanned page becomes a picture of the page.
+   * - `"auto"`: on pages with fewer than `ocrMinChars` extracted characters. A
+   *   scanned page that OCR cannot read becomes a picture.
+   * - `"always"`: on every page (ignores the embedded text layer).
    */
   ocr?: "auto" | "always" | "off";
   /** Custom OCR provider (e.g. cloud OCR or `tesseractOcr()`). */
@@ -132,10 +151,16 @@ export interface PdfImportOptions {
   ocrLang?: string;
   /** DPI used when rasterizing pages for OCR, lowered for very large pages (see `OcrPageInfo.dpi`). Default `200`. */
   ocrDpi?: number;
-  /** Character threshold below which a page is considered scanned in `"auto"` mode. Default `20`. */
+  /** Character threshold below which a page is treated as having no text of its own. Default `20`. */
   ocrMinChars?: number;
-  /** Most pages sent to OCR; the others are left as they are, with a warning. Default `200`. */
-  maxOcrPages?: number;
+  /** Most pages rendered to an image, for OCR or as a picture; a warning names what is left out. Default `200`. */
+  maxScannedPages?: number;
+  /**
+   * Most pieces of text (parts of a line with one formatting) accepted, about 50
+   * per page of a contract. Default 50 000, for which `importPdf` needs about
+   * 1 GB of memory; raise it only together with that.
+   */
+  maxTextPieces?: number;
   /** Maximum PDF byte length accepted. Default 50 MiB. */
   maxBytes?: number;
   /** Per-subprocess timeout in milliseconds. Default 60 000. */
@@ -144,6 +169,8 @@ export interface PdfImportOptions {
   pdftohtmlPath?: string;
   /** Path to Poppler's `pdftoppm` binary. Default `"pdftoppm"`. */
   pdftoppmPath?: string;
+  /** Path to Poppler's `pdfimages` binary. Default `"pdfimages"`. */
+  pdfimagesPath?: string;
   /** Path to `tesseract` binary when using default OCR. Default `"tesseract"`. */
   tesseractPath?: string;
 }
@@ -155,6 +182,8 @@ export interface PdfImportResult {
   pages: number;
   /** 1-based page numbers that were processed with OCR. */
   ocrPages: number[];
+  /** 1-based page numbers that became a picture of the page. */
+  picturePages: number[];
   /** Non-fatal warnings encountered during import. */
   warnings: string[];
 }
@@ -162,6 +191,7 @@ export interface PdfImportResult {
 export type ImportedPdfDocument = EssmanDocument & {
   pages: number;
   ocrPages: number[];
+  picturePages: number[];
   warnings: string[];
 };
 
@@ -177,6 +207,26 @@ function maxOf<T>(items: readonly T[], value: (item: T) => number): number {
 
 function minOf<T>(items: readonly T[], value: (item: T) => number): number {
   return -maxOf(items, (item) => -value(item));
+}
+
+/** Refuses more than can be built in memory (see DEFAULT_MAX_TEXT_PIECES). */
+class SizeGuard {
+  private pages = 0;
+  private runs = 0;
+  private chars = 0;
+
+  constructor(private readonly maxRuns = DEFAULT_MAX_TEXT_PIECES) {}
+
+  add(spans: ExtractedSpan[], pages = 0): void {
+    this.pages += pages;
+    for (const s of spans) {
+      this.runs += s.runs.length;
+      for (const r of s.runs) this.chars += r.text.length;
+    }
+    if (this.pages > MAX_PAGES || this.runs > this.maxRuns || this.chars > MAX_CHARS) {
+      throw new Error(`The PDF is too large to import: more than ${MAX_PAGES} pages, ${this.maxRuns} pieces of text (maxTextPieces) or ${MAX_CHARS} characters.`);
+    }
+  }
 }
 
 /** Remove illegal XML 1.0 control characters and noncharacters (keep tab, LF, CR). */
@@ -321,9 +371,10 @@ interface FontSpec {
  * Parse `pdftohtml -xml` XML into structured pages and positioned text runs.
  * Preserves exact inline whitespace between `<b>`, `<i>`, and `<a>` elements.
  */
-export function parsePdftohtmlXml(xml: string): ExtractedPage[] {
+export function parsePdftohtmlXml(xml: string, maxTextPieces?: number): ExtractedPage[] {
   const pages: ExtractedPage[] = [];
   const fonts = new Map<string, FontSpec>();
+  const guard = new SizeGuard(maxTextPieces);
 
   // Match page blocks sequentially (linear scan via indexOf to avoid regex backtracking).
   let cursor = 0;
@@ -345,8 +396,8 @@ export function parsePdftohtmlXml(xml: string): ExtractedPage[] {
     }
 
     const pageNum = parseInt(pageAttrs.number ?? String(pages.length + 1), 10) || pages.length + 1;
-    const widthPt = finiteOr(pageAttrs.width, 612, 36);
-    const heightPt = finiteOr(pageAttrs.height, 792, 36);
+    const widthPt = finiteOr(pageAttrs.width, 612, 1);
+    const heightPt = finiteOr(pageAttrs.height, 792, 1);
 
     // Collect any <fontspec .../> declarations inside this page.
     let fIdx = 0;
@@ -394,15 +445,18 @@ export function parsePdftohtmlXml(xml: string): ExtractedPage[] {
       const spec = fonts.get(ta.font ?? "");
       const runs = parseInlineRuns(inner, spec);
       if (!runs.some((r) => r.text.length > 0)) continue;
-      spans.push({
+      const span: ExtractedSpan = {
         top: finiteOr(ta.top, 0),
         left: finiteOr(ta.left, 0),
         width: finiteOr(ta.width, 0, 0),
         height: finiteOr(ta.height, spec?.sizePt ?? 11, 1),
         runs,
-      });
+      };
+      guard.add([span]);
+      spans.push(span);
     }
 
+    guard.add([], 1);
     pages.push({ number: pageNum, widthPt, heightPt, spans });
   }
 
@@ -622,37 +676,66 @@ async function hasBinary(bin: string, arg = "--version"): Promise<boolean> {
 }
 
 /** The resolution for a page: `wanted`, or less if the image would become too large. */
-function ocrDpiFor(page: ExtractedPage, wanted: number): number {
-  const most = Math.sqrt((MAX_OCR_PIXELS * 72 * 72) / (page.widthPt * page.heightPt));
-  return Math.max(1, Math.floor(Math.min(wanted, most)));
+function dpiFor(page: ExtractedPage, wanted: number, maxPixels: number): number {
+  const most = Math.sqrt((maxPixels * 72 * 72) / (page.widthPt * page.heightPt));
+  if (most < 1) throw new Error("the page is too large to render"); // no real page needs less than 1 dpi
+  return Math.floor(Math.min(wanted, most));
 }
 
-async function rasterizePagePng(
+async function rasterizePage(
   pdfPath: string,
   page: ExtractedPage,
   dpi: number,
+  format: "png" | "jpeg",
   pdftoppmPath: string,
   timeout: number,
 ): Promise<Uint8Array> {
-  // Below 1 dpi the pixel limit cannot hold any more; no real page is that large.
-  if (page.widthPt * page.heightPt * (dpi / 72) ** 2 > MAX_OCR_PIXELS) throw new Error("the page is too large to rasterize");
   const dir = await mkdtemp(join(tmpdir(), "essman-ppm-"));
   try {
     const outPrefix = join(dir, "page");
     const n = String(page.number);
     await execFileAsync(
       pdftoppmPath,
-      ["-png", "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
+      [`-${format}`, "-r", String(dpi), "-f", n, "-l", n, "-singlefile", "--", pdfPath, outPrefix],
       { timeout, maxBuffer: MAX_BUFFER },
     );
-    const png = await readFile(`${outPrefix}.png`);
+    const image = await readFile(`${outPrefix}.${format === "png" ? "png" : "jpg"}`);
     // pdftoppm can fail to allocate the image, write a 1 x 1 one and still exit with 0.
-    const side = png.length >= 24 && png.readUInt32BE(0) === 0x89504e47 ? Math.max(png.readUInt32BE(16), png.readUInt32BE(20)) : 0;
-    if (side < Math.floor((Math.max(page.widthPt, page.heightPt) * dpi) / 72 / 2)) throw new Error("pdftoppm did not produce an image of the page");
-    return new Uint8Array(png);
+    const { width, height } = format === "png" ? pngSize(image) : jpegSize(image);
+    if (Math.max(width, height) < Math.floor((Math.max(page.widthPt, page.heightPt) * dpi) / 72 / 2)) {
+      throw new Error("pdftoppm did not produce an image of the page");
+    }
+    return new Uint8Array(image);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function pngSize(b: Buffer): { width: number; height: number } {
+  return b.length >= 24 && b.readUInt32BE(0) === 0x89504e47 ? { width: b.readUInt32BE(16), height: b.readUInt32BE(20) } : { width: 0, height: 0 };
+}
+
+function jpegSize(b: Buffer): { width: number; height: number } {
+  // Segments up to the frame header: ff, marker, length.
+  for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) {
+    const marker = b[i + 1]!;
+    if (marker >= 0xc0 && marker <= 0xc2) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+  }
+  return { width: 0, height: 0 };
+}
+
+/** The pages of which images cover at least half, by the output of `pdfimages -list`. */
+function parseImagePages(list: string, pages: ExtractedPage[]): Set<number> {
+  const covered = new Map<number, number>();
+  for (const line of list.split(/\r?\n/)) {
+    // page num type width height color comp bpc enc interp object ID x-ppi y-ppi size ratio
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 14 || (cols[2] !== "image" && cols[2] !== "stencil")) continue;
+    const [page, width, height, xPpi, yPpi] = [cols[0], cols[3], cols[4], cols.at(-4), cols.at(-3)].map(Number);
+    const area = ((width! / xPpi!) * 72) * ((height! / yPpi!) * 72);
+    if (Number.isFinite(area)) covered.set(page!, (covered.get(page!) ?? 0) + area);
+  }
+  return new Set(pages.filter((p) => (covered.get(p.number) ?? 0) >= (p.widthPt * p.heightPt) / 2).map((p) => p.number));
 }
 
 /** Check what an OCR provider returned: it is outside code, or reads outside data. */
@@ -663,7 +746,20 @@ function ocrResultToSpans(res: OcrResult, info: OcrPageInfo): ExtractedSpan[] {
     s && [s.top, s.left, s.width, s.height].every((n) => Number.isFinite(n)) &&
     Array.isArray(s.runs) && s.runs.every((r) => typeof r?.text === "string"));
   if (!valid) throw new Error("the OCR provider returned neither text nor valid spans");
-  return spans as ExtractedSpan[];
+  // Formatting of the wrong type is dropped; the text is what matters.
+  const string = (v: unknown) => (typeof v === "string" ? v : undefined);
+  return (spans as ExtractedSpan[]).map((s) => ({
+    top: s.top, left: s.left, width: s.width, height: s.height,
+    runs: s.runs.map((r) => ({
+      text: r.text,
+      fontFamily: string(r.fontFamily),
+      fontSizePt: Number.isFinite(r.fontSizePt) ? r.fontSizePt : undefined,
+      bold: r.bold === true || undefined,
+      italic: r.italic === true || undefined,
+      color: string(r.color),
+      href: string(r.href),
+    })),
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -694,7 +790,7 @@ interface VisualLine {
 }
 
 type PageBlock =
-  | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; listNumber?: number; stripPrefixLen?: number }
+  | { kind: "paragraph"; lines: VisualLine[]; styleId: string; align: "left" | "center" | "right" | "both"; leftIndentPt: number; /** Negative for a hanging indent. */ firstLinePt: number; spaceBeforePt: number; listKind?: "bullet" | "decimal"; listNumber?: number; stripPrefixLen?: number }
   | { kind: "table"; colWidthsPt: number[]; headerRow: boolean; rows: VisualLine[][][] };
 
 function spanText(s: ExtractedSpan): string {
@@ -926,7 +1022,7 @@ function tryBuildTable(
   lines: VisualLine[],
   startIdx: number,
   bodyWidthPt: number,
-  budget: { segments: number },
+  budget: { segments: number; cells: number },
 ): { block: Extract<PageBlock, { kind: "table" }>; endIdx: number } | null {
   const startSegments = lines[startIdx]!.segments.length;
   if (startSegments < 2 || startSegments > MAX_TABLE_COLUMNS || budget.segments <= 0) return null;
@@ -1028,7 +1124,7 @@ function tryBuildTable(
   }
 
   const mergedBands = mergeBands(bands);
-  if (mergedBands.length < 2 || multiCount < 2) return reject();
+  if (mergedBands.length < 2 || multiCount < 2 || multiCount * mergedBands.length > budget.cells) return reject();
 
   // Build rows: each multi-column line starts a new row; single-segment lines append to the previous row's cell.
   const rows: VisualLine[][][] = [];
@@ -1225,8 +1321,9 @@ function reconstructPageBlocks(
   bodyFontSizePt: number,
   sizes: number[],
   isFirstPage: boolean,
+  budget: { segments: number; cells: number },
 ): { blocks: PageBlock[]; margins: { leftPt: number; rightPt: number; topPt: number; bottomPt: number } } {
-  const budget = { segments: TABLE_SCAN_BUDGET };
+  budget.segments = TABLE_SCAN_BUDGET;
   const margins = estimatePageMargins(lines, page.widthPt, page.heightPt);
   const bodyLeft = margins.leftPt;
   const bodyRight = Math.max(bodyLeft + 100, page.widthPt - margins.rightPt);
@@ -1240,6 +1337,7 @@ function reconstructPageBlocks(
     // 1. Try table detection first.
     const tbl = tryBuildTable(lines, i, bodyWidth, budget);
     if (tbl) {
+      budget.cells -= tbl.block.rows.length * tbl.block.colWidthsPt.length;
       blocks.push(tbl.block);
       prevBottom = lines[tbl.endIdx]!.bottom;
       i = tbl.endIdx + 1;
@@ -1251,6 +1349,8 @@ function reconstructPageBlocks(
     const gapBefore = i === 0 ? 0 : Math.max(0, first.top - prevBottom);
     const paraLines: VisualLine[] = [first];
     const firstList = detectListPrefix(first.text);
+    // Also numbers that stay text, such as "1.1" and "(a)".
+    const hangs = Boolean(firstList) || /^(?:\d+(?:\.\d+)*\.?|\([a-zA-Z0-9]{1,5}\)|[a-zA-Z]\.)\s/.test(first.text);
     const firstHeading = classifyHeading([first], bodyFontSizePt, sizes, isFirstPage && blocks.length === 0, gapBefore);
 
     let j = i + 1;
@@ -1275,7 +1375,7 @@ function reconstructPageBlocks(
       if (!firstHeading && prevWidthRatio < 0.72 && !prev.text.endsWith("-")) break;
       // Significant left-indent jump (excluding a normal first-line indent returning to bodyLeft).
       const isFirstLineReturn = paraLines.length === 1 && first.left > cur.left + 8 && Math.abs(cur.left - bodyLeft) <= 10;
-      const isHangingContinuation = paraLines.length === 1 && cur.left > first.left + 6 && Boolean(firstList);
+      const isHangingContinuation = paraLines.length === 1 && cur.left > first.left + 6 && hangs;
       if (!isFirstLineReturn && !isHangingContinuation && Math.abs(cur.left - prev.left) > 12) break;
 
       paraLines.push(cur);
@@ -1290,7 +1390,7 @@ function reconstructPageBlocks(
     const baseLeft = paraLines.length > 1 ? minOf(paraLines.slice(1), (l) => l.left) : first.left;
     const leftIndentPt = align === "left" || align === "both" ? Math.max(0, baseLeft - bodyLeft) : 0;
     const firstLinePt =
-      (align === "left" || align === "both") && paraLines.length > 1 && first.left > baseLeft + 8
+      (align === "left" || align === "both") && paraLines.length > 1 && (first.left > baseLeft + 8 || (hangs && first.left < baseLeft - 6))
         ? first.left - baseLeft
         : 0;
     const spaceBeforePt = gapBefore > first.height * 0.85 ? Math.min(36, gapBefore - first.height * 0.35) : 0;
@@ -1301,7 +1401,7 @@ function reconstructPageBlocks(
       styleId,
       align,
       leftIndentPt: leftIndentPt > 6 ? leftIndentPt : 0,
-      firstLinePt: firstLinePt > 6 ? firstLinePt : 0,
+      firstLinePt: Math.abs(firstLinePt) > 6 ? firstLinePt : 0,
       spaceBeforePt: spaceBeforePt > 3 ? spaceBeforePt : 0,
       listKind: firstList?.kind,
       listNumber: firstList?.number,
@@ -1371,7 +1471,32 @@ function stripLeadingChars(runs: ExtractedRun[], count: number): ExtractedRun[] 
   return out;
 }
 
-function mergeParagraphRuns(lines: VisualLine[], stripPrefixLen?: number): ExtractedRun[] {
+const WORD = /[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu;
+
+/** Every word of the document, in lower case: "third-party" is one. */
+function documentWords(pages: VisualLine[][]): Set<string> {
+  const words = new Set<string>();
+  for (const lines of pages) for (const l of lines) for (const m of l.text.matchAll(WORD)) words.add(m[0].toLowerCase());
+  return words;
+}
+
+/**
+ * How two lines join. A hyphen at a line's end can belong to the word
+ * ("thirty-day") or only divide it, and dropping a real one changes the text.
+ * It goes only if it is a soft hyphen, or if the document has the word
+ * elsewhere in one piece and nowhere with the hyphen.
+ */
+function lineJoin(before: string, after: string, words: Set<string>): "space" | "none" | "drop hyphen" {
+  if (before.endsWith("\u00AD")) return "drop hyphen";
+  const start = /([\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*)-$/u.exec(before.slice(-64))?.[1];
+  const end = /^[\p{L}\p{N}]+/u.exec(after.slice(0, 64))?.[0];
+  if (!start || !end) return "space";
+  const divided = /\p{L}$/u.test(start) && /^\p{Ll}/u.test(end) &&
+    words.has((start + end).toLowerCase()) && !words.has(`${start}-${end}`.toLowerCase());
+  return divided ? "drop hyphen" : "none";
+}
+
+function mergeParagraphRuns(lines: VisualLine[], words: Set<string>, stripPrefixLen?: number): ExtractedRun[] {
   const merged = new RunJoiner();
   for (let i = 0; i < lines.length; i++) {
     let lineRuns = lines[i]!.runs;
@@ -1380,10 +1505,9 @@ function mergeParagraphRuns(lines: VisualLine[], stripPrefixLen?: number): Extra
       const text = lineRuns.map((r) => r.text).join("");
       lineRuns = stripLeadingChars(lineRuns, text.length - text.trimStart().length + stripPrefixLen);
     }
-    // A word divided at the end of the line.
-    const divided = merged.tail.endsWith("-") && !merged.tail.endsWith(" -") && /^[a-z]/.test(lineRuns[0]?.text ?? "");
-    if (divided) merged.dropLastChar();
-    merged.add(lineRuns, !divided);
+    const join = i > 0 ? lineJoin(merged.tail, lineRuns[0]?.text ?? "", words) : "none";
+    if (join === "drop hyphen") merged.dropLastChar();
+    merged.add(lineRuns, join === "space");
   }
   return merged.runs();
 }
@@ -1469,12 +1593,56 @@ function buildParagraphChildren(
   return out;
 }
 
+/** A paragraph holding a picture that covers its page, behind the text. */
+function buildPagePicture(rId: string, id: number, page: ExtractedPage, text: string): XElement {
+  const NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const NS_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+  const extent = { cx: String(Math.round(page.widthPt * 12700)), cy: String(Math.round(page.heightPt * 12700)) };
+  const name = `Page ${page.number}`;
+  const at = (n: string) => el(n, { relativeFrom: "page" }, [el("wp:posOffset", null, ["0"])]);
+  const anchor = el(
+    "wp:anchor",
+    { distT: "0", distB: "0", distL: "0", distR: "0", simplePos: "0", relativeHeight: String(id), behindDoc: "1", locked: "0", layoutInCell: "1", allowOverlap: "1" },
+    [
+      el("wp:simplePos", { x: "0", y: "0" }),
+      at("wp:positionH"),
+      at("wp:positionV"),
+      el("wp:extent", extent),
+      el("wp:wrapNone"),
+      el("wp:docPr", { id: String(id), name, descr: `Scanned page ${page.number}${text ? `: ${text}` : ""}` }),
+      el("wp:cNvGraphicFramePr", null, [el("a:graphicFrameLocks", { "xmlns:a": NS_A, noChangeAspect: "1" })]),
+      el("a:graphic", { "xmlns:a": NS_A }, [
+        el("a:graphicData", { uri: NS_PIC }, [
+          el("pic:pic", { "xmlns:pic": NS_PIC }, [
+            el("pic:nvPicPr", null, [el("pic:cNvPr", { id: String(id), name }), el("pic:cNvPicPr")]),
+            el("pic:blipFill", null, [el("a:blip", { "r:embed": rId }), el("a:stretch", null, [el("a:fillRect")])]),
+            el("pic:spPr", null, [
+              el("a:xfrm", null, [el("a:off", { x: "0", y: "0" }), el("a:ext", extent)]),
+              el("a:prstGeom", { prst: "rect" }, [el("a:avLst")]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ],
+  );
+  return el("w:p", null, [el("w:r", null, [el("w:drawing", null, [anchor])])]);
+}
+
 /**
  * Reconstruct a valid OOXML `.docx` `OpcPackage` from extracted PDF pages.
  */
-export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage {
+export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPieces?: number): OpcPackage {
   const side = (pt: number, fallback: number) => (Number.isFinite(pt) ? Math.max(36, Math.min(MAX_PAGE_PT, pt)) : fallback);
-  const pages = extracted.map((p) => ({ ...p, widthPt: side(p.widthPt, 612), heightPt: side(p.heightPt, 792) }));
+  const guard = new SizeGuard(maxTextPieces);
+  for (const p of extracted) guard.add(p.spans, 1);
+  const pages = extracted.map((p) => ({
+    ...p,
+    widthPt: side(p.widthPt, 612),
+    heightPt: side(p.heightPt, 792),
+    // The picture shows the page's text already; it becomes the picture's description.
+    spans: p.picture ? [] : p.spans,
+    pictureText: p.picture ? sanitizeXmlText(p.spans.map(spanText).join(" ")).replace(/\s+/g, " ").trim().slice(0, 500) : "",
+  }));
   const rawBodyStyle = computeBodyStyle(pages);
   const bodyStyle = { font: sanitizeFontName(rawBodyStyle.font), fontSizePt: rawBodyStyle.fontSizePt };
   const firstPage = pages[0];
@@ -1489,14 +1657,14 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
   // Relationships are written once at the end: a file can hold thousands of links.
   const relsPart = "word/_rels/document.xml.rels";
   const relsParsed = parseXml(pkg.getText(relsPart)!);
-  const linkRels: XElement[] = [];
+  const newRels: XElement[] = [];
   const linkRelCache = new Map<string, string>();
   const addExternalLink = (href: string): string => {
     let rId = linkRelCache.get(href);
     if (!rId) {
       rId = `rIdLink${linkRelCache.size + 1}`;
       linkRelCache.set(href, rId);
-      linkRels.push(el("Relationship", { Id: rId, Type: REL_TYPES.hyperlink, Target: href, TargetMode: "External" }));
+      newRels.push(el("Relationship", { Id: rId, Type: REL_TYPES.hyperlink, Target: href, TargetMode: "External" }));
     }
     return rId;
   };
@@ -1515,10 +1683,12 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
 
   const pageLines = pages.map((p) => groupSpansIntoLines(p.spans, bodyStyle.fontSizePt));
   const sizes = headingSizes(pageLines, bodyStyle.fontSizePt);
+  const budget = { segments: 0, cells: MAX_TABLE_CELLS };
   const pageReconstructions = pages.map((p, idx) => ({
     page: p,
-    ...reconstructPageBlocks(p, pageLines[idx]!, bodyStyle.fontSizePt, sizes, idx === 0),
+    ...reconstructPageBlocks(p, pageLines[idx]!, bodyStyle.fontSizePt, sizes, idx === 0, budget),
   }));
+  const words = documentWords(pageLines);
 
   // Every number must come out as it was printed, or references to a clause go
   // wrong. A numbered paragraph continues the last list if its number follows
@@ -1549,6 +1719,13 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
   for (let pIdx = 0; pIdx < pageReconstructions.length; pIdx++) {
     const { page, blocks, margins } = pageReconstructions[pIdx]!;
 
+    if (page.picture) {
+      const n = pIdx + 1;
+      pkg.setBytes(`word/media/page${n}.jpeg`, page.picture);
+      newRels.push(el("Relationship", { Id: `rIdPage${n}`, Type: REL_TYPES.image, Target: `media/page${n}.jpeg` }));
+      bodyChildren.push(buildPagePicture(`rIdPage${n}`, n, page, page.pictureText));
+    }
+
     for (let bi = 0; bi < blocks.length; bi++) {
       const blk = blocks[bi]!;
       if (blk.kind === "table") {
@@ -1569,7 +1746,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
           for (let cIdx = 0; cIdx < blk.colWidthsPt.length; cIdx++) {
             const cellLines = row[cIdx] ?? [];
             const tcPr = setProp([], el("w:tcW", { "w:w": String(ptToTwips(blk.colWidthsPt[cIdx]!)), "w:type": "dxa" }), TCPR_ORDER);
-            const cellRuns = cellLines.length ? mergeParagraphRuns(cellLines) : [];
+            const cellRuns = cellLines.length ? mergeParagraphRuns(cellLines, words) : [];
             const pChildren = cellRuns.length
               ? buildParagraphChildren(cellRuns, { font: bodyStyle.font, fontSizePt: bodyStyle.fontSizePt, isHeading: false }, addExternalLink)
               : [];
@@ -1600,10 +1777,11 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
       if (blk.spaceBeforePt > 0 && styleId === "Normal") {
         pPr = setProp(pPr, el("w:spacing", { "w:before": String(ptToTwips(blk.spaceBeforePt)), "w:after": "120" }), PPR_ORDER);
       }
-      if (!useList && (blk.leftIndentPt > 0 || blk.firstLinePt > 0)) {
+      if (!useList && (blk.leftIndentPt > 0 || blk.firstLinePt !== 0)) {
         const indAttrs: Record<string, string> = {};
         if (blk.leftIndentPt > 0) indAttrs["w:left"] = String(ptToTwips(blk.leftIndentPt));
         if (blk.firstLinePt > 0) indAttrs["w:firstLine"] = String(ptToTwips(blk.firstLinePt));
+        if (blk.firstLinePt < 0) indAttrs["w:hanging"] = String(ptToTwips(-blk.firstLinePt));
         pPr = setProp(pPr, el("w:ind", indAttrs), PPR_ORDER);
       }
       if (blk.align !== "left") {
@@ -1611,7 +1789,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
       }
 
       const isHeading = isHeadingStyle(styleId);
-      const runs = mergeParagraphRuns(blk.lines, useList ? blk.stripPrefixLen : undefined);
+      const runs = mergeParagraphRuns(blk.lines, words, useList ? blk.stripPrefixLen : undefined);
       const pContent = buildParagraphChildren(runs, { font: bodyStyle.font, fontSizePt: bodyStyle.fontSizePt, isHeading }, addExternalLink);
       const pChildren: XElement[] = [];
       if (pPr.length) pChildren.push(el("w:pPr", null, pPr));
@@ -1619,11 +1797,11 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
       bodyChildren.push(el("w:p", null, pChildren));
     }
 
-    // If the next page has a different page size or orientation, terminate the current section with w:sectPr.
+    // A page of another size or orientation needs its own section, and a picture of a page has it to itself.
     const nextRec = pageReconstructions[pIdx + 1];
-    if (nextRec && (Math.abs(nextRec.page.widthPt - page.widthPt) > 4 || Math.abs(nextRec.page.heightPt - page.heightPt) > 4)) {
+    if (nextRec && (page.picture || nextRec.page.picture || Math.abs(nextRec.page.widthPt - page.widthPt) > 4 || Math.abs(nextRec.page.heightPt - page.heightPt) > 4)) {
       const sectPr = buildSectionPr(page.widthPt, page.heightPt, margins);
-      const lastBlock = blocks.length > 0 ? bodyChildren[bodyChildren.length - 1] : undefined;
+      const lastBlock = blocks.length > 0 || page.picture ? bodyChildren[bodyChildren.length - 1] : undefined;
       const existingPPr = lastBlock && lastBlock.n === "w:p" ? child(lastBlock, "w:pPr") : undefined;
       if (lastBlock && lastBlock.n === "w:p" && !child(existingPPr, "w:sectPr")) {
         const props = existingPPr?.c?.filter((c): c is XElement => typeof c !== "string") ?? [];
@@ -1644,8 +1822,8 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
   body.c = bodyChildren;
   pkg.setText("word/document.xml", serializeXml(docParsed));
   if (lists || bulletNumId !== null) pkg.setText("word/numbering.xml", serializeXml(numParsed));
-  if (linkRels.length) {
-    relsParsed.root.c = [...(relsParsed.root.c ?? []), ...linkRels];
+  if (newRels.length) {
+    relsParsed.root.c = [...(relsParsed.root.c ?? []), ...newRels];
     pkg.setText(relsPart, serializeXml(relsParsed));
   }
   return pkg;
@@ -1658,7 +1836,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[]): OpcPackage
 /**
  * Convert a PDF buffer into a best-effort `.docx` package (Uint8Array).
  * Reconstructs paragraphs, headings, inline styles, lists, tables, safe links,
- * and section page sizes; runs OCR on scanned pages when enabled.
+ * and section page sizes. Scanned pages become pictures, or text with OCR (`ocr`).
  */
 export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): Promise<PdfImportResult> {
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -1667,12 +1845,12 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
 
   const pdftohtmlPath = opts.pdftohtmlPath ?? "pdftohtml";
   const pdftoppmPath = opts.pdftoppmPath ?? "pdftoppm";
-  const ocrMode = opts.ocr ?? "auto";
+  const ocrMode = opts.ocr ?? "off";
   const rawDpi = opts.ocrDpi ?? 200;
   const ocrDpi = Number.isFinite(rawDpi) ? Math.max(72, Math.min(600, Math.round(rawDpi))) : 200;
   const ocrMinChars = opts.ocrMinChars ?? 20;
-  const rawMaxPages = opts.maxOcrPages ?? DEFAULT_MAX_OCR_PAGES;
-  const maxOcrPages = Number.isFinite(rawMaxPages) ? Math.max(0, Math.floor(rawMaxPages)) : DEFAULT_MAX_OCR_PAGES;
+  const rawMaxPages = opts.maxScannedPages ?? DEFAULT_MAX_SCANNED_PAGES;
+  const maxScannedPages = Number.isFinite(rawMaxPages) ? Math.max(0, Math.floor(rawMaxPages)) : DEFAULT_MAX_SCANNED_PAGES;
 
   const dir = await mkdtemp(join(tmpdir(), "essman-pdfin-"));
   try {
@@ -1685,56 +1863,80 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
       { encoding: "utf8", timeout, maxBuffer: MAX_BUFFER },
     );
 
-    const pages = parsePdftohtmlXml(xml);
+    const pages = parsePdftohtmlXml(xml, opts.maxTextPieces);
     const warnings: string[] = [];
     const ocrPages: number[] = [];
 
-    if (ocrMode !== "off" && pages.length > 0) {
-      const targetPages = pages.filter((p) => {
-        if (ocrMode === "always") return true;
-        const charCount = p.spans.reduce((n, s) => n + spanText(s).replace(/\s+/g, "").length, 0);
-        return charCount < ocrMinChars;
-      });
+    const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 2).join(" ").slice(0, 300);
+    const hasText = (p: ExtractedPage) => p.spans.reduce((n, s) => n + spanText(s).replace(/\s+/g, "").length, 0) >= ocrMinChars;
+    const withoutText = pages.filter((p) => !hasText(p));
 
-      if (targetPages.length > 0) {
-        let provider = opts.ocrProvider;
-        if (!provider) {
-          const tessBin = opts.tesseractPath ?? "tesseract";
-          if (await hasBinary(tessBin, "--version")) {
-            provider = tesseractOcr({ tesseractPath: tessBin, lang: opts.ocrLang ?? "eng", timeoutMs: timeout });
-          } else if (ocrMode === "always") {
-            throw new Error(`OCR requested ("always") but no ocrProvider was supplied and "${tessBin}" was not found.`);
-          } else {
-            warnings.push(`Skipped OCR on ${targetPages.length} scanned page(s): no ocrProvider supplied and "${tessBin}" is not installed.`);
-          }
-        }
-
-        if (provider) {
-          if (targetPages.length > maxOcrPages) {
-            warnings.push(`Skipped OCR on ${targetPages.length - maxOcrPages} page(s): only the first ${maxOcrPages} are read (maxOcrPages).`);
-          }
-          for (const page of targetPages.slice(0, maxOcrPages)) {
-            try {
-              const dpi = ocrDpiFor(page, ocrDpi);
-              const png = await rasterizePagePng(pdfPath, page, dpi, pdftoppmPath, timeout);
-              const info: OcrPageInfo = { page: page.number, widthPt: page.widthPt, heightPt: page.heightPt, dpi };
-              const spans = ocrResultToSpans(await provider(png, info), info);
-              // What little text the page has is better than none.
-              if (ocrMode === "always" || spans.length) page.spans = spans;
-              ocrPages.push(page.number);
-            } catch (e) {
-              const reason = (e instanceof Error ? e.message : String(e)).split("\n").slice(0, 2).join(" ").slice(0, 300);
-              if (ocrMode === "always") throw new Error(`OCR failed on page ${page.number}: ${reason}`, { cause: e });
-              // One unreadable scan must not cost the pages that could be read.
-              warnings.push(`OCR failed on page ${page.number}: ${reason}`);
-            }
-          }
+    // 1. OCR, if the caller asked for it.
+    const read = new Set<ExtractedPage>();
+    const targets = ocrMode === "always" ? pages : ocrMode === "auto" ? withoutText : [];
+    let provider = opts.ocrProvider;
+    if (targets.length && !provider) {
+      const tessBin = opts.tesseractPath ?? "tesseract";
+      if (await hasBinary(tessBin, "--version")) {
+        provider = tesseractOcr({ tesseractPath: tessBin, lang: opts.ocrLang ?? "eng", timeoutMs: timeout });
+      } else if (ocrMode === "always") {
+        throw new Error(`OCR requested ("always") but no ocrProvider was supplied and "${tessBin}" was not found.`);
+      } else {
+        warnings.push(`Skipped OCR on ${targets.length} page(s) without text: no ocrProvider supplied and "${tessBin}" is not installed.`);
+      }
+    }
+    if (provider) {
+      if (targets.length > maxScannedPages) {
+        warnings.push(`Skipped OCR on ${targets.length - maxScannedPages} page(s): only the first ${maxScannedPages} are read (maxScannedPages).`);
+      }
+      for (const page of targets.slice(0, maxScannedPages)) {
+        try {
+          const dpi = dpiFor(page, ocrDpi, MAX_OCR_PIXELS);
+          const png = await rasterizePage(pdfPath, page, dpi, "png", pdftoppmPath, timeout);
+          const info: OcrPageInfo = { page: page.number, widthPt: page.widthPt, heightPt: page.heightPt, dpi };
+          const spans = ocrResultToSpans(await provider(png, info), info);
+          // What little text the page has is better than none.
+          if (spans.some((s) => spanText(s).trim())) read.add(page);
+          if (ocrMode === "always" || read.has(page)) page.spans = spans;
+          ocrPages.push(page.number);
+        } catch (e) {
+          if (ocrMode === "always") throw new Error(`OCR failed on page ${page.number}: ${reasonOf(e)}`, { cause: e });
+          // One unreadable scan must not cost the pages that could be read.
+          warnings.push(`OCR failed on page ${page.number}: ${reasonOf(e)}`);
         }
       }
     }
 
-    const pkg = reconstructDocxFromPages(pages);
-    return { docx: pkg.toZip(), pages: pages.length, ocrPages, warnings };
+    // 2. Scans that are still without text are shown as they are.
+    const picturePages: number[] = [];
+    const unread = ocrMode === "always" ? [] : withoutText.filter((p) => !read.has(p));
+    if (unread.length) {
+      let scans: ExtractedPage[] = [];
+      try {
+        const { stdout } = await execFileAsync(opts.pdfimagesPath ?? "pdfimages", ["-list", "--", pdfPath], { encoding: "utf8", timeout, maxBuffer: MAX_BUFFER });
+        const imagePages = parseImagePages(stdout, unread);
+        scans = unread.filter((p) => imagePages.has(p.number));
+      } catch (e) {
+        warnings.push(`Pages without text were not checked for scans: ${reasonOf(e)}`);
+      }
+      let bytes = 0;
+      for (const page of scans) {
+        if (picturePages.length >= maxScannedPages || bytes > MAX_SCAN_BYTES) {
+          warnings.push(`Left out ${scans.length - scans.indexOf(page)} scanned page(s) from page ${page.number} on: too many or too large (maxScannedPages).`);
+          break;
+        }
+        try {
+          page.picture = await rasterizePage(pdfPath, page, dpiFor(page, SCAN_DPI, MAX_SCAN_PIXELS), "jpeg", pdftoppmPath, timeout);
+          bytes += page.picture.length;
+          picturePages.push(page.number);
+        } catch (e) {
+          warnings.push(`Scanned page ${page.number} was left out: ${reasonOf(e)}`);
+        }
+      }
+    }
+
+    const pkg = reconstructDocxFromPages(pages, opts.maxTextPieces);
+    return { docx: pkg.toZip(), pages: pages.length, ocrPages, picturePages, warnings };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1747,5 +1949,5 @@ export async function pdfToDocx(pdf: Uint8Array, opts: PdfImportOptions = {}): P
 export async function importPdf(pdf: Uint8Array, opts: PdfImportOptions = {}): Promise<ImportedPdfDocument> {
   const result = await pdfToDocx(pdf, opts);
   const doc = importDocx(result.docx);
-  return { ...doc, pages: result.pages, ocrPages: result.ocrPages, warnings: result.warnings };
+  return { ...doc, pages: result.pages, ocrPages: result.ocrPages, picturePages: result.picturePages, warnings: result.warnings };
 }
