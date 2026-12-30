@@ -26,7 +26,7 @@ const CSS = `
 .essman-toolbar select{height:28px;border:1px solid #dadce0;border-radius:4px;background:#fff;font:inherit;padding:0 4px}
 .essman-toolbar input[type=color]{width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer}
 .essman-toolbar .sw{display:inline-block;width:12px;height:12px;border:1px solid #888;vertical-align:middle}
-.essman-toolbar .essman-toolbar-link,.essman-toolbar .essman-toolbar-card{position:absolute;top:calc(100% + 4px);left:0;z-index:1000;box-sizing:border-box;width:min(320px,calc(100vw - 16px));padding:4px;border:1px solid #dadce0;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.2)}
+.essman-toolbar .essman-toolbar-link,.essman-toolbar .essman-toolbar-card{position:absolute;top:calc(100% + 4px);left:0;z-index:1000;box-sizing:border-box;width:min(320px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;padding:4px;border:1px solid #dadce0;border-radius:8px;background:#fff;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 `;
 
 let cssInjected = false;
@@ -119,12 +119,26 @@ function useToolbarCard(
       const bar = (card.offsetParent ?? card.parentElement)?.getBoundingClientRect();
       if (!bar) return;
       const margin = 8;
-      const room = doc.documentElement.clientWidth - margin - card.getBoundingClientRect().width;
-      card.style.left = `${Math.max(margin, Math.min(btn.getBoundingClientRect().left, room)) - bar.left}px`;
+      const vw = doc.documentElement.clientWidth;
+      const vh = doc.documentElement.clientHeight;
+      const maxHeight = `${Math.max(0, vh - margin * 2)}px`;
+      if (card.style.maxHeight !== maxHeight) card.style.maxHeight = maxHeight;
+      const rect = card.getBoundingClientRect();
+      const roomX = vw - margin - rect.width;
+      const left = `${Math.max(margin, Math.min(btn.getBoundingClientRect().left, roomX)) - bar.left}px`;
+      if (card.style.left !== left) card.style.left = left;
+      const roomY = vh - margin - rect.height;
+      const top = `${Math.max(margin, Math.min(bar.bottom + 4, roomY)) - bar.top}px`;
+      if (card.style.top !== top) card.style.top = top;
     };
     place();
     win.addEventListener("resize", place);
-    return () => win.removeEventListener("resize", place);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    observer?.observe(card);
+    return () => {
+      win.removeEventListener("resize", place);
+      observer?.disconnect();
+    };
   }, [open, cardRef, btnRef]);
 
   useEffect(() => {

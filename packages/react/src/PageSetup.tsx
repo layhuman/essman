@@ -193,6 +193,35 @@ export function setOrientation(state: PageSetupState, next: "portrait" | "landsc
   };
 }
 
+/**
+ * When both size fields hold valid numbers that imply the other orientation,
+ * switch the orientation button and turn the margins while keeping the typed
+ * sides as they are.
+ */
+export function syncOrientationToSize(state: PageSetupState): PageSetupState {
+  const w = state.exact.widthPt ?? parseInches(state.width);
+  const h = state.exact.heightPt ?? parseInches(state.height);
+  if (w === null || h === null || w === h) return state;
+  const implied: "portrait" | "landscape" = w > h ? "landscape" : "portrait";
+  if (implied === state.orientation) return state;
+  const turned = setOrientation(state, implied);
+  return {
+    ...turned,
+    width: state.width,
+    height: state.height,
+    exact: {
+      ...turned.exact,
+      widthPt: state.exact.widthPt,
+      heightPt: state.exact.heightPt,
+    },
+    dirty: {
+      ...turned.dirty,
+      width: state.dirty.width,
+      height: state.dirty.height,
+    },
+  };
+}
+
 /** Return the next state when the user chooses a paper size preset. */
 export function selectPaperSize(state: PageSetupState, preset: PaperSizeKey): PageSetupState {
   if (preset === "custom") return { ...state, paperSize: "custom", error: null, invalidField: null };
@@ -252,7 +281,8 @@ const CSS = `
 .essman-page-setup .ps-orient{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .essman-page-setup .ps-orient button{width:100%;border:1px solid #dadce0}
 .essman-page-setup .ps-orient button[aria-pressed="true"]{background:#d3e3fd;border-color:#a8c7fa}
-.essman-page-setup .ps-actions{display:flex;justify-content:flex-end;gap:6px;padding-top:2px}
+.essman-page-setup .ps-footer{position:sticky;bottom:-4px;display:flex;flex-direction:column;gap:6px;margin:0 -8px -8px;padding:6px 8px 8px;background:#fff;border-top:1px solid #e8eaed}
+.essman-page-setup .ps-actions{display:flex;justify-content:flex-end;gap:6px}
 .essman-page-setup .ps-actions button{border:1px solid #dadce0;padding:0 12px}
 .essman-page-setup .ps-actions button[type=submit]{background:#1a73e8;border-color:#1a73e8;color:#fff}
 .essman-page-setup .ps-actions button[type=submit]:hover{background:#1765cc}
@@ -339,24 +369,26 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const next = syncOrientationToSize(state);
+    if (next !== state) onChange(next);
     const change: Partial<PageSetup> = {};
-    if (state.orientation !== state.initial.orientation) {
-      change.orientation = state.orientation;
+    if (next.orientation !== next.initial.orientation) {
+      change.orientation = next.orientation;
     }
 
     const fields: (keyof PageSetupState["dirty"])[] = ["width", "height", "marginTop", "marginRight", "marginBottom", "marginLeft"];
     for (const field of fields) {
-      if (!state.dirty[field]) continue;
+      if (!next.dirty[field]) continue;
       const exactKey = EXACT_KEYS[field];
-      const exact = state.exact[exactKey];
+      const exact = next.exact[exactKey];
       if (exact !== undefined) {
         change[exactKey] = exact;
         continue;
       }
-      const parsed = parseInches(state[field]);
+      const parsed = parseInches(next[field]);
       if (parsed === null) {
         onChange({
-          ...state,
+          ...next,
           error: `Enter a valid number in inches for ${FIELD_NAMES[field]}.`,
           invalidField: field,
         });
@@ -370,9 +402,9 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
       return;
     }
 
-        const target = multiSection && state.scope === "section" ? currentSectionIndex(editor) : "all";
+    const target = multiSection && next.scope === "section" ? currentSectionIndex(editor) : "all";
     if (editor.setPageSetup(change, target)) onDone();
-    else onChange({ ...state, error: PAGE_SETUP_REFUSED, invalidField: null });
+    else onChange({ ...next, error: PAGE_SETUP_REFUSED, invalidField: null });
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLFormElement>) => {
@@ -407,6 +439,7 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
             aria-invalid={state.invalidField === "width" ? true : undefined}
             value={state.width}
             onChange={(e) => updateDimension("width", e.target.value)}
+            onBlur={() => onChange(syncOrientationToSize(state))}
           />
         </div>
         <div className="ps-row">
@@ -418,6 +451,7 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
             aria-invalid={state.invalidField === "height" ? true : undefined}
             value={state.height}
             onChange={(e) => updateDimension("height", e.target.value)}
+            onBlur={() => onChange(syncOrientationToSize(state))}
           />
         </div>
       </div>
@@ -511,10 +545,12 @@ export function PageSetupPanel({ editor, state, multiSection, onChange, onDone, 
           </select>
         </div>
       )}
-      {state.error && <p role="alert" className="ps-error">{state.error}</p>}
-      <div className="ps-actions">
-        <button type="button" onClick={onCancel}>Cancel</button>
-        <button type="submit">Apply</button>
+      <div className="ps-footer">
+        {state.error && <p role="alert" className="ps-error">{state.error}</p>}
+        <div className="ps-actions">
+          <button type="button" onClick={onCancel}>Cancel</button>
+          <button type="submit">Apply</button>
+        </div>
       </div>
     </form>
   );

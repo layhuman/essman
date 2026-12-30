@@ -11,6 +11,7 @@ import {
   PAGE_SETUP_REFUSED,
   parseInches,
   setOrientation,
+  syncOrientationToSize,
 } from "../src/PageSetup.js";
 
 const chromium = findChromium();
@@ -79,6 +80,41 @@ describe("PageSetup helpers", () => {
     expect(back.width).toBe("8.50");
     expect(back.height).toBe("11.00");
     expect([back.marginTop, back.marginRight, back.marginBottom, back.marginLeft]).toEqual(["0.50", "0.75", "1.00", "1.50"]);
+  });
+
+  it("syncs orientation and turns margins when typed sides imply the other way round", () => {
+    const start = createPageSetupState({
+      widthPt: 612,
+      heightPt: 792,
+      orientation: "portrait",
+      marginTopPt: 36,
+      marginRightPt: 54,
+      marginBottomPt: 72,
+      marginLeftPt: 108,
+    });
+    const wide = syncOrientationToSize({
+      ...start,
+      width: "11",
+      height: "8.5",
+      exact: {},
+      dirty: { ...start.dirty, width: true, height: true },
+    });
+    expect(wide.orientation).toBe("landscape");
+    expect(wide.width).toBe("11");
+    expect(wide.height).toBe("8.5");
+    expect([wide.marginTop, wide.marginRight, wide.marginBottom, wide.marginLeft]).toEqual(["1.50", "0.50", "0.75", "1.00"]);
+    expect(wide.dirty.width).toBe(true);
+    expect(wide.dirty.height).toBe(true);
+
+    // Square sides keep the current orientation.
+    const sqInput = {
+      ...wide,
+      width: "8",
+      height: "8",
+    };
+    const square = syncOrientationToSize(sqInput);
+    expect(square).toBe(sqInput);
+    expect(square.orientation).toBe("landscape");
   });
 });
 
@@ -421,26 +457,84 @@ describe.skipIf(!chromium)("toolbar page setup panel (Chromium)", () => {
     expect(await pageSetupButton().isDisabled()).toBe(false);
   }, 30_000);
 
-  it("stays inside the window with no extra sideways scroll at 360, 768 and 1280 px", async () => {
+  it("syncs orientation and turns margins when typed sides contradict the pressed button", async () => {
+    await mount({ body: TWO_SECTIONS });
+    await placeCursorIn("First");
+    await pageSetupButton().click();
+    await form().getByRole("button", { name: "Landscape" }).click();
+    await form().getByLabel("Width (in)").fill("7");
+    await form().getByLabel("Height (in)").fill("8.5");
+    // Leaving the size field turns the button and margins back to portrait, keeping 7 x 8.5.
+    await form().getByLabel("Height (in)").blur();
+    expect(await panelInfo()).toMatchObject({
+      portraitPressed: "true",
+      landscapePressed: "false",
+      width: "7",
+      height: "8.5",
+      top: "0.50",
+      right: "0.75",
+      bottom: "1.00",
+      left: "1.50",
+    });
+    await form().getByLabel("Apply to").selectOption("section");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    const s0 = await pageSetup(0);
+    expect(s0.orientation).toBe("portrait");
+    expect(s0.widthPt).toBeCloseTo(504, 0.5);
+    expect(s0.heightPt).toBeCloseTo(612, 0.5);
+
+    // Typing landscape sides on a portrait page and applying directly turns it landscape.
+    await pageSetupButton().click();
+    await form().getByLabel("Width (in)").fill("11");
+    await form().getByLabel("Height (in)").fill("8.5");
+    await form().getByLabel("Apply to").selectOption("section");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    const s0After = await pageSetup(0);
+    expect(s0After.orientation).toBe("landscape");
+    expect(s0After.widthPt).toBeCloseTo(792, 0.5);
+    expect(s0After.heightPt).toBeCloseTo(612, 0.5);
+  }, 30_000);
+
+  it("stays inside the window with no extra sideways scroll at 360x640, 768x1024 and 1280x800", async () => {
     await mount({ body: TWO_SECTIONS, width: 1280, height: 800 });
-    const widths = [1280, 768, 360];
+    const viewports = [
+      { width: 1280, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 360, height: 640 },
+    ];
     const sidewaysScroll = () =>
       page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    const closed: Record<number, number> = {};
-    for (const width of widths) {
-      await page.setViewportSize({ width, height: 800 });
-      closed[width] = await sidewaysScroll();
+    const closed: Record<string, number> = {};
+    for (const vp of viewports) {
+      await page.setViewportSize(vp);
+      closed[`${vp.width}x${vp.height}`] = await sidewaysScroll();
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     await pageSetupButton().click();
-    for (const width of widths) {
-      await page.setViewportSize({ width, height: 800 });
+    // Trigger the error message so the card is at its tallest.
+    await form().getByLabel("Width (in)").fill("0.20");
+    await form().getByRole("button", { name: "Apply" }).click();
+    for (const vp of viewports) {
+      const key = `${vp.width}x${vp.height}`;
+      await page.setViewportSize(vp);
       await page.waitForTimeout(150);
       const info = await panelInfo();
-      expect(info, String(width)).not.toBeNull();
-      expect(info.rect.left, `${width}: left`).toBeGreaterThanOrEqual(0);
-      expect(info.rect.right, `${width}: right`).toBeLessThanOrEqual(width);
-      expect(await sidewaysScroll(), `${width}: scroll`).toBe(closed[width]);
+      expect(info, key).not.toBeNull();
+      expect(info.error, `${key}: error shown`).toBe(PAGE_SETUP_REFUSED);
+      expect(info.rect.left, `${key}: left`).toBeGreaterThanOrEqual(0);
+      expect(info.rect.right, `${key}: right`).toBeLessThanOrEqual(vp.width);
+      expect(info.rect.top, `${key}: top`).toBeGreaterThanOrEqual(0);
+      expect(info.rect.bottom, `${key}: bottom`).toBeLessThanOrEqual(vp.height);
+      expect(await sidewaysScroll(), `${key}: scroll`).toBe(closed[key]);
+      const footer = await page.evaluate(() => {
+        const form = document.querySelector("form.essman-page-setup")!;
+        const f = form.querySelector(".ps-footer")!.getBoundingClientRect();
+        return { top: f.top, bottom: f.bottom };
+      });
+      expect(footer.top, `${key}: footer top`).toBeGreaterThanOrEqual(0);
+      expect(footer.bottom, `${key}: footer bottom`).toBeLessThanOrEqual(vp.height);
     }
   }, 30_000);
 });
