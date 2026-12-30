@@ -334,3 +334,91 @@ export function boxesOverlap(a: Rect, b: Rect, pad = 0): boolean {
     a.top + a.height > b.top + pad
   );
 }
+
+/** Clip a rectangle to the page bounds `[0, pageWidthPt] x [0, pageHeightPt]`. */
+export function clipRectToPage(rect: Rect, pageWidthPt: number, pageHeightPt: number): Rect | null {
+  const left = Math.max(0, rect.left);
+  const top = Math.max(0, rect.top);
+  const right = Math.min(pageWidthPt, rect.left + rect.width);
+  const bottom = Math.min(pageHeightPt, rect.top + rect.height);
+  if (right - left < 1 || bottom - top < 1) return null;
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+export interface TextBox extends Rect {
+  bottom: number;
+  chars: number;
+}
+
+/**
+ * Fraction (0..1) of a page's non-whitespace characters whose box overlaps
+ * at least one picture box. Uses a fixed 256x256 difference-array + integral
+ * image so it runs in O(S + P) time without comparing every span to every picture.
+ */
+export function textShareOnPictures(
+  textBoxes: readonly TextBox[],
+  pictures: readonly Rect[],
+  pageWidthPt: number,
+  pageHeightPt: number,
+): number {
+  if (!textBoxes.length || !pictures.length || !(pageWidthPt > 0) || !(pageHeightPt > 0)) return 0;
+  let totalChars = 0;
+  for (const tb of textBoxes) totalChars += tb.chars;
+  if (totalChars <= 0) return 0;
+
+  const GRID = 256;
+  const stride = GRID + 1;
+  const grid = new Int32Array(stride * stride);
+  const toX = (pt: number) => (pt / pageWidthPt) * GRID;
+  const toY = (pt: number) => (pt / pageHeightPt) * GRID;
+  const clamp = (v: number) => Math.max(0, Math.min(GRID, v));
+
+  for (const pic of pictures) {
+    const l = pic.left + 1;
+    const r = pic.left + pic.width - 1;
+    const t = pic.top + 1;
+    const b = pic.top + pic.height - 1;
+    if (r <= l || b <= t) continue;
+    const x0 = clamp(Math.floor(toX(l)));
+    const x1 = clamp(Math.ceil(toX(r)));
+    const y0 = clamp(Math.floor(toY(t)));
+    const y1 = clamp(Math.ceil(toY(b)));
+    if (x1 <= x0 || y1 <= y0) continue;
+    grid[y0 * stride + x0]! += 1;
+    grid[y0 * stride + x1]! -= 1;
+    grid[y1 * stride + x0]! -= 1;
+    grid[y1 * stride + x1]! += 1;
+  }
+
+  // Convert difference array to binary occupancy in place, then build prefix sum in `pref`.
+  const pref = new Int32Array(stride * stride);
+  for (let y = 0; y < GRID; y++) {
+    let rowDiff = 0;
+    let rowPref = 0;
+    const rowOff = y * stride;
+    const nextOff = (y + 1) * stride;
+    for (let x = 0; x < GRID; x++) {
+      rowDiff += grid[rowOff + x]!;
+      const val = rowDiff + (y > 0 ? grid[rowOff - stride + x]! : 0);
+      grid[rowOff + x] = val;
+      if (val > 0) rowPref += 1;
+      pref[nextOff + x + 1] = pref[rowOff + x + 1]! + rowPref;
+    }
+  }
+
+  let onPic = 0;
+  for (const tb of textBoxes) {
+    if (tb.chars <= 0) continue;
+    const padX = Math.min(1, tb.width * 0.25);
+    const padY = Math.min(1, tb.height * 0.25);
+    let x0 = clamp(Math.floor(toX(tb.left + padX)));
+    let x1 = clamp(Math.ceil(toX(tb.left + tb.width - padX)));
+    let y0 = clamp(Math.floor(toY(tb.top + padY)));
+    let y1 = clamp(Math.ceil(toY(tb.top + tb.height - padY)));
+    if (x1 <= x0) { x0 = Math.min(GRID - 1, x0); x1 = x0 + 1; }
+    if (y1 <= y0) { y0 = Math.min(GRID - 1, y0); y1 = y0 + 1; }
+    const sum = pref[y1 * stride + x1]! - pref[y0 * stride + x1]! - pref[y1 * stride + x0]! + pref[y0 * stride + x0]!;
+    if (sum > 0) onPic += tb.chars;
+  }
+  return onPic / totalChars;
+}

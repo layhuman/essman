@@ -18,7 +18,8 @@ import {
 import { NumberingTracker, OpcPackage, attr, child, elements, parseXml, type XElement } from "@essman/ooxml";
 import { importDocx, exportDocx, loadContext } from "@essman/docx";
 import { legalAgreementDocx } from "../fixtures/samples.js";
-import { findChromium } from "./browser/harness.js";
+import { findChromium, launch as launchBrowser, openPage } from "./browser/harness.js";
+import { pdfToDocxWithLimits } from "../packages/pdf/src/import.js";
 
 const chromium = findChromium();
 
@@ -998,14 +999,103 @@ describe("PDF import unit helpers", () => {
     expect([...again.pkg.parts.keys()].filter((n) => n.startsWith("word/media/"))).toHaveLength(1);
     expect(again.doc.textContent).toContain("First paragraph after letterhead.");
     expect(again.doc.textContent).toContain("Second paragraph after picture.");
-    // Measure in Chromium: no picture overlaps any text.
+    // Measure in Chromium: no inline picture overlaps any text line, and
+    // floating pictures sit within 6 pt of their text (even with spaceBeforePt).
     if (chromium) {
-      const renderer = await PdfRenderer.launch({ executablePath: chromium });
+      const browser = await launchBrowser();
       try {
-        const rendered = await renderer.render(exportDocx(res));
-        expect(rendered.pages).toBe(1);
+        const page = await openPage(browser);
+        const measure = async (docxBytes: Uint8Array) =>
+          page.evaluate(async (b64) => {
+            const { EssmanEditor, importDocx } = (window as unknown as {
+              essman: {
+                EssmanEditor: new (mount: HTMLElement, opts: Record<string, unknown>) => {
+                  view: { dom: HTMLElement };
+                  layoutSettled: () => Promise<void>;
+                  destroy: () => void;
+                };
+                importDocx: (bytes: Uint8Array) => unknown;
+              };
+            }).essman;
+            const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const doc = importDocx(bin);
+            const mount = document.getElementById("m")!;
+            mount.innerHTML = "";
+            const editor = new EssmanEditor(mount, { document: doc, editable: false });
+            await editor.layoutSettled();
+            const pm = editor.view.dom;
+            const imgs = [...pm.querySelectorAll("img")]
+              .filter((img) => img.getAttribute("src")?.startsWith("blob:") || img.getAttribute("src")?.startsWith("data:"))
+              .map((img) => {
+                const r = img.getBoundingClientRect();
+                const isAnchor = Boolean(img.closest(".essman-anchor"));
+                return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, isAnchor };
+              })
+              .filter((r) => r.width > 0 && r.height > 0);
+            const lines: { text: string; left: number; top: number; right: number; bottom: number }[] = [];
+            for (const p of pm.querySelectorAll("p")) {
+              const text = (p.textContent ?? "").trim();
+              if (!text) continue;
+              const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+              const range = document.createRange();
+              let node: Node | null;
+              while ((node = walker.nextNode())) {
+                if (!(node.textContent ?? "").trim()) continue;
+                range.selectNodeContents(node);
+                for (const r of range.getClientRects()) {
+                  if (r.width > 0 && r.height > 0) lines.push({ text, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+                }
+              }
+            }
+            editor.destroy();
+            return { imgs, lines };
+          }, Buffer.from(docxBytes).toString("base64"));
+
+        const inlineRes = await measure(exportDocx(res));
+        expect(inlineRes.imgs).toHaveLength(3);
+        expect(inlineRes.lines.length).toBeGreaterThanOrEqual(2);
+        for (const img of inlineRes.imgs) {
+          for (const ln of inlineRes.lines) {
+            const overlaps =
+              img.left < ln.right - 0.5 &&
+              img.right > ln.left + 0.5 &&
+              img.top < ln.bottom - 0.5 &&
+              img.bottom > ln.top + 0.5;
+            expect(overlaps, `inline picture overlapped "${ln.text}"`).toBe(false);
+          }
+        }
+
+        // Floating picture beside text with spaceBeforePt on the paragraph.
+        const floatPkg = reconstructDocxFromPages([
+          {
+            number: 1,
+            widthPt: 612,
+            heightPt: 792,
+            spans: [
+              line(72, "First line above gap."),
+              line(120, "Second line with picture beside it."),
+            ],
+            pictures: [
+              {
+                top: 120,
+                left: 300,
+                width: 60,
+                height: 12,
+                data: res.pkg.getBytes([...res.pkg.parts.keys()].find((k) => k.startsWith("word/media/"))!)!,
+                format: "png",
+              },
+            ],
+          },
+        ]);
+        const floatRes = await measure(floatPkg.toZip());
+        const floatingImg = floatRes.imgs.find((i) => i.isAnchor);
+        const secondLine = floatRes.lines.find((l) => l.text.includes("Second line"));
+        expect(floatingImg).toBeDefined();
+        expect(secondLine).toBeDefined();
+        const ptDiff = (Math.abs(floatingImg!.top - secondLine!.top) * 72) / 96;
+        expect(ptDiff).toBeLessThanOrEqual(6);
       } finally {
-        await renderer.close();
+        await browser.close();
       }
     }
   }, 60_000);
@@ -1103,8 +1193,8 @@ describe("PDF import unit helpers", () => {
 
   it.skipIf(!hasPdftotext())("renders mirrored, stencil, stamp annotation and form XObject pictures", async () => {
     const content = [
-      // Mirrored image (negative x scale)
-      "q -60 0 0 40 132 700 cm /I Do Q",
+      // Mirrored left-red / right-blue image (negative x scale swaps left and right)
+      "q -60 0 0 40 132 700 cm /LR Do Q",
       // Stencil mask (red fill colour)
       "q 1 0 0 rg 50 0 0 40 180 700 cm /S Do Q",
       // Form XObject containing an image
@@ -1114,18 +1204,18 @@ describe("PDF import unit helpers", () => {
     const pdf = buildRawPdf([
       "<</Type/Catalog/Pages 2 0 R>>",
       "<</Type/Pages/Kids[8 0 R]/Count 1>>",
-      // 3: Normal image
-      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "FF0000 00FF00 0000FF FFFF00>"),
-      // 4: Stencil image (1-bit ImageMask)
-      pdfStreamObj("/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2/BitsPerComponent 1/Filter/ASCIIHexDecode", "90>"),
-      // 5: Form XObject drawing /I at 40x40
-      pdfStreamObj("/Type/XObject/Subtype/Form/BBox[0 0 40 40]/Resources<</XObject<</I 3 0 R>>>>", "q 40 0 0 40 0 0 cm /I Do Q"),
+      // 3: 2x1 left=red (FF0000), right=blue (0000FF)
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "FF0000 0000FF>"),
+      // 4: Stencil image (1-bit ImageMask: solid black row in top half, transparent bottom)
+      pdfStreamObj("/Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 2/BitsPerComponent 1/Filter/ASCIIHexDecode", "00 FF>"),
+      // 5: Form XObject drawing /LR at 40x40
+      pdfStreamObj("/Type/XObject/Subtype/Form/BBox[0 0 40 40]/Resources<</XObject<</LR 3 0 R>>>>", "q 40 0 0 40 0 0 cm /LR Do Q"),
       // 6: Stamp annotation appearance stream
-      pdfStreamObj("/Type/XObject/Subtype/Form/BBox[0 0 60 30]/Resources<</XObject<</I 3 0 R>>>>", "q 60 0 0 30 0 0 cm /I Do Q"),
+      pdfStreamObj("/Type/XObject/Subtype/Form/BBox[0 0 60 30]/Resources<</XObject<</LR 3 0 R>>>>", "q 60 0 0 30 0 0 cm /LR Do Q"),
       // 7: Font
       "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
       // 8: Page with stamp annotation
-      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 9 0 R/Annots[<</Type/Annot/Subtype/Stamp/Rect[360 700 420 730]/AP<</N 6 0 R>>>>]/Resources<</XObject<</I 3 0 R/S 4 0 R/Fm 5 0 R>>/Font<</F 7 0 R>>>>>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 9 0 R/Annots[<</Type/Annot/Subtype/Stamp/Rect[360 700 420 730]/AP<</N 6 0 R>>>>]/Resources<</XObject<</LR 3 0 R/S 4 0 R/Fm 5 0 R>>/Font<</F 7 0 R>>>>>>",
       pdfStreamObj("", content),
     ]);
     const res = await importPdf(pdf);
@@ -1133,6 +1223,216 @@ describe("PDF import unit helpers", () => {
     const xml = res.pkg.getText("word/document.xml")!;
     // All 4 pictures kept (mirrored, stencil, form XObject, stamp annotation).
     expect(xml.match(/<w:drawing\b/g)).toHaveLength(4);
+
+    // Check actual rendered pixels by matching each drawing's wp:extent size.
+    const relsXml = res.pkg.getText("word/_rels/document.xml.rels")!;
+    const relMap = new Map<string, string>();
+    for (const m of relsXml.matchAll(/Id="(rIdImg\d+)"[^>]*Target="([^"]+)"/g)) relMap.set(m[1]!, `word/${m[2]!}`);
+    const drawings = [...xml.matchAll(/<w:drawing>[\s\S]*?<\/w:drawing>/g)].map((m) => m[0]);
+    const findBySizePt = (wPt: number, hPt: number) => {
+      const targetCx = String(Math.round(wPt * 12700));
+      const targetCy = String(Math.round(hPt * 12700));
+      const d = drawings.find((s) => s.includes(`cx="${targetCx}"`) && s.includes(`cy="${targetCy}"`));
+      expect(d, `drawing with size ${wPt}x${hPt}pt`).toBeDefined();
+      const rId = /r:embed="(rIdImg\d+)"/.exec(d!)![1]!;
+      return readPngBasic(res.pkg.getBytes(relMap.get(rId)!)!);
+    };
+    const pxAt = (png: ReturnType<typeof readPngBasic>, x: number, y: number) => {
+      const bpp = png.colorType === 6 ? 4 : 3;
+      const off = (y * png.width + x) * bpp;
+      return [png.pixels[off]!, png.pixels[off + 1]!, png.pixels[off + 2]!];
+    };
+
+    const mirroredPng = findBySizePt(60, 40);
+    const midY = Math.floor(mirroredPng.height / 2);
+    const [lr, , lb] = pxAt(mirroredPng, Math.floor(mirroredPng.width * 0.25), midY);
+    const [rr, , rb] = pxAt(mirroredPng, Math.floor(mirroredPng.width * 0.75), midY);
+    expect(lb).toBeGreaterThan(200);
+    expect(lr).toBeLessThan(50);
+    expect(rr).toBeGreaterThan(200);
+    expect(rb).toBeLessThan(50);
+
+    const stencilPng = findBySizePt(50, 40);
+    const [sr, sg, sb] = pxAt(stencilPng, Math.floor(stencilPng.width / 2), Math.floor(stencilPng.height * 0.25));
+    expect(sr).toBeGreaterThan(200);
+    expect(sg).toBeLessThan(50);
+    expect(sb).toBeLessThan(50);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("renders mirrored pictures correctly with /CropBox and /Rotate 90, and clips off-page boxes without stretching", async () => {
+    const lrStream = pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "FF0000 0000FF>");
+    // 1. Page with /CropBox [50 50 500 700] and mirrored picture.
+    const cropPdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      lrStream,
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/CropBox[50 50 500 700]/Contents 6 0 R/Resources<</XObject<</LR 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", "q -60 0 0 40 160 600 cm /LR Do Q\nBT /F 12 Tf 100 500 Td (Cropped page text.) Tj ET"),
+    ]);
+    const cropRes = await importPdf(cropPdf);
+    expect(cropRes.warnings).toEqual([]);
+    const cropMedia = [...cropRes.pkg.parts.keys()].filter((k) => k.startsWith("word/media/"));
+    expect(cropMedia).toHaveLength(1);
+    const cropPng = readPngBasic(cropRes.pkg.getBytes(cropMedia[0]!)!);
+    const cOffL = (Math.floor(cropPng.height / 2) * cropPng.width + Math.floor(cropPng.width * 0.25)) * 3;
+    const cOffR = (Math.floor(cropPng.height / 2) * cropPng.width + Math.floor(cropPng.width * 0.75)) * 3;
+    expect(cropPng.pixels[cOffL + 2]).toBeGreaterThan(200); // blue on left after mirror
+    expect(cropPng.pixels[cOffR]).toBeGreaterThan(200); // red on right after mirror
+
+    // 2. Page with /Rotate 90.
+    const rotPdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      lrStream,
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Rotate 90/Contents 6 0 R/Resources<</XObject<</LR 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", "q 60 0 0 40 120 500 cm /LR Do Q\nBT /F 12 Tf 120 400 Td (Rotated page text.) Tj ET"),
+    ]);
+    const rotRes = await importPdf(rotPdf);
+    expect(rotRes.warnings).toEqual([]);
+    const rotMedia = [...rotRes.pkg.parts.keys()].filter((k) => k.startsWith("word/media/"));
+    expect(rotMedia).toHaveLength(1);
+    const rotPng = readPngBasic(rotRes.pkg.getBytes(rotMedia[0]!)!);
+    // Must contain non-white colored pixels from the image.
+    let colored = 0;
+    for (let k = 0; k < rotPng.pixels.length; k += 3) {
+      if (rotPng.pixels[k]! < 240 || rotPng.pixels[k + 1]! < 240 || rotPng.pixels[k + 2]! < 240) colored++;
+    }
+    expect(colored).toBeGreaterThan(0);
+
+    // 3. Mirrored picture extending 30pt past left edge: clipped width ~50pt (not 80pt).
+    const clipPdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      lrStream,
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</LR 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", "q -80 0 0 40 50 700 cm /LR Do Q\nBT /F 12 Tf 72 640 Td (Edge clipped text.) Tj ET"),
+    ]);
+    const clipRes = await importPdf(clipPdf);
+    expect(clipRes.warnings).toEqual([]);
+    const clipXml = clipRes.pkg.getText("word/document.xml")!;
+    const cx = Number(/<wp:extent cx="(\d+)"/.exec(clipXml)![1]) / 12700;
+    expect(Math.abs(cx - 50)).toBeLessThan(2);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps side-by-side pictures without text in one paragraph (tallest inline, others floating)", async () => {
+    const content = [
+      "q 80 0 0 60 72 680 cm /I Do Q",
+      "q 80 0 0 30 200 695 cm /I Do Q",
+      "BT /F 12 Tf 72 620 Td (Paragraph below pair.) Tj ET",
+    ].join("\n");
+    const pdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "FF0000 00FF00 0000FF FFFF00>"),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", content),
+    ]);
+    const res = await importPdf(pdf);
+    expect(res.warnings).toEqual([]);
+    const xml = res.pkg.getText("word/document.xml")!;
+    expect(xml.match(/<wp:inline\b/g)).toHaveLength(1);
+    expect(xml.match(/<wp:anchor\b/g)).toHaveLength(1);
+    // Both drawings share the same w:p element.
+    const paragraphs = [...xml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)].map((m) => m[0]);
+    const picPara = paragraphs.find((p) => p.includes("<wp:inline") && p.includes("<wp:anchor"));
+    expect(picPara).toBeDefined();
+    // Inline picture is the taller one (60pt = 762000 EMU).
+    expect(picPara).toContain('cy="762000"');
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps page-covering photos when text is outside them, and leaves them out when most text lies on them", async () => {
+    // 3 photos of 500x200 pt (= 300,000 pt² > half of 484,704 pt²), with >= STAMP_CHARS caption above them.
+    const caption = "Caption above three large photos showing project milestones and deliverables. ".repeat(5);
+    const photosContent = [
+      `BT /F 10 Tf 56 760 Td (${caption.slice(0, 90)}) Tj 0 -12 Td (${caption.slice(90, 180)}) Tj 0 -12 Td (${caption.slice(180, 270)}) Tj 0 -12 Td (${caption.slice(270)}) Tj ET`,
+      "q 500 0 0 200 56 510 cm /I Do Q",
+      "q 500 0 0 200 56 290 cm /I Do Q",
+      "q 500 0 0 200 56 70 cm /I Do Q",
+    ].join("\n");
+    const photosPdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "224466 335577 446688 557799>"),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", photosContent),
+    ]);
+    const photosRes = await importPdf(photosPdf);
+    expect(photosRes.warnings).toEqual([]);
+    expect(photosRes.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(3);
+
+    // Full-page picture with most text lying ON it (> 50% chars).
+    const behindTextContent = [
+      "q 612 0 0 792 0 0 cm /I Do Q",
+      "BT /F 12 Tf 72 600 Td (" + "Recognised scan text lying on top of the page picture. ".repeat(10) + ") Tj ET",
+    ].join("\n");
+    const behindPdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R]/Count 1>>",
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "EEEEEE EEEEEE EEEEEE EEEEEE>"),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", behindTextContent),
+    ]);
+    const behindRes = await importPdf(behindPdf);
+    expect(behindRes.warnings.some((w) => w.includes("behind the text") && w.includes("page(s) 1"))).toBe(true);
+    expect(behindRes.pkg.getText("word/document.xml")!).not.toContain("<w:drawing");
+    expect(behindRes.doc.textContent).toContain("Recognised scan text");
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("shows a page with one small picture and no text as a whole-page picture, keeping page docPr id n", async () => {
+    const pdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[5 0 R 7 0 R]/Count 2>>",
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/ASCIIHexDecode", "FF0000 00FF00 0000FF FFFF00>"),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      // Page 1: small picture, NO text -> must be whole-page picture.
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</I 3 0 R>>>>>>",
+      pdfStreamObj("", "q 60 0 0 60 72 600 cm /I Do Q"),
+      // Page 2: small picture WITH text -> embedded picture, docPr id > pages.length (2).
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 8 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
+      pdfStreamObj("", "q 40 0 0 40 72 700 cm /I Do Q\nBT /F 12 Tf 72 640 Td (Page two text.) Tj ET"),
+    ]);
+    const res = await importPdf(pdf);
+    expect(res.picturePages).toEqual([1]);
+    const xml = res.pkg.getText("word/document.xml")!;
+    const ids = [...xml.matchAll(/<wp:docPr id="(\d+)"/g)].map((m) => Number(m[1]));
+    expect(ids).toEqual([1, 3]);
+  }, 60_000);
+
+  it.skipIf(!hasPdftotext())("keeps plain JPEG bytes on a page that also has a masked JPEG", async () => {
+    const content = [
+      "q 60 0 0 60 72 680 cm /J Do Q",
+      "q 60 0 0 60 180 680 cm /JM Do Q",
+      "BT /F 12 Tf 72 620 Td (Both plain and masked JPEG.) Tj ET",
+    ].join("\n");
+    const pdf = buildRawPdf([
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[7 0 R]/Count 1>>",
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode", TINY_JPEG),
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode", "00 FF FF FF>"),
+      pdfStreamObj("/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/SMask 4 0 R/Filter/DCTDecode", TINY_JPEG),
+      "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 8 0 R/Resources<</XObject<</J 3 0 R/JM 5 0 R>>/Font<</F 6 0 R>>>>>>",
+      pdfStreamObj("", content),
+    ]);
+    const res = await importPdf(pdf);
+    expect(res.warnings).toEqual([]);
+    const media = [...res.pkg.parts.keys()].filter((k) => k.startsWith("word/media/"));
+    const jpegName = media.find((k) => k.endsWith(".jpeg"));
+    const pngName = media.find((k) => k.endsWith(".png"));
+    expect(jpegName).toBeDefined();
+    expect(pngName).toBeDefined();
+    const jpegBytes = Buffer.from(res.pkg.getBytes(jpegName!)!);
+    expect(jpegBytes.subarray(0, TINY_JPEG.length)).toEqual(TINY_JPEG);
+    const png = readPngBasic(res.pkg.getBytes(pngName!)!);
+    expect(png.colorType).toBe(6);
+    expect(png.pixels[3]).toBe(0);
+    expect(png.pixels[3 * 4 + 3]).toBe(255);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("warns and leaves out a rotated/mirrored/stencil picture that has text on top", async () => {
@@ -1150,15 +1450,19 @@ describe("PDF import unit helpers", () => {
       pdfStreamObj("", content),
     ]);
     const res = await importPdf(pdf);
-    expect(res.warnings.some((w) => w.includes("page 1") && w.includes("text"))).toBe(true);
+    expect(res.warnings.some((w) => w.includes("page(s) 1") && w.includes("text"))).toBe(true);
     expect(res.pkg.getText("word/document.xml")!).not.toContain("<w:drawing");
     expect(res.doc.textContent).toContain("Text on mirrored image");
   }, 60_000);
 
-  it.skipIf(!hasPdftotext())("enforces maxEmbeddedImages, pixel limit, time limit and tolerates Poppler failure on one page", async () => {
+  it.skipIf(!hasPdftotext())("enforces maxEmbeddedImages, pixel limit, byte limit, time limit, warnings and tolerates Poppler failure on one page", async () => {
     const twoPics = [
       "q 40 0 0 40 72 700 cm /I Do Q",
       "q 40 0 0 40 150 700 cm /I Do Q",
+      "BT /F 12 Tf 72 640 Td (Text line here.) Tj ET",
+    ].join("\n");
+    const onePic = [
+      "q 40 0 0 40 72 700 cm /I Do Q",
       "BT /F 12 Tf 72 640 Td (Text line here.) Tj ET",
     ].join("\n");
     const pdf = buildRawPdf([
@@ -1169,31 +1473,37 @@ describe("PDF import unit helpers", () => {
       "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 6 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
       pdfStreamObj("", twoPics),
       "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 8 0 R/Resources<</XObject<</I 3 0 R>>/Font<</F 4 0 R>>>>>>",
-      pdfStreamObj("", twoPics),
+      pdfStreamObj("", onePic),
     ]);
 
-    // 1. maxEmbeddedImages limit.
+    // 1. maxEmbeddedImages checked from the list BEFORE extracting: page 1 (2 > 1) skipped, page 2 (1 <= 1) kept.
     const limited = await importPdf(pdf, { maxEmbeddedImages: 1 });
     expect(limited.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(1);
-    expect(limited.warnings.some((w) => w.includes("maxEmbeddedImages"))).toBe(true);
+    expect(limited.warnings.some((w) => w.includes("maxEmbeddedImages") && w.includes("1"))).toBe(true);
 
     // 2. Non-finite maxEmbeddedImages uses default.
     const nonFinite = await importPdf(pdf, { maxEmbeddedImages: Number.NaN });
-    expect(nonFinite.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(4);
+    expect(nonFinite.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(3);
 
-    // 3. Pixel limit checked before running pdfimages on the page.
+    // 3. Byte limit (internal helper, no public option).
+    const byteRes = await pdfToDocxWithLimits(pdf, {}, 10);
+    expect(byteRes.warnings.some((w) => w.includes("bytes"))).toBe(true);
+    expect(importDocx(byteRes.docx).pkg.getText("word/document.xml")!).not.toContain("<w:drawing");
+
     const dir = mkdtempSync(join(tmpdir(), "essman-test-"));
     try {
+      // 4. Pixel limit checked before running pdfimages on the page.
       const fakeImages = join(dir, "pdfimages");
       writeFileSync(
         fakeImages,
-        `#!/bin/sh\nif [ "$1" = "-list" ]; then\n  printf 'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio\\n'\n  printf '--------------------------------------------------------------------------------------------\\n'\n  printf '   1     0 image    8000  6000  rgb     3   8  image  no         3  0  1440  1440  100K 1.0%%\\n'\n  printf '   2     0 image       2     2  rgb     3   8  image  no         3  0    72    72   12B 1.0%%\\n'\n  exit 0\nfi\nexec pdfimages "$@"\n`,
+        `#!/bin/sh\nif [ "$1" = "-list" ]; then\n  printf 'page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio\\n'\n  printf '--------------------------------------------------------------------------------------------\\n'\n  printf '   1     0 image    8000  6000  rgb     3   8  image  no         3  0  1440  1440  100K 1.0%%\\n'\n  printf '   1     1 image    8000  6000  rgb     3   8  image  no         3  0  1440  1440  100K 1.0%%\\n'\n  printf '   2     0 image       2     2  rgb     3   8  image  no         3  0    72    72   12B 1.0%%\\n'\n  exit 0\nfi\nexec pdfimages "$@"\n`,
       );
       chmodSync(fakeImages, 0o755);
       const pxRes = await importPdf(pdf, { pdfimagesPath: fakeImages });
-      expect(pxRes.warnings.some((w) => w.includes("page 1") && w.includes("pixel"))).toBe(true);
+      expect(pxRes.warnings.filter((w) => w.includes("pixel"))).toHaveLength(1);
+      expect(pxRes.warnings.some((w) => w.includes("page(s) 1") && w.includes("pixel"))).toBe(true);
 
-      // 4. Failure on page 1 does not stop page 2.
+      // 5. Failure on page 1 does not stop page 2.
       const failPage1 = join(dir, "pdfimages-fail1");
       writeFileSync(
         failPage1,
@@ -1201,14 +1511,34 @@ describe("PDF import unit helpers", () => {
       );
       chmodSync(failPage1, 0o755);
       const failRes = await importPdf(pdf, { pdfimagesPath: failPage1 });
-      expect(failRes.warnings.some((w) => w.includes("page 1") && w.includes("boom"))).toBe(true);
-      expect(failRes.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(2);
+      expect(failRes.warnings.some((w) => w.includes("page(s) 1") && w.includes("boom"))).toBe(true);
+      expect(failRes.pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(1);
+
+      // 6. Warns when pdftohtml reports no picture boxes despite pdfimages -list entries.
+      const noBoxesHtml = join(dir, "pdftohtml-nobox");
+      writeFileSync(
+        noBoxesHtml,
+        `#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = "-stdout" ]; then exec pdftohtml "$@"; fi\ndone\nfor out; do :; done\nprintf '<?xml version="1.0"?><pdf2xml><page number="1" width="612" height="792"></page></pdf2xml>\\n' > "$out.xml"\n`,
+      );
+      chmodSync(noBoxesHtml, 0o755);
+      const noBoxRes = await importPdf(pdf, { pdftohtmlPath: noBoxesHtml });
+      expect(noBoxRes.warnings.some((w) => w.includes("no picture boxes"))).toBe(true);
+
+      // 7. Time limit enforced with a slow fake pdfimages.
+      const slowImages = join(dir, "pdfimages-slow");
+      writeFileSync(
+        slowImages,
+        `#!/bin/sh\nif [ "$1" = "-list" ]; then exec pdfimages "$@"; fi\nsleep 1\nexec pdfimages "$@"\n`,
+      );
+      chmodSync(slowImages, 0o755);
+      const slowRes = await importPdf(pdf, { pdfimagesPath: slowImages, timeoutMs: 80 });
+      expect(slowRes.warnings.length).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
 
-  it("reconstructs a page with thousands of pictures and lines in linear time", () => {
+  it("reconstructs a page with thousands of pictures and lines in linear time (including interleaved inline pictures)", () => {
     const n = 5_000;
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     const spans = Array.from({ length: n }, (_, i) => line(i * 14, `Line ${i}`));
@@ -1226,5 +1556,14 @@ describe("PDF import unit helpers", () => {
     expect((user + system) / 1000).toBeLessThan(5000);
     expect([...pkg.parts.keys()].filter((k) => k.startsWith("word/media/"))).toHaveLength(1);
     expect(pkg.getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(n);
+
+    // Inline picture late in a page of 16,000 lines must stay linear (not quadratic).
+    const m = 16_000;
+    const manyLines = Array.from({ length: m }, (_, i) => line(i * 14, `Line ${i}`));
+    const latePic = [{ top: m * 14 + 20, left: 72, width: 40, height: 20, data: png, format: "png" as const }];
+    const t0 = performance.now();
+    const latePkg = reconstructDocxFromPages([{ number: 1, widthPt: 612, heightPt: 792, spans: manyLines, pictures: latePic }]);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(latePkg.getText("word/document.xml")!.match(/<wp:inline\b/g)).toHaveLength(1);
   }, 60_000);
 });
