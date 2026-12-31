@@ -10,6 +10,7 @@ describe.skipIf(!chromium)("selecting pictures behind the text (Chromium)", () =
   beforeAll(async () => {
     browser = await launch();
     page = await openPage(browser);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.evaluate(() => {
       const W = window as any;
       const E = W.essman;
@@ -322,39 +323,48 @@ describe.skipIf(!chromium)("selecting pictures behind the text (Chromium)", () =
       const W = window as any;
       const body = W.p(W.behindPic({ wPt: 240, hPt: 48 }) + W.r("Label")) + W.p(W.r("Target line."));
       await W.load(body);
+      W.docPictureBytes = (doc: any) => {
+        const xml = doc.pkg.getText("word/document.xml");
+        const parsed = new DOMParser().parseFromString(xml, "application/xml");
+        const blip = parsed.getElementsByTagName("a:blip")[0];
+        const rId = blip?.getAttribute("r:embed") ?? null;
+        if (!rId) return null;
+        const rels = new DOMParser().parseFromString(doc.pkg.getText("word/_rels/document.xml.rels"), "application/xml");
+        const target = [...rels.getElementsByTagName("Relationship")].find((r) => r.getAttribute("Id") === rId)?.getAttribute("Target");
+        if (!target) return null;
+        const part = target.startsWith("/") ? target.slice(1) : `word/${target}`;
+        return { rId, part, bytes: Array.from(doc.pkg.getBytes(part) as Uint8Array) };
+      };
     });
+    const original = await page.evaluate(() => (window as any).docPictureBytes((window as any).ed.getDocument()));
+    expect(original).not.toBeNull();
+    expect(original.bytes.length).toBeGreaterThan(0);
+
     const box = await page.evaluate(() => (window as any).boxRect());
     await clickAt(box.right - 15, box.top + 8);
     expect((await page.evaluate(() => (window as any).selectionInfo())).type).toBe("node");
 
-    // Cut the selected picture via ProseMirror clipboard serializer + deleteSelection (real bytes in HTML).
-    const cutHtml = await page.evaluate(() => {
-      const v = (window as any).ed.view;
-      const html = v.serializeForClipboard(v.state.selection.content()).dom.innerHTML;
-      v.dispatch(v.state.tr.deleteSelection());
-      return html;
-    });
+    // Cut the selected picture with the keyboard.
+    await page.keyboard.press("Control+x");
+    await page.waitForTimeout(100);
     expect(await page.evaluate(() => (window as any).picPos())).toBe(-1);
 
-    // Paste into the second paragraph.
-    const pasted = await page.evaluate((html) => {
-      const v = (window as any).ed.view;
-      const end = v.state.doc.content.size - 1;
-      v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, end)));
-      return v.pasteHTML(html, new Event("paste"));
-    }, cutHtml);
-    expect(pasted).toBe(true);
+    // Move to the second paragraph and paste with the keyboard.
+    const targetPt = await page.evaluate(() => (window as any).charPoint((window as any).at("Target")));
+    await clickAt(targetPt.x, targetPt.y);
+    await page.keyboard.press("Control+v");
+    await page.waitForTimeout(100);
     expect(await page.evaluate(() => (window as any).picPos())).toBeGreaterThan(-1);
 
-    // Exported docx still contains the picture bytes.
-    const hasMediaBytes = await page.evaluate(() => {
+    // Exported docx has the pasted picture's r:embed resolving to the original bytes.
+    const exported = await page.evaluate(() => {
       const W = window as any;
       const out = W.ed.exportDocx();
       const re = W.essman.importDocx(out);
-      const media = [...re.pkg.parts.keys()].filter((k: string) => k.startsWith("word/media/"));
-      return media.length > 0 && re.pkg.getBytes(media[0]).byteLength > 0;
+      return W.docPictureBytes(re);
     });
-    expect(hasMediaBytes).toBe(true);
+    expect(exported).not.toBeNull();
+    expect(exported.bytes).toEqual(original.bytes);
   });
 
   it("placeCursor selects a picture behind the text on blank space and places the cursor on text", async () => {
