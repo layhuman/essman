@@ -54,6 +54,7 @@ import {
   type ClauseInfo, type CrossReference, type DefinedTerm,
 } from "./clauses.js";
 import { opaqueInlineView, placePageAnchors, MediaUrlCache } from "./nodeviews.js";
+import { behindPicturesPlugin, pictureBehindAt } from "./behind-pictures.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import * as C from "./commands.js";
@@ -284,6 +285,7 @@ export class EssmanEditor implements C.CommandHost {
       layoutPlugin(() => this.ctx),
       paginationPlugin(this.paginationHost()),
       atomMarksPlugin(),
+      behindPicturesPlugin(),
       ...(this.opts.plugins ?? []),
     );
     return EditorState.create({ schema, doc: collab ? undefined : doc, plugins });
@@ -762,6 +764,7 @@ export class EssmanEditor implements C.CommandHost {
       gapCursor(),
       layoutPlugin(() => this.ctx),
       atomMarksPlugin(),
+      behindPicturesPlugin(),
     ];
   }
 
@@ -1166,13 +1169,21 @@ export class EssmanEditor implements C.CommandHost {
 
   /**
    * Put the cursor at a viewport point, as a click does, in the view being
-   * edited (the body, or the header or footer). A point inside the current
+   * edited (the body, or the header or footer), or select a picture behind
+   * the text there when no text lies on it. A point inside the current
    * selection leaves the selection as it is, so that a command can act on
    * it. Returns false when the point is not over that view: beside its text,
-   * or in a header or footer area that is not being edited.
+   * or in a header or footer area that is not being edited (unless on a body
+   * picture behind the text).
    */
   placeCursor(clientX: number, clientY: number): boolean {
     const view = this.activeView;
+    const behind = pictureBehindAt(view, clientX, clientY);
+    if (behind !== null) {
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, behind)).setMeta("pointer", true));
+      view.focus();
+      return true;
+    }
     const rect = view.dom.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return false;
     if (!this.story) {
@@ -1199,12 +1210,14 @@ export class EssmanEditor implements C.CommandHost {
   /**
    * A press in a header or footer area is not a click in the body (which
    * would move the cursor to the nearest text, possibly scrolling away from
-   * the double-click that follows). Word ignores a single click there too.
+   * the double-click that follows). Word ignores a single click there too,
+   * except on a body picture behind the text.
    */
   private onMouseDown = (e: MouseEvent) => {
     if (this.opts.editable === false || this.story?.box.contains(e.target as Node)) return;
     const at = this.zoneAt(e);
     if (at && at.zone !== "body") {
+      if (!this.story && pictureBehindAt(this.view, e.clientX, e.clientY) !== null) return;
       e.preventDefault();
       e.stopPropagation();
     }
