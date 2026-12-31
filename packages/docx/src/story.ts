@@ -2,7 +2,7 @@
  * Headers and footers as parts: creating them and referencing them from a
  * section. Editing their content goes through readStory / writeStory.
  */
-import { type XElement, CT, REL_TYPES, ROOT_NS_ATTRS, SECTPR_ORDER, SETTINGS_ORDER, parseXml, child, elements, el, setProp, removeProp } from "@essman/ooxml";
+import { type XElement, CT, REL_TYPES, ROOT_NS_ATTRS, SECTPR_ORDER, SETTINGS_ORDER, parseXml, child, elements, el, attr, getProp, setProp, removeProp, twipsToPt, ptToTwips } from "@essman/ooxml";
 import type { EssmanDocument } from "./import.js";
 import type { HeaderFooterType } from "./context.js";
 import { ensureNamespaces } from "./namespaces.js";
@@ -58,6 +58,83 @@ export function withStoryReference(sectPr: XElement | undefined, kind: StoryKind
 export function withTitlePg(sectPr: XElement | undefined, on: boolean): XElement {
   const kids = elements(sectPr);
   return { n: "w:sectPr", a: sectPr?.a, c: on ? setProp(kids, el("w:titlePg"), SECTPR_ORDER) : removeProp(kids, "w:titlePg") };
+}
+
+/** Page size and margins of a section, in points. */
+export interface PageSetup {
+  /** The page as it is shown: in landscape, the width is the longer side. */
+  widthPt: number;
+  heightPt: number;
+  orientation: "portrait" | "landscape";
+  marginTopPt: number;
+  marginRightPt: number;
+  marginBottomPt: number;
+  /** Without the gutter, which is kept apart (w:gutter). */
+  marginLeftPt: number;
+}
+
+/**
+ * A copy of `sectPr` with the page size, orientation or margins in `change`;
+ * everything else stays, the gutter and the distances of the header and footer
+ * included. Changes only what differs, and returns `sectPr` itself if nothing
+ * does.
+ *
+ * `orientation` swaps the sides of a page that is not so already, and turns its
+ * margins with it, as Word does. A size or margin in the same change is the one
+ * of the turned page. A negative side margin becomes 0 at the top or bottom,
+ * where a negative one means something else. The values are not checked.
+ */
+export function withPageSetup(sectPr: XElement | undefined, change: Partial<PageSetup>): XElement {
+  const kids = elements(sectPr);
+  const sz = getProp(kids, "w:pgSz");
+  const mar = getProp(kids, "w:pgMar");
+  const read = (v: string | undefined, dflt: number) => (v === undefined ? dflt : ptToTwips(twipsToPt(v)));
+  const given = (pt: number | undefined) => (pt === undefined ? undefined : ptToTwips(pt));
+
+  let w = read(attr(sz, "w:w"), 12240);
+  let h = read(attr(sz, "w:h"), 15840);
+  // Some files say landscape and give the sides of the upright page.
+  if (attr(sz, "w:orient") === "landscape" && w < h) [w, h] = [h, w];
+  const turned = change.orientation !== undefined && w !== h && change.orientation !== (w > h ? "landscape" : "portrait");
+  let [newW, newH] = turned ? [h, w] : [w, h];
+  newW = given(change.widthPt) ?? newW;
+  newH = given(change.heightPt) ?? newH;
+  if (change.orientation !== undefined && newW !== newH && change.orientation !== (newW > newH ? "landscape" : "portrait")) [newW, newH] = [newH, newW];
+
+  let out = kids;
+  if (newW !== w || newH !== h) {
+    const a: Record<string, string> = { ...sz?.a, "w:w": String(newW), "w:h": String(newH) };
+    if (newW > newH) a["w:orient"] = "landscape";
+    else delete a["w:orient"];
+    // The printer's code for the paper, which is another one now.
+    if (Math.min(newW, newH) !== Math.min(w, h) || Math.max(newW, newH) !== Math.max(w, h)) delete a["w:code"];
+    out = setProp(out, el("w:pgSz", a), SECTPR_ORDER);
+  }
+
+  const top = read(attr(mar, "w:top"), 1440);
+  const right = read(attr(mar, "w:right"), 1440);
+  const bottom = read(attr(mar, "w:bottom"), 1440);
+  const left = read(attr(mar, "w:left"), 1440);
+  const [t, r, b, l] = !turned
+    ? [Math.abs(top), right, Math.abs(bottom), left]
+    : change.orientation === "landscape"
+      ? [Math.max(0, left), Math.abs(top), Math.max(0, right), Math.abs(bottom)]
+      : [Math.max(0, right), Math.abs(bottom), Math.max(0, left), Math.abs(top)];
+  // A negative top or bottom margin is an exact one: a tall header does not push the text down.
+  const signed = (v: number, old: number) => (old < 0 ? -v : v);
+  const margins: [string, number, number][] = [
+    ["w:top", signed(given(change.marginTopPt) ?? t!, top), top],
+    ["w:right", given(change.marginRightPt) ?? r!, right],
+    ["w:bottom", signed(given(change.marginBottomPt) ?? b!, bottom), bottom],
+    ["w:left", given(change.marginLeftPt) ?? l!, left],
+  ];
+  const changed = margins.filter(([, value, old]) => value !== old);
+  if (changed.length) {
+    // Word requires every attribute.
+    const base = { "w:top": "1440", "w:right": "1440", "w:bottom": "1440", "w:left": "1440", "w:header": "720", "w:footer": "720", "w:gutter": "0" };
+    out = setProp(out, el("w:pgMar", { ...base, ...mar?.a, ...Object.fromEntries(changed.map(([n, value]) => [n, String(value)])) }), SECTPR_ORDER);
+  }
+  return sectPr && out === kids ? sectPr : { n: "w:sectPr", a: sectPr?.a, c: out };
 }
 
 /**
