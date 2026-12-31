@@ -387,4 +387,49 @@ describe.skipIf(!chromium)("selecting pictures behind the text (Chromium)", () =
     expect(sel.type).toBe("text");
     expect(sel.from).toBe(ePos);
   });
+
+  it("selects a picture behind the text when Chromium scrolls the view sideways between mousedown and mouseup", async () => {
+    const origViewport = page.viewportSize() ?? { width: 1200, height: 900 };
+    try {
+      await page.setViewportSize({ width: 360, height: 900 });
+      await page.evaluate(async () => {
+        const W = window as any;
+        // 160pt x 48pt picture on the right side of the text column, under a paragraph
+        // whose short text is at the left edge of the line.
+        const body = W.p(
+          W.behindPic({ wPt: 160, hPt: 48, h: `<wp:posOffset>${280 * 12700}</wp:posOffset>` }) + W.r("Left text"),
+        );
+        await W.load(body);
+        const root = document.querySelector<HTMLElement>(".essman-root")!;
+        root.scrollLeft = root.scrollWidth;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      const picPos = await page.evaluate(() => (window as any).picPos());
+      const { x, y, scrollBefore } = await page.evaluate(() => {
+        const root = document.querySelector<HTMLElement>(".essman-root")!;
+        const box = (window as any).boxRect();
+        // Inside the picture box and inside the 360 px viewport, under the blank part of the paragraph.
+        const clickX = Math.min(box.right - 20, window.innerWidth - 20);
+        const clickY = box.top + 8;
+        return { x: clickX, y: clickY, scrollBefore: root.scrollLeft };
+      });
+      expect(scrollBefore).toBeGreaterThan(0);
+
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(550);
+
+      const scrollAfter = await page.evaluate(() => document.querySelector<HTMLElement>(".essman-root")!.scrollLeft);
+      expect(scrollAfter).not.toBe(scrollBefore);
+
+      const sel = await page.evaluate(() => (window as any).selectionInfo());
+      expect(sel.type).toBe("node");
+      expect(sel.nodeName).toBe("opaque_inline");
+      expect(sel.from).toBe(picPos);
+      expect(sel.selectedClass).toBe(true);
+    } finally {
+      await page.setViewportSize(origViewport);
+    }
+  });
 });
