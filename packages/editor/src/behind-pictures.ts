@@ -101,17 +101,31 @@ export function pictureBehindAt(view: EditorView, x: number, y: number): number 
 
 /**
  * Selects a picture behind the text on a plain primary click where nothing
- * visible lies over it. Acts on click (not mousedown) so dragging over the
- * picture still selects text.
+ * visible lies over it. Finds the picture at `mousedown` (before the browser
+ * may scroll the view sideways between press and release) and selects it in
+ * `handleClick` so dragging over the picture still selects text.
  */
 export function behindPicturesPlugin(): Plugin {
+  let pressed: { doc: EditorView["state"]["doc"]; pos: number } | null = null;
   return new Plugin({
     props: {
+      handleDOMEvents: {
+        mousedown(view, event) {
+          pressed = null;
+          if (event.button !== 0 || event.shiftKey) return false;
+          const pos = pictureBehindAt(view, event.clientX, event.clientY);
+          if (pos !== null) pressed = { doc: view.state.doc, pos };
+          return false;
+        },
+      },
       handleClick(view, _pos, event) {
+        const hit = pressed;
+        pressed = null;
         if (event.button !== 0 || event.shiftKey) return false;
-        const pos = pictureBehindAt(view, event.clientX, event.clientY);
-        if (pos === null) return false;
-        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)).setMeta("pointer", true));
+        if (!hit || hit.doc !== view.state.doc) return false;
+        const node = view.state.doc.nodeAt(hit.pos);
+        if (!node || node.type.name !== "opaque_inline") return false;
+        view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, hit.pos)).setMeta("pointer", true));
         return true;
       },
     },
