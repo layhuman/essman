@@ -112,7 +112,13 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   picture. Body picture object URLs are kept alive across `refreshContext()`
   while a mounted picture still shows the same bytes, updated in place before
   revoking when the bytes change, and revoked once the last picture using them
-  leaves the page.
+  leaves the page. Because a picture behind text sits at `z-index: -1` under the
+  paragraph, `behind-pictures.ts` selects it on a plain click (and in
+  `placeCursor`) by walking `elementsFromPoint` past blank space inside the
+  view, returning null if another inline object, label, shading (`background-color`
+  or a paragraph's `--ps`) or a character rectangle lies over it. The hit test
+  measures character rectangles rather than trusting the `<p>` element, because
+  a paragraph spans the full column width even where no text is drawn.
 - **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
   stable id. After layout, `fitTabs` measures where each tab starts and writes
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a
