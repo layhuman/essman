@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll } from "vitest";
 import * as Y from "yjs";
-import { AllSelection, TextSelection } from "prosemirror-state";
+import { AllSelection, NodeSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import { OpcPackage, el, child, attr, elements, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
@@ -10,7 +10,7 @@ import { exportDocx, loadContext, splitPart, mergePart, readComments, withTitleP
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 import { legalAgreementDocx } from "../fixtures/samples.js";
-import { buildDocx } from "./build-docx.js";
+import { buildDocx, inlineRun, anchorRun } from "./build-docx.js";
 
 beforeAll(() => {
   // jsdom lacks these.
@@ -2131,5 +2131,180 @@ describe("concurrent edits to one part (ADR-0004)", () => {
     expect(b.getDocument().pkg.has(HEADER)).toBe(false);
     expect(loadContext(b.getDocument()).evenAndOddHeaders).toBe(false);
     for (const e of p.editors) e.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Picture layout commands
+// ---------------------------------------------------------------------------
+
+describe("picture layout commands", () => {
+  const selectPic = (editor: EssmanEditor): number => {
+    const view = editor.activeView;
+    let found = -1;
+    view.state.doc.descendants((n, pos) => {
+      if (found < 0 && n.type.name === "opaque_inline") found = pos;
+      return found < 0;
+    });
+    if (found < 0) throw new Error("no picture found");
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, found)));
+    return found;
+  };
+  const drawingOf = (bytes: Uint8Array, part = "word/document.xml"): XElement => {
+    const root = OpcPackage.fromZip(bytes).getXml(part)!.root;
+    const found: XElement[] = [];
+    const walk = (e: XElement) => {
+      if (e.n === "w:drawing") found.push(e);
+      for (const c of e.c ?? []) if (typeof c !== "string") walk(c);
+    };
+    walk(root);
+    return found[0];
+  };
+  const p = (inner: string) => `<w:p>${inner}</w:p>`;
+  const r = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+
+  it("round-trips the drawing with schema child order, keeps selection/marks, and leaves other parts unchanged", () => {
+    const body = p(`<w:r><w:rPr><w:b/></w:rPr><w:t>X</w:t></w:r>` + inlineRun(100).replace("<w:r>", "<w:r><w:rPr><w:b/></w:rPr>"));
+    const pkgBefore = OpcPackage.fromZip(buildDocx(body, { header: p(r("H")) }));
+    const headerBefore = pkgBefore.getText("word/header1.xml");
+    const editor = new EssmanEditor(mount(), { document: importDocx(pkgBefore.toZip()) });
+    const pos = selectPic(editor);
+    expect(editor.formatState().picture).toEqual({ placement: "inline", horizontal: null, vertical: null, pageWide: false });
+
+    const ok = editor.commands.pictureLayout({
+      placement: "behind",
+      pageWide: true,
+      vertical: { align: "top", relativeTo: "page" },
+    });
+    expect(ok).toBe(true);
+    const sel = editor.view.state.selection;
+    expect(sel instanceof NodeSelection).toBe(true);
+    expect(sel.from).toBe(pos);
+    expect((sel as NodeSelection).node.marks.some((m) => m.type.name === "run")).toBe(true);
+
+    // No-op returns true without changing undo state / dispatching a doc change.
+    const beforeState = editor.view.state;
+    expect(editor.commands.pictureLayout({ placement: "behind" })).toBe(true);
+    expect(editor.view.state).toBe(beforeState);
+
+    const layoutBeforeExport = editor.formatState().picture;
+    const exported = editor.exportDocx();
+    const pkgAfter = OpcPackage.fromZip(exported);
+    expect(pkgAfter.getText("word/header1.xml")).toBe(headerBefore);
+
+    const inEditor = (editor.view.state.doc.nodeAt(pos)!.attrs.x as XElement);
+    const afterRoundTrip = drawingOf(exported);
+    expect(elements(afterRoundTrip)[0].n).toBe("wp:anchor");
+    expect(elements(elements(afterRoundTrip)[0]).map((c) => c.n)).toEqual([
+      "wp:simplePos",
+      "wp:positionH",
+      "wp:positionV",
+      "wp:extent",
+      "wp:effectExtent",
+      "wp:wrapNone",
+      "wp:docPr",
+      "a:graphic",
+    ]);
+    expect(afterRoundTrip).toEqual(inEditor);
+
+    const reopened = new EssmanEditor(mount(), { document: importDocx(exported) });
+    selectPic(reopened);
+    expect(reopened.formatState().picture).toEqual(layoutBeforeExport);
+    reopened.destroy();
+
+    // Undo restores inline in one step.
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.formatState().picture!.placement).toBe("inline");
+    editor.destroy();
+  });
+
+  it("refuses read-only, locked content controls, non-pictures, shapes/VML, and invalid inline/wrapped changes", () => {
+    const body = p(inlineRun(100) + r("Text"));
+    const ro = new EssmanEditor(mount(), { document: importDocx(buildDocx(body)), editable: false });
+    selectPic(ro);
+    expect(ro.commands.pictureLayout({ placement: "behind" })).toBe(false);
+    ro.destroy();
+
+    const lockedBody = `<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${body}</w:sdtContent></w:sdt>`;
+    const locked = new EssmanEditor(mount(), { document: importDocx(buildDocx(lockedBody)) });
+    selectPic(locked);
+    expect(locked.commands.pictureLayout({ placement: "behind" })).toBe(false);
+    locked.destroy();
+
+    const noSel = new EssmanEditor(mount(), { document: importDocx(buildDocx(body)) });
+    expect(noSel.formatState().picture).toBeNull();
+    expect(noSel.commands.pictureLayout({ placement: "behind" })).toBe(false);
+    selectPic(noSel);
+    expect(noSel.commands.pictureLayout({ horizontal: { align: "center", relativeTo: "page" } })).toBe(false);
+    noSel.destroy();
+
+    const shapeBody = p(`<w:r><w:drawing><wp:anchor behindDoc="0"><wp:extent cx="1" cy="1"/><wp:wrapNone/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`);
+    const sh = new EssmanEditor(mount(), { document: importDocx(buildDocx(shapeBody)) });
+    selectPic(sh);
+    expect(sh.formatState().picture).toBeNull();
+    expect(sh.commands.pictureLayout({ placement: "behind" })).toBe(false);
+    sh.destroy();
+
+    const vmlBody = p(`<w:r><w:pict/></w:r>`);
+    const vml = new EssmanEditor(mount(), { document: importDocx(buildDocx(vmlBody)) });
+    selectPic(vml);
+    expect(vml.formatState().picture).toBeNull();
+    expect(vml.commands.pictureLayout({ placement: "behind" })).toBe(false);
+    vml.destroy();
+
+    const wrappedBody = p(anchorRun({ wrap: '<wp:wrapSquare wrapText="bothSides"/>' }));
+    const wr = new EssmanEditor(mount(), { document: importDocx(buildDocx(wrappedBody)) });
+    selectPic(wr);
+    expect(wr.commands.pictureLayout({ pageWide: true })).toBe(false);
+    wr.destroy();
+  });
+
+  it("keeps one picture and records no tracked change when trackChanges is on", () => {
+    const editor = new EssmanEditor(mount(), {
+      document: importDocx(buildDocx(p(inlineRun(100) + r("Text")))),
+      trackChanges: true,
+    });
+    selectPic(editor);
+    expect(editor.commands.pictureLayout({ placement: "behind", horizontal: { align: "center", relativeTo: "page" } })).toBe(true);
+    expect(editor.trackedChanges()).toHaveLength(0);
+    let pics = 0;
+    editor.view.state.doc.descendants((n) => {
+      if (n.type.name === "opaque_inline") pics++;
+    });
+    expect(pics).toBe(1);
+    editor.destroy();
+  });
+
+  it("syncs picture layout changes and single-step Undo across collaborating editors in body and header", async () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(b, u, "remote"));
+    b.on("update", (u: Uint8Array, origin: unknown) => origin !== "remote" && Y.applyUpdate(a, u, "remote"));
+
+    const doc = importDocx(buildDocx(p(inlineRun(100) + r("Body")), { header: p(inlineRun(80) + r("Hdr")) }));
+    const e1 = new EssmanEditor(mount(), { document: doc, collab: { ydoc: a } });
+    const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
+    await tick();
+
+    selectPic(e1);
+    expect(e1.commands.pictureLayout({ placement: "behind", pageWide: true, vertical: { align: "top", relativeTo: "page" } })).toBe(true);
+    await tick();
+    expect(drawingOf(e2.exportDocx())).toEqual(drawingOf(e1.exportDocx()));
+
+    expect(e1.commands.undo()).toBe(true);
+    await tick();
+    expect(elements(drawingOf(e2.exportDocx()))[0].n).toBe("wp:inline");
+
+    // In header
+    expect(e1.editHeaderFooter("header", 0)).toBe(true);
+    expect(e2.editHeaderFooter("header", 0)).toBe(true);
+    await tick();
+    selectPic(e1);
+    expect(e1.commands.pictureLayout({ placement: "front", horizontal: { align: "right", relativeTo: "margin" } })).toBe(true);
+    await tick();
+    expect(drawingOf(e2.exportDocx(), "word/header1.xml")).toEqual(drawingOf(e1.exportDocx(), "word/header1.xml"));
+
+    e1.destroy();
+    e2.destroy();
   });
 });

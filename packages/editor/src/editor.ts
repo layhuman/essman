@@ -20,7 +20,7 @@ import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
   type ListKind, type ParsedXml, type PropList, type XElement,
 } from "@essman/ooxml";
-import { schema, restoreAtomMarks, type AnchorFrame } from "@essman/model";
+import { schema, restoreAtomMarks, pictureLayout, type AnchorFrame, type PictureLayout, type PictureLayoutChange } from "@essman/model";
 import {
   type EssmanDocument, type DocumentContext, type HeaderFooterType, type DocxComment, importDocx, exportDocx, loadContext, addMedia, createDocument, fromPackage,
   addHeaderFooterPart, withStoryReference, setFinalSectPr, sectionInfo, withTitlePg, withPageSetup, setEvenAndOddHeaders, setTrackRevisions,
@@ -129,6 +129,8 @@ export interface FormatState {
   onTrackedChange: boolean;
   /** Number of comment threads in the document. */
   commentCount: number;
+  /** Layout of the selected plain picture, or null when none is selected. */
+  picture: PictureLayout | null;
 }
 
 export interface StyleOption {
@@ -1274,6 +1276,10 @@ export class EssmanEditor implements C.CommandHost {
     evenAndOddHeaders: (on?: boolean) => this.setEvenAndOddHeaders(on),
     table: (rows: number, cols: number) => this.exec(C.insertTable(this, rows, cols)),
     image: (bytes: Uint8Array, ext: string, widthPx: number, heightPx: number) => this.exec(C.insertImage(this, bytes, ext, widthPx, heightPx)),
+    pictureLayout: (change: PictureLayoutChange) => {
+      if (this.opts.editable === false) return false;
+      return this.exec(C.setPictureLayout(change, anchorFrameOf(this.cursorGeometry())));
+    },
     link: (href: string | null) => this.exec(C.setLink(this, href)),
     trackChanges: (on?: boolean) => this.setTrackChanges(on),
     acceptChange: (id?: string) => this.exec(resolveTrackedChange("accept", id)),
@@ -1326,6 +1332,9 @@ export class EssmanEditor implements C.CommandHost {
     const link = marks.find((m) => m.type.name === "link");
     const color = getPropVal(rPr, "w:color");
     const undoManager = this.opts.collab ? (yUndoPluginKey.getState(state) as { undoManager?: { undoStack: unknown[]; redoStack: unknown[] } } | undefined)?.undoManager : undefined;
+    const sel = state.selection;
+    const picNode = sel instanceof NodeSelection && sel.node.type.name === "opaque_inline" && sel.node.attrs.para === false ? sel.node : null;
+    const picture = picNode ? pictureLayout(picNode.attrs.x as XElement, anchorFrameOf(this.cursorGeometry())) : null;
     return {
       bold: onOff(rPr, "w:b") === true,
       italic: onOff(rPr, "w:i") === true,
@@ -1347,6 +1356,7 @@ export class EssmanEditor implements C.CommandHost {
       hasTrackedChanges: listTrackedChanges(state.doc).length > 0,
       onTrackedChange: trackedChangeAtSelection(state) !== null,
       commentCount: this.comments().length,
+      picture,
     };
   }
 
