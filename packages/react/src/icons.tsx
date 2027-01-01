@@ -12,6 +12,7 @@ const PATHS = {
   link: "M7 9a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-1 1M9 7a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l1-1",
   table: "M2 2h12v12H2zM2 6h12M2 10h12M6 2v12M10 2v12",
   image: "M2 3h12v10H2zM3 12l3.5-4 2.5 3 2-2 2.5 3M11 5.5h.5",
+  pictureLayout: "M2 3h12M2 6h3M11 6h3M2 9h3M11 9h3M2 12.5h12M5.5 5h5v5h-5z",
   pageBreak: "M3 1.5v4h10v-4M3 14.5v-4h10v4M1 8h2M5 8h2M9 8h2M13 8h2",
   pageSetup: "M3 1.5h10v13H3zM5.5 1.5v13M10.5 1.5v13M3 4.5h10M3 11.5h10",
   clear: "M4 3h8M8 3v4M6.5 13h3M3 14L13 2",
