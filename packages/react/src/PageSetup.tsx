@@ -303,6 +303,14 @@ const CSS = `
 .essman-page-setup .ps-orient{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .essman-page-setup .ps-orient button{width:100%;border:1px solid #dadce0}
 .essman-page-setup .ps-orient button[aria-pressed="true"]{background:#d3e3fd;border-color:#a8c7fa}
+.essman-page-setup .ps-stack{display:flex;flex-direction:column;gap:4px}
+.essman-page-setup .ps-stack button{width:100%;justify-content:flex-start;border:1px solid #dadce0}
+.essman-page-setup .ps-stack button[aria-pressed="true"]{background:#d3e3fd;border-color:#a8c7fa}
+.essman-page-setup .ps-check{display:flex;align-items:center;gap:6px;min-height:28px;cursor:pointer}
+.essman-page-setup .ps-check input[type=checkbox]{width:16px;height:16px;margin:0}
+.essman-page-setup .ps-check input[type=checkbox]:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}
+.essman-page-setup .ps-check:has(input:disabled){opacity:.5;cursor:default}
+.essman-page-setup select:disabled{opacity:.5;background:#f1f3f4;color:#5f6368}
 .essman-page-setup .ps-footer{position:sticky;bottom:-4px;display:flex;flex-direction:column;gap:6px;margin:0 -8px -8px;padding:6px 8px 8px;background:#fff;border-top:1px solid #e8eaed}
 .essman-page-setup .ps-actions{display:flex;justify-content:flex-end;gap:6px}
 .essman-page-setup .ps-actions button{border:1px solid #dadce0;padding:0 12px}
@@ -312,7 +320,7 @@ const CSS = `
 `;
 
 let cssInjected = false;
-function usePageSetupCss() {
+export function usePageSetupCss() {
   if (cssInjected || typeof document === "undefined") return;
   const s = document.createElement("style");
   s.textContent = CSS;

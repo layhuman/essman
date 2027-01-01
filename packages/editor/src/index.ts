@@ -11,5 +11,6 @@ export { computeDecorations, layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 export { bodyBlocks, type BodyBlock } from "./sections.js";
 export { effectiveRPr, effectivePPr, paragraphNumPr } from "./format.js";
 export { readSharedDocument, seedSharedDocument, type SharedNames } from "./shared.js";
+export { type PictureLayout, type PictureLayoutChange, type PictureAlign } from "@essman/model";
 // Re-export the document layer so most apps need a single import.
 export { importDocx, exportDocx, createDocument, type EssmanDocument, type PageSetup } from "@essman/docx";

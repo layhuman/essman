@@ -119,6 +119,16 @@ from `m`. Tabs and line breaks are text characters for the same reason.
   or a paragraph's `--ps`) or a character rectangle lies over it. The hit test
   measures character rectangles rather than trusting the `<p>` element, because
   a paragraph spans the full column width even where no text is drawn.
+  `pictureLayout` and `withPictureLayout` (`@essman/model`'s `anchor.ts`)
+  inspect and rewrite a plain `w:drawing`/`pic:pic` between `wp:inline` and
+  `wp:anchor` with `wp:wrapNone`, updating alignment (`wp:align`) and scaling
+  `wp:extent` and `a:xfrm/a:ext` proportionally while dropping
+  `wp14:sizeRelH`/`wp14:sizeRelV`. `commands.pictureLayout` applies the result
+  with `setNodeAttribute`, keeping the selection and marks intact without
+  recording a tracked change. In a table cell, essman measures a horizontal
+  position from the cell's text as if that were the page's text column, and in
+  the body it draws a picture placed vertically on the page at its paragraph,
+  so a page-wide picture in a cell does not reach the page's edges.
 - **Tab stops**: each tab is a `\t` character wrapped in a decoration with a
   stable id. After layout, `fitTabs` measures where each tab starts and writes
   its width (and leader) into a per-editor `CSSStyleSheet`. Widths live in a

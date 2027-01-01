@@ -3,16 +3,17 @@
  * lists, so what the user sees is exactly what is written to the .docx.
  */
 import type { Command, EditorState, Transaction } from "prosemirror-state";
-import { TextSelection } from "prosemirror-state";
+import { NodeSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode, Mark } from "prosemirror-model";
 import {
   type PropList, type XElement, type ListKind,
-  PPR_ORDER, RPR_ORDER, setProp, removeProp, getProp, getPropVal, onOff, el, attr, ptToTwips, ptToEmu,
+  PPR_ORDER, RPR_ORDER, setProp, removeProp, getProp, getPropVal, onOff, el, attr, ptToTwips, ptToEmu, xmlEqual,
   NumberingTracker,
 } from "@essman/ooxml";
-import { schema, atom, safeLinkTarget } from "@essman/model";
+import { schema, atom, safeLinkTarget, withPictureLayout, type AnchorFrame, type PictureLayoutChange } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
 import { effectiveRPr, effectivePPr, paragraphNumPr, runRPr, paragraphPPr, numIdOfStyle } from "./format.js";
+import { isContentLockedAt } from "./sdt.js";
 
 /** What commands need from the editor: rendering context and package access. */
 export interface CommandHost {
@@ -472,6 +473,27 @@ export function insertImage(host: CommandHost, bytes: Uint8Array, ext: string, w
     ]);
     const marks = state.storedMarks ?? state.selection.$from.marks();
     dispatch(state.tr.replaceSelectionWith(atom("opaque_inline", { x, para: false }, marks), false).scrollIntoView());
+    return true;
+  };
+}
+
+/**
+ * Change how the selected picture is placed (in line, behind or in front of
+ * text), its alignment, or whether it fills the page width. Refuses anything
+ * other than a plain picture drawing, or a locked content control.
+ */
+export function setPictureLayout(change: PictureLayoutChange, frame: AnchorFrame): Command {
+  return (state, dispatch) => {
+    const sel = state.selection;
+    if (!(sel instanceof NodeSelection) || sel.node.type.name !== "opaque_inline" || sel.node.attrs.para !== false) {
+      return false;
+    }
+    if (isContentLockedAt(state.doc, sel.from)) return false;
+    const prev = sel.node.attrs.x as XElement;
+    const next = withPictureLayout(prev, change, frame);
+    if (!next) return false;
+    if (xmlEqual(prev, next)) return true;
+    dispatch?.(state.tr.setNodeAttribute(sel.from, "x", next).scrollIntoView());
     return true;
   };
 }

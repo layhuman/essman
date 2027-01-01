@@ -3,6 +3,7 @@ import { bodyBlocks, type EssmanEditor, type FormatState, type StyleOption } fro
 import { Icon } from "./icons.js";
 import { LinkField } from "./LinkField.js";
 import { createPageSetupState, PageSetupPanel, type PageSetupState } from "./PageSetup.js";
+import { createPictureLayoutState, PictureLayoutPanel, type PictureLayoutState } from "./PictureLayout.js";
 
 const FONTS = [
   "Aptos", "Arial", "Book Antiqua", "Calibri", "Cambria", "Century Schoolbook", "Courier New",
@@ -178,6 +179,11 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
   const pageSetupBtn = useRef<HTMLButtonElement>(null);
   const pageSetupCard = useRef<HTMLDivElement>(null);
   const pageSetupFirst = useRef<HTMLSelectElement>(null);
+  const [pictureLayout, setPictureLayout] = useState<PictureLayoutState | null>(null);
+  const pictureLayoutOpen = pictureLayout !== null;
+  const pictureLayoutBtn = useRef<HTMLButtonElement>(null);
+  const pictureLayoutCard = useRef<HTMLDivElement>(null);
+  const pictureLayoutFirst = useRef<HTMLButtonElement>(null);
   const readOnly = !editor.view.editable && editor.headerFooter === null;
   const multiSection = pageSetupOpen ? hasMultipleSections(editor) : false;
   const fonts = f.fontFamily && !FONTS.includes(f.fontFamily) ? [f.fontFamily, ...FONTS] : FONTS;
@@ -194,6 +200,7 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
     if (link) closeLink();
     else {
       setPageSetup(null);
+      setPictureLayout(null);
       setLink({ value: f.link ?? "", existing: f.link !== null, error: null });
     }
   };
@@ -208,12 +215,29 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
     if (pageSetup) closePageSetup();
     else {
       setLink(null);
+      setPictureLayout(null);
       setPageSetup(createPageSetupState(editor.pageSetup()));
+    }
+  };
+
+  /** Close the picture layout panel and return focus to the document. */
+  const closePictureLayout = () => {
+    setPictureLayout(null);
+    editor.focus();
+  };
+  /** Toggle the picture layout panel from the selected picture's layout. */
+  const togglePictureLayout = () => {
+    if (pictureLayout) closePictureLayout();
+    else if (f.picture) {
+      setLink(null);
+      setPageSetup(null);
+      setPictureLayout(createPictureLayoutState(f.picture));
     }
   };
 
   useToolbarCard(linkOpen, linkCard, linkBtn, linkInput, true, () => setLink(null));
   useToolbarCard(pageSetupOpen, pageSetupCard, pageSetupBtn, pageSetupFirst, false, () => setPageSetup(null));
+  useToolbarCard(pictureLayoutOpen, pictureLayoutCard, pictureLayoutBtn, pictureLayoutFirst, false, () => setPictureLayout(null));
 
   const onImage = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -300,6 +324,15 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
           <Icon name="table" />
         </Btn>
         <Btn title="Insert picture" onClick={() => fileInput.current?.click()}><Icon name="image" /></Btn>
+        <Btn
+          buttonRef={pictureLayoutBtn}
+          title="Picture layout"
+          expanded={pictureLayoutOpen}
+          disabled={readOnly || f.picture === null}
+          onClick={togglePictureLayout}
+        >
+          <Icon name="pictureLayout" />
+        </Btn>
         <Btn title="Page break (Ctrl+Enter)" onClick={c.pageBreak}><Icon name="pageBreak" /></Btn>
         <Btn buttonRef={pageSetupBtn} title="Page setup" expanded={pageSetupOpen} disabled={readOnly} onClick={togglePageSetup}>
           <Icon name="pageSetup" />
@@ -378,6 +411,18 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
             onDone={closePageSetup}
             onCancel={closePageSetup}
             firstFocusRef={pageSetupFirst}
+          />
+        </div>
+      )}
+      {pictureLayout && (
+        <div ref={pictureLayoutCard} className="essman-toolbar-card">
+          <PictureLayoutPanel
+            editor={editor}
+            state={pictureLayout}
+            onChange={(next) => setPictureLayout((cur) => cur && next)}
+            onDone={closePictureLayout}
+            onCancel={closePictureLayout}
+            firstFocusRef={pictureLayoutFirst}
           />
         </div>
       )}
