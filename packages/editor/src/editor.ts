@@ -1278,7 +1278,13 @@ export class EssmanEditor implements C.CommandHost {
     image: (bytes: Uint8Array, ext: string, widthPx: number, heightPx: number) => this.exec(C.insertImage(this, bytes, ext, widthPx, heightPx)),
     pictureLayout: (change: PictureLayoutChange) => {
       if (this.opts.editable === false) return false;
-      return this.exec(C.setPictureLayout(change, anchorFrameOf(this.cursorGeometry())));
+      const undoManager = this.opts.collab
+        ? (yUndoPluginKey.getState(this.activeView.state) as { undoManager?: { stopCapturing(): void } } | undefined)?.undoManager
+        : undefined;
+      undoManager?.stopCapturing();
+      const ok = this.exec(C.setPictureLayout(change, anchorFrameOf(this.cursorGeometry())));
+      undoManager?.stopCapturing();
+      return ok;
     },
     link: (href: string | null) => this.exec(C.setLink(this, href)),
     trackChanges: (on?: boolean) => this.setTrackChanges(on),

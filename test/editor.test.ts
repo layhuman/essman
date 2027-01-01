@@ -2286,23 +2286,69 @@ describe("picture layout commands", () => {
     const e2 = new EssmanEditor(mount(), { collab: { ydoc: b } });
     await tick();
 
-    selectPic(e1);
-    expect(e1.commands.pictureLayout({ placement: "behind", pageWide: true, vertical: { align: "top", relativeTo: "page" } })).toBe(true);
-    await tick();
-    expect(drawingOf(e2.exportDocx())).toEqual(drawingOf(e1.exportDocx()));
+    const checkSequence = async (base: string, part: string) => {
+      const typeEnd = (t: string) => {
+        const v = e1.activeView;
+        v.dispatch(v.state.tr.insertText(t, v.state.doc.content.size - 1));
+      };
+      const drawingTag = (ed: EssmanEditor) => elements(drawingOf(ed.exportDocx(), part))[0];
 
-    expect(e1.commands.undo()).toBe(true);
-    await tick();
-    expect(elements(drawingOf(e2.exportDocx()))[0].n).toBe("wp:inline");
+      // 1. Type, 2. behind, 3. front, 4. type again — all without a pause.
+      typeEnd("A");
+      selectPic(e1);
+      expect(e1.commands.pictureLayout({ placement: "behind", pageWide: true, vertical: { align: "top", relativeTo: "page" } })).toBe(true);
+      expect(e1.commands.pictureLayout({ placement: "front", horizontal: { align: "right", relativeTo: "margin" } })).toBe(true);
+      typeEnd("B");
+      await tick();
+
+      expect(e1.activeView.state.doc.textContent).toBe(`${base}AB`);
+      expect(e2.activeView.state.doc.textContent).toBe(`${base}AB`);
+      expect(drawingOf(e2.exportDocx(), part)).toEqual(drawingOf(e1.exportDocx(), part));
+      expect(drawingTag(e1).n).toBe("wp:anchor");
+      expect(drawingTag(e1).a?.behindDoc).toBe("0");
+
+      // Undo 1: removes "B", keeps front.
+      expect(e1.commands.undo()).toBe(true);
+      await tick();
+      for (const ed of [e1, e2]) {
+        expect(ed.activeView.state.doc.textContent).toBe(`${base}A`);
+        expect(drawingTag(ed).n).toBe("wp:anchor");
+        expect(drawingTag(ed).a?.behindDoc).toBe("0");
+      }
+
+      // Undo 2: back to behind, keeps "A".
+      expect(e1.commands.undo()).toBe(true);
+      await tick();
+      for (const ed of [e1, e2]) {
+        expect(ed.activeView.state.doc.textContent).toBe(`${base}A`);
+        expect(drawingTag(ed).n).toBe("wp:anchor");
+        expect(drawingTag(ed).a?.behindDoc).toBe("1");
+      }
+
+      // Undo 3: back to inline, keeps "A".
+      expect(e1.commands.undo()).toBe(true);
+      await tick();
+      for (const ed of [e1, e2]) {
+        expect(ed.activeView.state.doc.textContent).toBe(`${base}A`);
+        expect(drawingTag(ed).n).toBe("wp:inline");
+      }
+
+      // Undo 4: removes "A", back to initial state.
+      expect(e1.commands.undo()).toBe(true);
+      await tick();
+      for (const ed of [e1, e2]) {
+        expect(ed.activeView.state.doc.textContent).toBe(base);
+        expect(drawingTag(ed).n).toBe("wp:inline");
+      }
+    };
+
+    await checkSequence("Body", "word/document.xml");
 
     // In header
     expect(e1.editHeaderFooter("header", 0)).toBe(true);
     expect(e2.editHeaderFooter("header", 0)).toBe(true);
     await tick();
-    selectPic(e1);
-    expect(e1.commands.pictureLayout({ placement: "front", horizontal: { align: "right", relativeTo: "margin" } })).toBe(true);
-    await tick();
-    expect(drawingOf(e2.exportDocx(), "word/header1.xml")).toEqual(drawingOf(e1.exportDocx(), "word/header1.xml"));
+    await checkSequence("Hdr", "word/header1.xml");
 
     e1.destroy();
     e2.destroy();

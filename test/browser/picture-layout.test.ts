@@ -191,15 +191,18 @@ describe.skipIf(!chromium)("picture layout placement and sizing (Chromium)", () 
         await W.settle();
       }, where);
 
+      let prevV: { align: "top" | "center" | "bottom"; relativeTo: "page" | "margin" } | null = null;
       for (const c of cases) {
         const m = await page.evaluate(
           async ({ h, v }) => {
             const W = window as any;
             // Change horizontal alone, then vertical alone: each keeps the other.
             W.ed.commands.pictureLayout({ horizontal: h });
+            const afterH = W.ed.formatState().picture;
             W.ed.commands.pictureLayout({ vertical: v });
             await W.settle();
             return {
+              afterH,
               box: await W.picRect(".essman-anchor-abs"),
               paper: W.paperRect(0),
               margin: W.marginRect(0),
@@ -208,8 +211,11 @@ describe.skipIf(!chromium)("picture layout placement and sizing (Chromium)", () 
           },
           c,
         );
+        expect(m.afterH.horizontal).toEqual(c.h);
+        expect(m.afterH.vertical).toEqual(prevV);
         expect(m.layout.horizontal).toEqual(c.h);
         expect(m.layout.vertical).toEqual(c.v);
+        prevV = c.v;
         const hRef = c.h.relativeTo === "page" ? m.paper : m.margin;
         const vRef = c.v.relativeTo === "page" ? m.paper : m.margin;
         const expectedLeft =
