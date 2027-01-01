@@ -53,6 +53,14 @@ export interface PictureLayoutState {
   error: string | null;
 }
 
+function isAlreadyPageWide(initial: PictureLayout): boolean {
+  return (
+    initial.pageWide &&
+    initial.horizontal?.align === "left" &&
+    initial.horizontal.relativeTo === "page"
+  );
+}
+
 export function createPictureLayoutState(initial: PictureLayout): PictureLayoutState {
   return {
     initial,
@@ -61,7 +69,7 @@ export function createPictureLayoutState(initial: PictureLayout): PictureLayoutS
     horizontalRel: initial.horizontal?.relativeTo ?? "page",
     verticalAlign: initial.vertical?.align ?? "current",
     verticalRel: initial.vertical?.relativeTo ?? "page",
-    pageWide: initial.pageWide,
+    pageWide: isAlreadyPageWide(initial),
     dirty: {
       placement: false,
       horizontal: false,
@@ -113,7 +121,8 @@ export function PictureLayoutPanel({ editor, state, onChange, onDone, onCancel, 
   const applyBtnRef = useRef<HTMLButtonElement>(null);
 
   const isFloating = state.placement === "behind" || state.placement === "front";
-  const pageWideDisabled = !isFloating || state.initial.pageWide;
+  const alreadyPageWide = isAlreadyPageWide(state.initial);
+  const pageWideDisabled = !isFloating || alreadyPageWide;
   const hDisabled = !isFloating || state.pageWide;
   const hRelDisabled = hDisabled || state.horizontalAlign === "current";
   const vDisabled = !isFloating;
@@ -193,7 +202,7 @@ export function PictureLayoutPanel({ editor, state, onChange, onDone, onCancel, 
     onChange({
       ...state,
       pageWide: checked,
-      dirty: { ...state.dirty, pageWide: checked && !state.initial.pageWide },
+      dirty: { ...state.dirty, pageWide: checked && !alreadyPageWide },
       error: null,
     });
   };

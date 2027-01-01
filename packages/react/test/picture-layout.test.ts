@@ -84,6 +84,17 @@ const BODY_PAGE_WIDE = P(
     hPt: 120,
   }) + R("Banner picture."),
 );
+const BODY_PAGE_WIDE_OFFSET = P(
+  FLOATING_PIC({
+    behind: true,
+    hFrom: "column",
+    h: "<wp:posOffset>0</wp:posOffset>",
+    vFrom: "page",
+    v: "<wp:align>top</wp:align>",
+    wPt: 612,
+    hPt: 120,
+  }) + R("Shifted banner picture."),
+);
 const BODY_LOCKED = `<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${BODY_INLINE}</w:sdtContent></w:sdt>`;
 
 const PNG_1PX = Array.from(
@@ -91,7 +102,7 @@ const PNG_1PX = Array.from(
 );
 
 describe("PictureLayout helpers", () => {
-  it("builds a minimal change containing only untouched-free fields", () => {
+  it("builds a minimal change containing only the fields the user changed", () => {
     const base = createPictureLayoutState({
       placement: "behind",
       horizontal: { align: "center", relativeTo: "page" },
@@ -380,6 +391,79 @@ describe.skipIf(!chromium)("toolbar picture layout panel (Chromium)", () => {
     await layoutButton().click();
     expect(await panelInfo()).toMatchObject({
       behindPressed: "true",
+      hAlign: "left",
+      hRel: "page",
+      hAlignDisabled: true,
+      hRelDisabled: true,
+      pageWideChecked: true,
+      pageWideDisabled: true,
+    });
+  }, 30_000);
+
+  it("lets a page-wide picture not at the page's left edge be moved there or aligned horizontally", async () => {
+    await mount({ body: BODY_PAGE_WIDE_OFFSET });
+    await selectPic();
+    await page.evaluate(() => (window as any).spyPictureLayout());
+
+    // Values shown: checkbox unticked and enabled, horizontal shows Current position and is usable.
+    await layoutButton().click();
+    expect(await panelInfo()).toMatchObject({
+      behindPressed: "true",
+      hAlign: "current",
+      hHasCurrent: true,
+      hAlignDisabled: false,
+      hRelDisabled: true,
+      pageWideChecked: false,
+      pageWideDisabled: false,
+    });
+
+    // Choosing Right, Margins without ticking sends only horizontal.
+    await form().getByLabel("Horizontal", { exact: true }).selectOption("right");
+    await form().getByLabel("Horizontal relative to").selectOption("margin");
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await page.evaluate(() => (window as any).layoutCalls)).toEqual([
+      { horizontal: { align: "right", relativeTo: "margin" } },
+    ]);
+    expect((await selInfo()).layout).toMatchObject({
+      pageWide: true,
+      horizontal: { align: "right", relativeTo: "margin" },
+    });
+
+    // Reopen: still not at left of page, so checkbox is still unticked and enabled.
+    await layoutButton().click();
+    expect(await panelInfo()).toMatchObject({
+      hAlign: "right",
+      hRel: "margin",
+      hAlignDisabled: false,
+      hRelDisabled: false,
+      pageWideChecked: false,
+      pageWideDisabled: false,
+    });
+
+    // Ticking "As wide as the page" and Apply sends pageWide: true and moves it to Left, Page.
+    await form().getByLabel("As wide as the page").check();
+    expect(await panelInfo()).toMatchObject({
+      pageWideChecked: true,
+      hAlign: "left",
+      hRel: "page",
+      hAlignDisabled: true,
+      hRelDisabled: true,
+    });
+    await form().getByRole("button", { name: "Apply" }).click();
+    await noPanel();
+    expect(await page.evaluate(() => (window as any).layoutCalls)).toEqual([
+      { horizontal: { align: "right", relativeTo: "margin" } },
+      { pageWide: true },
+    ]);
+    expect((await selInfo()).layout).toMatchObject({
+      pageWide: true,
+      horizontal: { align: "left", relativeTo: "page" },
+    });
+
+    // Now it really is left of the page, so the checkbox is ticked and disabled.
+    await layoutButton().click();
+    expect(await panelInfo()).toMatchObject({
       hAlign: "left",
       hRel: "page",
       hAlignDisabled: true,
