@@ -214,6 +214,10 @@ describe("pictureLayout and withPictureLayout", () => {
     expect(textContent(child(child(anchor, "wp:positionH"), "wp:posOffset")!)).toBe("0");
     expect(attr(child(anchor, "wp:positionV"), "relativeFrom")).toBe("paragraph");
     expect(textContent(child(child(anchor, "wp:positionV"), "wp:posOffset")!)).toBe("0");
+    const origInline = elements(orig)[0];
+    for (const part of ["wp:docPr", "wp:cNvGraphicFramePr", "a:graphic"]) {
+      expect(child(anchor, part)).toEqual(child(origInline, part));
+    }
   });
 
   it("switches floating/wrapped to behind or front in place, keeping relativeHeight and unknown children", () => {
@@ -273,6 +277,115 @@ describe("pictureLayout and withPictureLayout", () => {
     const aExt = child(child(child(child(child(child(inline, "a:graphic"), "a:graphicData"), "pic:pic"), "pic:spPr"), "a:xfrm"), "a:ext")!;
     expect(attr(aExt, "cx")).toBe(String(ptToEmu(468)));
     expect(attr(aExt, "cy")).toBe(String(ptToEmu(234)));
+
+    // Without a new size, wp:docPr, wp:cNvGraphicFramePr and the whole a:graphic stay identical.
+    const sameSize = anchorDrawing({ cx: ptToEmu(200), cy: ptToEmu(100) });
+    const sameOut = withPictureLayout(sameSize, { placement: "inline" }, frame)!;
+    const origAnchor = elements(sameSize)[0];
+    const sameInline = elements(sameOut)[0];
+    for (const part of ["wp:docPr", "wp:cNvGraphicFramePr", "a:graphic"]) {
+      expect(child(sameInline, part)).toEqual(child(origAnchor, part));
+    }
+  });
+
+  it("keeps xmlns and xmlns:* declarations when converting floating to inline", () => {
+    const orig = anchorDrawing({
+      attrs:
+        'xmlns="http://example.com/default" ' +
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+        'xmlns:custom="http://example.com/custom" ' +
+        'wp14:anchorId="44444444"',
+    });
+    const out = withPictureLayout(orig, { placement: "inline" }, frame)!;
+    const inline = elements(out)[0];
+    expect(inline.a).toMatchObject({
+      distT: "10",
+      distB: "20",
+      distL: "30",
+      distR: "40",
+      xmlns: "http://example.com/default",
+      "xmlns:a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+      "xmlns:pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+      "xmlns:custom": "http://example.com/custom",
+      "wp14:anchorId": "44444444",
+    });
+  });
+
+  it("unwraps mc:AlternateContent positions and inserts missing positions in schema order", () => {
+    const mcNS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"';
+    const mcH =
+      `<mc:AlternateContent ${mcNS}>` +
+      `<mc:Choice Requires="wp14"><wp:positionH relativeFrom="page"><wp14:pctPosHOffset>10000</wp14:pctPosHOffset></wp:positionH></mc:Choice>` +
+      `<mc:Fallback><wp:positionH relativeFrom="page"><wp:posOffset>777240</wp:posOffset></wp:positionH></mc:Fallback>` +
+      `</mc:AlternateContent>`;
+    const mcV =
+      `<mc:AlternateContent ${mcNS}>` +
+      `<mc:Choice Requires="wp14"><wp:positionV relativeFrom="page"><wp14:pctPosVOffset>20000</wp14:pctPosVOffset></wp:positionV></mc:Choice>` +
+      `<mc:Fallback><wp:positionV relativeFrom="page"><wp:posOffset>999999</wp:posOffset></wp:positionV></mc:Fallback>` +
+      `</mc:AlternateContent>`;
+    const wrapped = parseXml(
+      `<w:drawing ${NS} ${mcNS}><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1">` +
+        `<wp:simplePos x="0" y="0"/>${mcH}${mcV}` +
+        `<wp:extent cx="${ptToEmu(200)}" cy="${ptToEmu(100)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
+        `<wp:wrapNone/><wp:docPr id="1" name="P"/><wp:cNvGraphicFramePr/>${picGraphic(ptToEmu(200), ptToEmu(100))}` +
+        `</wp:anchor></w:drawing>`,
+    ).root;
+
+    // H alone: replaces mc:AlternateContent for H, keeps V wrapped.
+    const hOut = withPictureLayout(wrapped, { horizontal: { align: "right", relativeTo: "margin" } }, frame)!;
+    const hAnchor = elements(hOut)[0];
+    expect(childNames(hAnchor).slice(0, 4)).toEqual(["wp:simplePos", "wp:positionH", "mc:AlternateContent", "wp:extent"]);
+    expect(attr(child(hAnchor, "wp:positionH"), "relativeFrom")).toBe("margin");
+    expect(textContent(child(child(hAnchor, "wp:positionH"), "wp:align")!)).toBe("right");
+
+    // V alone: replaces mc:AlternateContent for V, keeps H wrapped.
+    const vOut = withPictureLayout(wrapped, { vertical: { align: "center", relativeTo: "page" } }, frame)!;
+    const vAnchor = elements(vOut)[0];
+    expect(childNames(vAnchor).slice(0, 4)).toEqual(["wp:simplePos", "mc:AlternateContent", "wp:positionV", "wp:extent"]);
+    expect(attr(child(vAnchor, "wp:positionV"), "relativeFrom")).toBe("page");
+    expect(textContent(child(child(vAnchor, "wp:positionV"), "wp:align")!)).toBe("center");
+
+    // pageWide: replaces H with left-of-page, keeps V wrapped.
+    const pwOut = withPictureLayout(wrapped, { pageWide: true }, frame)!;
+    const pwAnchor = elements(pwOut)[0];
+    expect(childNames(pwAnchor).slice(0, 4)).toEqual(["wp:simplePos", "wp:positionH", "mc:AlternateContent", "wp:extent"]);
+    expect(attr(child(pwAnchor, "wp:positionH"), "relativeFrom")).toBe("page");
+    expect(textContent(child(child(pwAnchor, "wp:positionH"), "wp:align")!)).toBe("left");
+    expect(attr(child(pwAnchor, "wp:extent"), "cx")).toBe(String(ptToEmu(frame.pageWidthPt)));
+
+    // Missing H and V: inserted after wp:simplePos, H before V.
+    const missing = parseXml(
+      `<w:drawing ${NS}><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="true" relativeHeight="1" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1">` +
+        `<wp:simplePos x="0" y="0"/>` +
+        `<wp:extent cx="${ptToEmu(200)}" cy="${ptToEmu(100)}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>` +
+        `<wp:wrapNone/><wp:docPr id="1" name="P"/><wp:cNvGraphicFramePr/>${picGraphic(ptToEmu(200), ptToEmu(100))}` +
+        `</wp:anchor></w:drawing>`,
+    ).root;
+    const insOut = withPictureLayout(
+      missing,
+      { vertical: { align: "top", relativeTo: "page" }, horizontal: { align: "left", relativeTo: "margin" } },
+      frame,
+    )!;
+    const insAnchor = elements(insOut)[0];
+    expect(attr(insAnchor, "simplePos")).toBe("0");
+    expect(childNames(insAnchor).slice(0, 4)).toEqual(["wp:simplePos", "wp:positionH", "wp:positionV", "wp:extent"]);
+  });
+
+  it("refuses pageWide when wp:extent is missing or not positive, and clears simplePos=\"true\"", () => {
+    const noExtent = parseXml(
+      `<w:drawing ${NS}><wp:anchor behindDoc="0"><wp:simplePos x="0" y="0"/>` +
+        `<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>` +
+        `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>` +
+        `<wp:wrapNone/>${picGraphic()}</wp:anchor></w:drawing>`,
+    ).root;
+    expect(withPictureLayout(noExtent, { pageWide: true }, frame)).toBeNull();
+    expect(withPictureLayout(anchorDrawing({ cx: 0, cy: 100 }), { pageWide: true }, frame)).toBeNull();
+    expect(withPictureLayout(anchorDrawing({ cx: -5, cy: 100 }), { pageWide: true }, frame)).toBeNull();
+
+    const trueSp = anchorDrawing({ simplePos: "true" });
+    const cleared = withPictureLayout(trueSp, { horizontal: { align: "center", relativeTo: "page" } }, frame)!;
+    expect(attr(elements(cleared)[0], "simplePos")).toBe("0");
   });
 
   it("updates alignment, clears simplePos=1, handles pageWide scaling and overrides horizontal", () => {

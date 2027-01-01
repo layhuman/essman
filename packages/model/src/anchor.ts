@@ -261,12 +261,12 @@ function validChange(change: unknown): change is PictureLayoutChange {
   return true;
 }
 
-function scaleBox(box: XElement, pic: XElement, targetWidthPt: number) {
+function scaleBox(box: XElement, pic: XElement, targetWidthPt: number): boolean {
   const extent = child(box, "wp:extent");
-  if (!extent) return;
+  if (!extent) return false;
   const cx = Number(attr(extent, "cx") ?? 0);
   const cy = Number(attr(extent, "cy") ?? 0);
-  if (!(cx > 0) || !Number.isFinite(cy)) return;
+  if (!(cx > 0) || !Number.isFinite(cy)) return false;
   const newCx = ptToEmu(targetWidthPt);
   const factor = newCx / cx;
   const newCy = Math.round(cy * factor);
@@ -282,14 +282,50 @@ function scaleBox(box: XElement, pic: XElement, targetWidthPt: number) {
   if (box.c) {
     box.c = box.c.filter((n) => typeof n === "string" || (n.n !== "wp14:sizeRelH" && n.n !== "wp14:sizeRelV"));
   }
+  return true;
+}
+
+function holdsPosition(node: XElement | string, name: "wp:positionH" | "wp:positionV"): boolean {
+  if (typeof node === "string") return false;
+  if (node.n === name) return true;
+  if (node.n !== "mc:AlternateContent") return false;
+  return elements(node).some((branch) => (branch.n === "mc:Choice" || branch.n === "mc:Fallback") && child(branch, name) !== undefined);
 }
 
 function setPositionAlign(anchor: XElement, name: "wp:positionH" | "wp:positionV", target: PictureAlign<string>) {
-  const pos = child(anchor, name);
-  if (!pos) return;
-  pos.a = { relativeFrom: target.relativeTo };
-  pos.c = [el("wp:align", null, [target.align])];
-  if (attr(anchor, "simplePos") === "1") {
+  const pos = el(name, { relativeFrom: target.relativeTo }, [el("wp:align", null, [target.align])]);
+  const c = anchor.c ?? [];
+  const idx = c.findIndex((n) => holdsPosition(n, name));
+  if (idx >= 0) {
+    c[idx] = pos;
+  } else {
+    let insertAt = -1;
+    if (name === "wp:positionV") {
+      const hIdx = c.findIndex((n) => holdsPosition(n, "wp:positionH"));
+      if (hIdx >= 0) insertAt = hIdx + 1;
+    }
+    if (insertAt < 0) {
+      const spIdx = c.findIndex((n) => typeof n !== "string" && n.n === "wp:simplePos");
+      if (spIdx >= 0) insertAt = spIdx + 1;
+    }
+    if (insertAt < 0) {
+      const afterIdx = c.findIndex(
+        (n) =>
+          typeof n !== "string" &&
+          (holdsPosition(n, "wp:positionV") ||
+            n.n === "wp:extent" ||
+            n.n === "wp:effectExtent" ||
+            n.n.startsWith("wp:wrap") ||
+            n.n === "wp:docPr" ||
+            n.n === "wp:cNvGraphicFramePr" ||
+            n.n === "a:graphic"),
+      );
+      insertAt = afterIdx >= 0 ? afterIdx : 0;
+    }
+    c.splice(insertAt, 0, pos);
+  }
+  anchor.c = c;
+  if (attr(anchor, "simplePos") === "1" || attr(anchor, "simplePos") === "true") {
     anchor.a = { ...anchor.a, simplePos: "0" };
   }
 }
@@ -354,7 +390,7 @@ export function withPictureLayout(x: XElement, change: PictureLayoutChange, fram
       const a: Record<string, string> = {};
       for (const k of DIST_ATTRS) a[k] = attr(box, k) ?? "0";
       for (const [k, v] of Object.entries(box.a ?? {})) {
-        if (k.startsWith("wp14:")) a[k] = v;
+        if (k.startsWith("wp14:") || k === "xmlns" || k.startsWith("xmlns:")) a[k] = v;
       }
       const kids: XElement[] = [];
       for (const name of INLINE_CHILDREN) {
@@ -364,7 +400,7 @@ export function withPictureLayout(x: XElement, change: PictureLayoutChange, fram
       const inline = el("wp:inline", a, kids);
       const extent = child(inline, "wp:extent");
       if (extent && emuToPt(attr(extent, "cx") ?? 0) > frame.contentWidthPt) {
-        scaleBox(inline, pic, frame.contentWidthPt);
+        if (!scaleBox(inline, pic, frame.contentWidthPt)) return null;
       }
       next.c = [inline];
     }
@@ -421,8 +457,8 @@ export function withPictureLayout(x: XElement, change: PictureLayoutChange, fram
     }
   }
 
-  if (change.pageWide) {
-    scaleBox(anchor, pic, frame.pageWidthPt);
+  if (change.pageWide && !scaleBox(anchor, pic, frame.pageWidthPt)) {
+    return null;
   }
   const hTarget = change.pageWide ? { align: "left", relativeTo: "page" as const } : change.horizontal;
   if (hTarget) setPositionAlign(anchor, "wp:positionH", hTarget);

@@ -2183,13 +2183,11 @@ describe("picture layout commands", () => {
     expect((sel as NodeSelection).node.marks.some((m) => m.type.name === "run")).toBe(true);
 
     // No-op returns true without changing undo state / dispatching a doc change.
-    let changed = false;
-    editor.view.dom; // ensure alive
     const beforeState = editor.view.state;
     expect(editor.commands.pictureLayout({ placement: "behind" })).toBe(true);
     expect(editor.view.state).toBe(beforeState);
-    expect(changed).toBe(false);
 
+    const layoutBeforeExport = editor.formatState().picture;
     const exported = editor.exportDocx();
     const pkgAfter = OpcPackage.fromZip(exported);
     expect(pkgAfter.getText("word/header1.xml")).toBe(headerBefore);
@@ -2208,6 +2206,11 @@ describe("picture layout commands", () => {
       "a:graphic",
     ]);
     expect(afterRoundTrip).toEqual(inEditor);
+
+    const reopened = new EssmanEditor(mount(), { document: importDocx(exported) });
+    selectPic(reopened);
+    expect(reopened.formatState().picture).toEqual(layoutBeforeExport);
+    reopened.destroy();
 
     // Undo restores inline in one step.
     expect(editor.commands.undo()).toBe(true);
