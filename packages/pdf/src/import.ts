@@ -48,19 +48,31 @@ import {
   parseXml,
   serializeXml,
   setProp,
+  CT,
   PPR_ORDER,
   RPR_ORDER,
   TBLPR_ORDER,
   TCPR_ORDER,
   SECTPR_ORDER,
   REL_TYPES,
+  ROOT_NS_ATTRS,
   type OpcPackage,
   type PropList,
   type XElement,
   type XNode,
 } from "@essman/ooxml";
 import { safeLinkTarget } from "@essman/model";
-import { importDocx, type EssmanDocument } from "@essman/docx";
+import { importDocx, withStoryReference, withTitlePg, type EssmanDocument } from "@essman/docx";
+import {
+  buildRelsXml,
+  extractSectionHeadersFooters,
+  groupSections,
+  pictureSharesLineHeight,
+  sliceRuns,
+  type MatchedSegmentTemplate,
+  type MatchedSlot,
+  type SectionHeaderFooter,
+} from "./headers-footers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1800,6 +1812,7 @@ function buildSectionPr(
   widthPt: number,
   heightPt: number,
   margins: { leftPt: number; rightPt: number; topPt: number; bottomPt: number },
+  headerFooter?: { headerPt?: number; footerPt?: number },
 ): XElement {
   const pgSzAttrs: Record<string, string> = {
     "w:w": String(ptToTwips(widthPt)),
@@ -1815,8 +1828,8 @@ function buildSectionPr(
       "w:right": String(ptToTwips(margins.rightPt)),
       "w:bottom": String(ptToTwips(margins.bottomPt)),
       "w:left": String(ptToTwips(margins.leftPt)),
-      "w:header": "720",
-      "w:footer": "720",
+      "w:header": String(ptToTwips(headerFooter?.headerPt ?? 36)),
+      "w:footer": String(ptToTwips(headerFooter?.footerPt ?? 36)),
       "w:gutter": "0",
     }),
     SECTPR_ORDER,
@@ -2100,37 +2113,53 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
   // Relationships are written once at the end: a file can hold thousands of links.
   const relsPart = "word/_rels/document.xml.rels";
   const relsParsed = parseXml(pkg.getText(relsPart)!);
-  const newRels: XElement[] = [];
-  const linkRelCache = new Map<string, string>();
-  const addExternalLink = (href: string): string => {
-    let rId = linkRelCache.get(href);
-    if (!rId) {
-      rId = `rIdLink${linkRelCache.size + 1}`;
-      linkRelCache.set(href, rId);
-      newRels.push(el("Relationship", { Id: rId, Type: REL_TYPES.hyperlink, Target: href, TargetMode: "External" }));
-    }
-    return rId;
-  };
-  // Keep page picture docPr ids as the page number `n`; start embedded ids after `pages.length`.
-  let nextDrawingId = pages.length + 1;
-  const mediaByHash = new Map<string, string>();
-  const mediaByRef = new WeakMap<Uint8Array, string>();
-  const addEmbeddedMedia = (pic: EmbeddedPicture): string => {
-    const cached = mediaByRef.get(pic.data);
+  const mediaPartByHash = new Map<string, string>();
+  const mediaPartByRef = new WeakMap<Uint8Array, string>();
+  const ensureMediaPart = (pic: EmbeddedPicture): string => {
+    const cached = mediaPartByRef.get(pic.data);
     if (cached) return cached;
     const hash = createHash("sha256").update(pic.data).digest("hex");
-    let rId = mediaByHash.get(hash);
-    if (!rId) {
-      const idx = mediaByHash.size + 1;
-      const part = `media/image${idx}.${pic.format}`;
-      rId = `rIdImg${idx}`;
+    let part = mediaPartByHash.get(hash);
+    if (!part) {
+      const idx = mediaPartByHash.size + 1;
+      part = `media/image${idx}.${pic.format}`;
       pkg.setBytes(`word/${part}`, pic.data);
-      newRels.push(el("Relationship", { Id: rId, Type: REL_TYPES.image, Target: part }));
-      mediaByHash.set(hash, rId);
+      mediaPartByHash.set(hash, part);
     }
-    mediaByRef.set(pic.data, rId);
-    return rId;
+    mediaPartByRef.set(pic.data, part);
+    return part;
   };
+  const makeRelCollector = () => {
+    const rels: XElement[] = [];
+    const linkCache = new Map<string, string>();
+    const imgCache = new Map<string, string>();
+    const addExternalLink = (href: string): string => {
+      let rId = linkCache.get(href);
+      if (!rId) {
+        rId = `rIdLink${linkCache.size + 1}`;
+        linkCache.set(href, rId);
+        rels.push(el("Relationship", { Id: rId, Type: REL_TYPES.hyperlink, Target: href, TargetMode: "External" }));
+      }
+      return rId;
+    };
+    const addEmbeddedMedia = (pic: EmbeddedPicture): string => {
+      const target = ensureMediaPart(pic);
+      let rId = imgCache.get(target);
+      if (!rId) {
+        rId = `rIdImg${imgCache.size + 1}`;
+        imgCache.set(target, rId);
+        rels.push(el("Relationship", { Id: rId, Type: REL_TYPES.image, Target: target }));
+      }
+      return rId;
+    };
+    return { rels, addExternalLink, addEmbeddedMedia };
+  };
+  const docRels = makeRelCollector();
+  const newRels = docRels.rels;
+  const addExternalLink = docRels.addExternalLink;
+  const addEmbeddedMedia = docRels.addEmbeddedMedia;
+  // Keep page picture docPr ids as the page number `n`; start embedded ids after `pages.length`.
+  let nextDrawingId = pages.length + 1;
 
   const docParsed = parseXml(pkg.getText("word/document.xml")!);
   const body = child(docParsed.root, "w:body")!;
@@ -2145,18 +2174,277 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
   }
 
   const pageLines = pages.map((p) => groupSpansIntoLines(p.spans, bodyStyle.fontSizePt));
-  const sizes = headingSizes(pageLines, bodyStyle.fontSizePt);
-  const budget = { segments: 0, cells: MAX_TABLE_CELLS };
-  const pagePics = pages.map((p, idx) => classifyPagePictures(pageLines[idx]!, p.picture ? [] : (p.pictures ?? [])));
-  const pageMargins = pages.map((p, idx) => estimatePageMargins(pageLines[idx]!, p.widthPt, p.heightPt, pagePics[idx]!.inline));
+  const rawPagePictures: EmbeddedPicture[][] = pages.map((p) => (p.picture ? [] : [...(p.pictures ?? [])]));
   /** A page of another size or orientation needs its own section, and a picture of a page has it to itself. */
   const endsSection = (idx: number) => {
     const [page, next] = [pages[idx]!, pages[idx + 1]];
     return !next || Boolean(page.picture || next.picture) || Math.abs(next.widthPt - page.widthPt) > 4 || Math.abs(next.heightPt - page.heightPt) > 4;
   };
+  const sections = groupSections(pages, endsSection);
+  const sectionHfs: SectionHeaderFooter[] = extractSectionHeadersFooters(pages, sections, pageLines, rawPagePictures);
+
+  const sizes = headingSizes(pageLines, bodyStyle.fontSizePt);
+  const budget = { segments: 0, cells: MAX_TABLE_CELLS };
+  const pagePics = pages.map((_, idx) => classifyPagePictures(pageLines[idx]!, rawPagePictures[idx]!));
+  const pageMargins = pages.map((p, idx) => estimatePageMargins(pageLines[idx]!, p.widthPt, p.heightPt, pagePics[idx]!.inline));
   // A section has the margins of its last page.
   const sectionMargins = [...pageMargins];
   for (let idx = pages.length - 2; idx >= 0; idx--) if (!endsSection(idx)) sectionMargins[idx] = sectionMargins[idx + 1]!;
+
+  // Adjust section margins so headers/footers do not collide with body text,
+  // and build the header/footer OOXML parts and their section references.
+  const nsAttrs = Object.entries(ROOT_NS_ATTRS).map(([k, v]) => `${k}="${v}"`).join(" ");
+  const HEADER_FOOTER_STYLE_XML: Record<"header" | "footer", string> = {
+    header: `<w:style w:type="paragraph" w:styleId="Header"><w:name w:val="header"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>`,
+    footer: `<w:style w:type="paragraph" w:styleId="Footer"><w:name w:val="footer"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>`,
+  };
+  let stylesModified = false;
+  const stylesParsed = parseXml(pkg.getText("word/styles.xml")!);
+  const ensureStoryStyle = (kind: "header" | "footer") => {
+    const styleId = kind === "header" ? "Header" : "Footer";
+    if (!elements(stylesParsed.root, "w:style").some((s) => s.a?.["w:styleId"] === styleId)) {
+      stylesParsed.root.c = [
+        ...(stylesParsed.root.c ?? []),
+        elements(parseXml(`<w:styles ${nsAttrs}>${HEADER_FOOTER_STYLE_XML[kind]}</w:styles>`).root)[0]!,
+      ];
+      stylesModified = true;
+    }
+  };
+  const storyCounts = { header: 0, footer: 0 };
+  const buildTemplateChildren = (
+    tpl: MatchedSegmentTemplate,
+    addLink: (href: string) => string,
+  ): XElement[] => {
+    const defaults = { font: bodyStyle.font, fontSizePt: bodyStyle.fontSizePt, isHeading: false };
+    const out: XElement[] = [];
+    for (const tok of tpl.tokens) {
+      if (tok.kind === "text") {
+        const runs = sliceRuns(tpl.segment.runs, tok.start, tok.end);
+        if (runs.length) out.push(...buildParagraphChildren(runs, defaults, addLink));
+      } else {
+        const fieldRuns = sliceRuns(tpl.segment.runs, tok.start, tok.end);
+        const sampleRun = fieldRuns[0] ?? {};
+        const rEl = buildRunElement({ ...sampleRun, text: tok.fallback, href: undefined }, defaults);
+        const instr = tok.kind === "page" ? " PAGE " : " NUMPAGES ";
+        out.push(el("w:fldSimple", { "w:instr": instr }, [rEl]));
+      }
+    }
+    return out;
+  };
+  const addStoryPart = (
+    kind: "header" | "footer",
+    slot: MatchedSlot | null,
+    widthPt: number,
+    margins: PageMargins,
+  ): string => {
+    const n = ++storyCounts[kind];
+    const part = `word/${kind}${n}.xml`;
+    const styleId = kind === "header" ? "Header" : "Footer";
+    const tag = kind === "header" ? "w:hdr" : "w:ftr";
+    const rId = `rId${kind === "header" ? "Hdr" : "Ftr"}${n}`;
+    ensureStoryStyle(kind);
+    pkg.ensureContentType(part, CT[kind]);
+    newRels.push(el("Relationship", { Id: rId, Type: REL_TYPES[kind], Target: `${kind}${n}.xml` }));
+
+    const partRels = makeRelCollector();
+    const paragraphs: XElement[] = [];
+
+    if (slot) {
+      const colLeft = margins.leftPt;
+      const colRight = Math.max(colLeft + 100, widthPt - margins.rightPt);
+      const colWidth = colRight - colLeft;
+      const colCenter = (colLeft + colRight) / 2;
+      const pageCenter = widthPt / 2;
+
+      const floatingPics: EmbeddedPicture[] = [];
+      const inlinePics: EmbeddedPicture[] = [];
+      for (const pic of slot.pictures) {
+        const outside = pic.left < colLeft - 0.5 || pic.left + pic.width > colRight + 0.5;
+        if (outside || pictureSharesLineHeight(pic, slot.lines)) floatingPics.push(pic);
+        else inlinePics.push(pic);
+      }
+
+      const emitInlinePic = (pic: EmbeddedPicture) => {
+        let pPr: PropList = setProp([], el("w:pStyle", { "w:val": styleId }), PPR_ORDER);
+        const mid = pic.left + pic.width / 2;
+        if (pic.width < colWidth * 0.85 && Math.abs(mid - colCenter) <= 10) {
+          pPr = setProp(pPr, el("w:jc", { "w:val": "center" }), PPR_ORDER);
+        } else if (Math.abs(pic.left + pic.width - colRight) <= 8 && pic.left > colLeft + 24) {
+          pPr = setProp(pPr, el("w:jc", { "w:val": "right" }), PPR_ORDER);
+        } else if (pic.left - colLeft > 6) {
+          pPr = setProp(pPr, el("w:ind", { "w:left": String(ptToTwips(pic.left - colLeft)) }), PPR_ORDER);
+        }
+        const id = nextDrawingId++;
+        const imgRId = partRels.addEmbeddedMedia(pic);
+        paragraphs.push(
+          el("w:p", null, [
+            el("w:pPr", null, pPr),
+            el("w:r", null, [buildDrawingXml({ rId: imgRId, id, name: `Picture ${id}`, widthPt: pic.width, heightPt: pic.height })]),
+          ]),
+        );
+      };
+
+      const emitLine = (ml: MatchedSlot["lines"][number]) => {
+        let pPr: PropList = setProp([], el("w:pStyle", { "w:val": styleId }), PPR_ORDER);
+        const content: XElement[] = [];
+        if (ml.templates.length === 1) {
+          const tpl = ml.templates[0]!;
+          const seg = tpl.segment;
+          const segW = seg.right - seg.left;
+          const mid = (seg.left + seg.right) / 2;
+          if (segW < colWidth * 0.85 && (Math.abs(mid - pageCenter) <= 10 || Math.abs(mid - colCenter) <= 10)) {
+            pPr = setProp(pPr, el("w:jc", { "w:val": "center" }), PPR_ORDER);
+          } else if (Math.abs(seg.right - colRight) <= 10 && seg.left > colLeft + 24) {
+            pPr = setProp(pPr, el("w:jc", { "w:val": "right" }), PPR_ORDER);
+          }
+          content.push(...buildTemplateChildren(tpl, partRels.addExternalLink));
+        } else {
+          const tabs: XElement[] = [];
+          for (let ti = 0; ti < ml.templates.length; ti++) {
+            const tpl = ml.templates[ti]!;
+            if (ti > 0) {
+              const seg = tpl.segment;
+              const isLast = ti === ml.templates.length - 1;
+              const mid = (seg.left + seg.right) / 2;
+              if (isLast && Math.abs(seg.right - colRight) <= 12) {
+                tabs.push(el("w:tab", { "w:val": "right", "w:pos": String(ptToTwips(colWidth)) }));
+              } else if (Math.abs(mid - pageCenter) <= 12 || Math.abs(mid - colCenter) <= 12) {
+                tabs.push(el("w:tab", { "w:val": "center", "w:pos": String(ptToTwips(colCenter - colLeft)) }));
+              } else {
+                tabs.push(el("w:tab", { "w:val": "left", "w:pos": String(ptToTwips(Math.max(0, seg.left - colLeft))) }));
+              }
+              content.push(el("w:r", null, [el("w:tab")]));
+            }
+            content.push(...buildTemplateChildren(tpl, partRels.addExternalLink));
+          }
+          if (tabs.length) pPr = setProp(pPr, el("w:tabs", null, tabs), PPR_ORDER);
+        }
+        paragraphs.push(el("w:p", null, [el("w:pPr", null, pPr), ...content]));
+      };
+
+      if (kind === "header") {
+        for (const pic of inlinePics) emitInlinePic(pic);
+        for (const ml of slot.lines) emitLine(ml);
+      } else {
+        for (const ml of slot.lines) emitLine(ml);
+        for (const pic of inlinePics) emitInlinePic(pic);
+      }
+
+      if (floatingPics.length) {
+        if (!paragraphs.length) {
+          paragraphs.push(el("w:p", null, [el("w:pPr", null, [el("w:pStyle", { "w:val": styleId })])]));
+        }
+        const anchorRuns = floatingPics.map((pic) => {
+          const id = nextDrawingId++;
+          const imgRId = partRels.addEmbeddedMedia(pic);
+          return el("w:r", null, [
+            buildDrawingXml({
+              rId: imgRId,
+              id,
+              name: `Picture ${id}`,
+              widthPt: pic.width,
+              heightPt: pic.height,
+              anchor: { leftPt: pic.left, topPt: pic.top, relativeFromV: "page" },
+            }),
+          ]);
+        });
+        const firstP = paragraphs[0]!;
+        const kids = firstP.c ?? [];
+        const pPrIdx = kids.findIndex((c) => typeof c !== "string" && c.n === "w:pPr");
+        firstP.c = pPrIdx >= 0 ? [...kids.slice(0, pPrIdx + 1), ...anchorRuns, ...kids.slice(pPrIdx + 1)] : [...anchorRuns, ...kids];
+      }
+    }
+
+    if (!paragraphs.length) {
+      paragraphs.push(el("w:p", null, [el("w:pPr", null, [el("w:pStyle", { "w:val": styleId })])]));
+    }
+    const root: XElement = { n: tag, a: { ...ROOT_NS_ATTRS }, c: paragraphs };
+    pkg.setText(part, serializeXml({ declaration: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, root }));
+    if (partRels.rels.length) {
+      pkg.setText(
+        `word/_rels/${kind}${n}.xml.rels`,
+        serializeXml({ declaration: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, root: buildRelsXml(partRels.rels) }),
+      );
+    }
+    return rId;
+  };
+
+  const clampPt = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const sectionSectPrByEnd = new Map<number, XElement>();
+  let seenDefaultHeader = false;
+  let seenDefaultFooter = false;
+  let seenFirstHeader = false;
+  let seenFirstFooter = false;
+
+  for (const shf of sectionHfs) {
+    const endIdx = shf.section.end;
+    const endPage = pages[endIdx]!;
+    const baseMargins = sectionMargins[endIdx]!;
+    const adjMargins: PageMargins = { ...baseMargins };
+    let headerPt = 36;
+    let footerPt = 36;
+
+    if (shf.header) {
+      headerPt = clampPt(shf.header.minTopPt, 18, Math.max(18, adjMargins.topPt - 12));
+      adjMargins.topPt = Math.max(adjMargins.topPt, Math.min(endPage.heightPt * 0.28, shf.header.maxBottomPt + 12));
+    }
+    if (shf.footer) {
+      footerPt = clampPt(endPage.heightPt - shf.footer.maxBottomPt, 18, Math.max(18, adjMargins.bottomPt - 12));
+      adjMargins.bottomPt = Math.max(adjMargins.bottomPt, Math.min(endPage.heightPt * 0.28, endPage.heightPt - shf.footer.minTopPt + 12));
+    }
+    for (let i = shf.section.start; i <= endIdx; i++) sectionMargins[i] = adjMargins;
+
+    let sectPr = buildSectionPr(endPage.widthPt, endPage.heightPt, adjMargins, { headerPt, footerPt });
+
+    // Attach default header / footer (or empty one to stop inheritance from an earlier section).
+    if (shf.header) {
+      const hdrRId = addStoryPart("header", shf.header, endPage.widthPt, adjMargins);
+      sectPr = withStoryReference(sectPr, "header", "default", hdrRId);
+      seenDefaultHeader = true;
+      if (shf.titlePg) {
+        if (shf.header.allPages) {
+          sectPr = withStoryReference(sectPr, "header", "first", hdrRId);
+          seenFirstHeader = true;
+        } else if (seenFirstHeader) {
+          const emptyFirst = addStoryPart("header", null, endPage.widthPt, adjMargins);
+          sectPr = withStoryReference(sectPr, "header", "first", emptyFirst);
+        }
+      }
+    } else if (seenDefaultHeader) {
+      const emptyHdr = addStoryPart("header", null, endPage.widthPt, adjMargins);
+      sectPr = withStoryReference(sectPr, "header", "default", emptyHdr);
+      if (shf.titlePg && seenFirstHeader) {
+        const emptyFirst = addStoryPart("header", null, endPage.widthPt, adjMargins);
+        sectPr = withStoryReference(sectPr, "header", "first", emptyFirst);
+      }
+    }
+
+    if (shf.footer) {
+      const ftrRId = addStoryPart("footer", shf.footer, endPage.widthPt, adjMargins);
+      sectPr = withStoryReference(sectPr, "footer", "default", ftrRId);
+      seenDefaultFooter = true;
+      if (shf.titlePg) {
+        if (shf.footer.allPages) {
+          sectPr = withStoryReference(sectPr, "footer", "first", ftrRId);
+          seenFirstFooter = true;
+        } else if (seenFirstFooter) {
+          const emptyFirst = addStoryPart("footer", null, endPage.widthPt, adjMargins);
+          sectPr = withStoryReference(sectPr, "footer", "first", emptyFirst);
+        }
+      }
+    } else if (seenDefaultFooter) {
+      const emptyFtr = addStoryPart("footer", null, endPage.widthPt, adjMargins);
+      sectPr = withStoryReference(sectPr, "footer", "default", emptyFtr);
+      if (shf.titlePg && seenFirstFooter) {
+        const emptyFirst = addStoryPart("footer", null, endPage.widthPt, adjMargins);
+        sectPr = withStoryReference(sectPr, "footer", "first", emptyFirst);
+      }
+    }
+
+    if (shf.titlePg) sectPr = withTitlePg(sectPr, true);
+    sectionSectPrByEnd.set(endIdx, sectPr);
+  }
+
   const pageReconstructions = pages.map((p, idx) => ({
     page: p,
     margins: pageMargins[idx]!,
@@ -2330,7 +2618,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
 
     // The last section's properties follow at the end of the body.
     if (pIdx < pages.length - 1 && endsSection(pIdx)) {
-      const sectPr = buildSectionPr(page.widthPt, page.heightPt, margins);
+      const sectPr = sectionSectPrByEnd.get(pIdx) ?? buildSectionPr(page.widthPt, page.heightPt, margins);
       const lastBlock = blocks.length > 0 || page.picture ? bodyChildren[bodyChildren.length - 1] : undefined;
       const existingPPr = lastBlock && lastBlock.n === "w:p" ? child(lastBlock, "w:pPr") : undefined;
       if (lastBlock && lastBlock.n === "w:p" && !child(existingPPr, "w:sectPr")) {
@@ -2346,11 +2634,13 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
 
   // A body ends with a paragraph, also after a table.
   if (bodyChildren[bodyChildren.length - 1]?.n !== "w:p") bodyChildren.push(el("w:p"));
-  const lastRec = pageReconstructions[pageReconstructions.length - 1]!;
-  bodyChildren.push(buildSectionPr(lastRec.page.widthPt, lastRec.page.heightPt, lastRec.margins));
+  const lastIdx = pageReconstructions.length - 1;
+  const lastRec = pageReconstructions[lastIdx]!;
+  bodyChildren.push(sectionSectPrByEnd.get(lastIdx) ?? buildSectionPr(lastRec.page.widthPt, lastRec.page.heightPt, lastRec.margins));
 
   body.c = bodyChildren;
   pkg.setText("word/document.xml", serializeXml(docParsed));
+  if (stylesModified) pkg.setText("word/styles.xml", serializeXml(stylesParsed));
   if (lists || bulletNumId !== null) pkg.setText("word/numbering.xml", serializeXml(numParsed));
   if (newRels.length) {
     relsParsed.root.c = [...(relsParsed.root.c ?? []), ...newRels];

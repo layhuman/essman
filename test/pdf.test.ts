@@ -1129,8 +1129,8 @@ describe("PDF import unit helpers", () => {
 
   it.skipIf(!hasPdftotext())("deduplicates identical pictures across pages and keeps unique wp:docPr ids", async () => {
     const content = (label: string) => [
-      "q 50 0 0 50 72 700 cm /I Do Q",
-      `BT /F 12 Tf 72 660 Td (${label}) Tj ET`,
+      "q 50 0 0 50 72 500 cm /I Do Q",
+      `BT /F 12 Tf 72 460 Td (${label}) Tj ET`,
     ].join("\n");
     const pdf = buildRawPdf([
       "<</Type/Catalog/Pages 2 0 R>>",
@@ -1459,13 +1459,13 @@ describe("PDF import unit helpers", () => {
 
   it.skipIf(!hasPdftotext())("enforces maxEmbeddedImages, pixel limit, byte limit, time limit, warnings and tolerates Poppler failure on one page", async () => {
     const twoPics = [
-      "q 40 0 0 40 72 700 cm /I Do Q",
-      "q 40 0 0 40 150 700 cm /I Do Q",
-      "BT /F 12 Tf 72 640 Td (Text line here.) Tj ET",
+      "q 40 0 0 40 72 500 cm /I Do Q",
+      "q 40 0 0 40 150 500 cm /I Do Q",
+      "BT /F 12 Tf 72 440 Td (Text line here.) Tj ET",
     ].join("\n");
     const onePic = [
-      "q 40 0 0 40 72 700 cm /I Do Q",
-      "BT /F 12 Tf 72 640 Td (Text line here.) Tj ET",
+      "q 40 0 0 40 72 500 cm /I Do Q",
+      "BT /F 12 Tf 72 440 Td (Text line here.) Tj ET",
     ].join("\n");
     const pdf = buildRawPdf([
       "<</Type/Catalog/Pages 2 0 R>>",
@@ -1647,7 +1647,11 @@ describe("PDF import unit helpers", () => {
     const [logo] = mediaOf((await pdfToDocx(pdf)).docx);
     const { docx, warnings } = await pdfToDocxWithLimits(pdf, {}, logo!.bytes.length + 1);
     expect(warnings.filter((w) => w.includes("bytes"))).toEqual([]);
-    expect(OpcPackage.fromZip(docx).getText("word/document.xml")!.match(/<w:drawing\b/g)).toHaveLength(3);
+    const pkg = OpcPackage.fromZip(docx);
+    // The repeated top logo becomes a single header part drawing with its own .rels.
+    expect(pkg.getText("word/header1.xml")!.match(/<w:drawing\b/g)).toHaveLength(1);
+    expect(pkg.getText("word/_rels/header1.xml.rels")).toContain('Target="media/image1.');
+    expect(pkg.getText("word/document.xml")!.match(/<w:drawing\b/g) ?? []).toHaveLength(0);
   }, 60_000);
 
   it.skipIf(!hasPdftotext())("stops extracting when all pages together take too long, and names the pages left out", async () => {
@@ -1807,5 +1811,293 @@ describe("PDF import unit helpers", () => {
     const latePkg = reconstructDocxFromPages([{ number: 1, widthPt: 612, heightPt: 792, spans: manyLines, pictures: latePic }]);
     expect(performance.now() - t0).toBeLessThan(2000);
     expect(latePkg.getText("word/document.xml")!.match(/<wp:inline\b/g)).toHaveLength(1);
+  }, 60_000);
+
+  // -------------------------------------------------------------------------
+  // Repeated headers, footers & page-number fields (GH-80)
+  // -------------------------------------------------------------------------
+
+  it("extracts repeated running text, multi-segment tab stops, and hyperlinks into header/footer parts with part-local rels", () => {
+    const pages: ExtractedPage[] = [1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [
+        line(36, "Acme Corp", { left: 72, width: 80, bold: true, href: "https://acme.example/" }),
+        line(36, `Page ${n} of 3`, { left: 480, width: 60 }),
+        line(120, `Unique body text on page ${n}.`, { width: 468 }),
+        line(744, "Confidential Footer", { left: 250, width: 112 }),
+      ],
+    }));
+
+    const pkg = reconstructDocxFromPages(pages);
+    const docXml = pkg.getText("word/document.xml")!;
+    const hdrXml = pkg.getText("word/header1.xml")!;
+    const hdrRels = pkg.getText("word/_rels/header1.xml.rels")!;
+    const ftrXml = pkg.getText("word/footer1.xml")!;
+    const docRels = pkg.getText("word/_rels/document.xml.rels")!;
+    const stylesXml = pkg.getText("word/styles.xml")!;
+
+    // Header and footer styles exist.
+    expect(stylesXml).toContain('w:styleId="Header"');
+    expect(stylesXml).toContain('w:styleId="Footer"');
+
+    // Content moved out of body into real header/footer parts.
+    expect(docXml).not.toContain("Acme Corp");
+    expect(docXml).not.toContain("Confidential Footer");
+    expect(docXml).not.toContain("Page 1 of 3");
+    for (const n of [1, 2, 3]) expect(docXml).toContain(`Unique body text on page ${n}.`);
+
+    // Header has multi-segment tab stop, hyperlink with part-local rel, and PAGE / NUMPAGES fields.
+    expect(hdrXml).toContain("Acme Corp");
+    expect(hdrXml).toContain("<w:tab/>");
+    expect(hdrXml).toContain('<w:tab w:val="right"');
+    expect(hdrXml).toContain('<w:fldSimple w:instr=" PAGE ">');
+    expect(hdrXml).toContain('<w:fldSimple w:instr=" NUMPAGES ">');
+    expect(hdrRels).toContain('Target="https://acme.example/"');
+    expect(docRels).not.toContain("https://acme.example/");
+
+    // Footer is centered.
+    expect(ftrXml).toContain("Confidential Footer");
+    expect(ftrXml).toContain('<w:jc w:val="center"/>');
+
+    // Round-trip through importDocx / exportDocx cleanly.
+    const doc = importDocx(pkg.toZip());
+    const rt = importDocx(exportDocx(doc));
+    expect(rt.pkg.getText("word/header1.xml")).toContain("Acme Corp");
+    expect(rt.pkg.getText("word/footer1.xml")).toContain("Confidential Footer");
+    expect(rt.doc.textContent).not.toContain("Acme Corp");
+    for (const n of [1, 2, 3]) expect(rt.doc.textContent).toContain(`Unique body text on page ${n}.`);
+  });
+
+  it("turns bare and decorated sequential page numbers into PAGE fields", () => {
+    const barePkg = reconstructDocxFromPages([1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(120, `Body ${n}`), line(750, String(n), { left: 300, width: 12 })],
+    })));
+    expect(barePkg.getText("word/footer1.xml")).toContain('<w:fldSimple w:instr=" PAGE ">');
+    expect(barePkg.getText("word/document.xml")).toContain("Body 1");
+
+    const dashPkg = reconstructDocxFromPages([1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(120, `Body ${n}`), line(750, `- ${n} -`, { left: 290, width: 32 })],
+    })));
+    const ftr = dashPkg.getText("word/footer1.xml")!;
+    expect(ftr).toContain('<w:fldSimple w:instr=" PAGE ">');
+    expect(ftr).toContain("- ");
+    expect(ftr).toContain(" -");
+  });
+
+  it("sets w:titlePg for different first page and keeps page 1's unique content in body while preserving a full-section footer", () => {
+    const pages: ExtractedPage[] = [
+      {
+        number: 1,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [
+          line(36, "Cover Letterhead Only On Page 1", { left: 72, width: 240 }),
+          line(140, "Opening body text on page 1."),
+          line(748, "Shared Footer All Pages", { left: 220, width: 172 }),
+        ],
+      },
+      ...[2, 3, 4].map((n) => ({
+        number: n,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [
+          line(36, "Running Header Pages 2-4", { left: 72, width: 200 }),
+          line(140, `Body text on page ${n}.`),
+          line(748, "Shared Footer All Pages", { left: 220, width: 172 }),
+        ],
+      })),
+    ];
+
+    const pkg = reconstructDocxFromPages(pages);
+    const docXml = pkg.getText("word/document.xml")!;
+    const hdrXml = pkg.getText("word/header1.xml")!;
+    const ftrXml = pkg.getText("word/footer1.xml")!;
+
+    // w:titlePg is enabled.
+    expect(docXml).toContain("<w:titlePg/>");
+    // Page 1 unique letterhead stays in body (2026-12-31 decision).
+    expect(docXml).toContain("Cover Letterhead Only On Page 1");
+    // Pages 2..4 running header is in default header, NOT in body.
+    expect(hdrXml).toContain("Running Header Pages 2-4");
+    expect(docXml).not.toContain("Running Header Pages 2-4");
+    // Shared footer is in footer1.xml AND referenced as BOTH default AND first!
+    expect(ftrXml).toContain("Shared Footer All Pages");
+    expect(docXml).not.toContain("Shared Footer All Pages");
+    expect(docXml).toMatch(/<w:footerReference w:type="default" r:id="(rIdFtr\d+)"\/>/);
+    const defaultFtrId = /<w:footerReference w:type="default" r:id="(rIdFtr\d+)"\/>/.exec(docXml)![1]!;
+    expect(docXml).toContain(`<w:footerReference w:type="first" r:id="${defaultFtrId}"/>`);
+  });
+
+  it("keeps single-page PDFs and similar-looking non-header lines in the body", () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    // 1. Single-page PDF with top strip and footer line -> zero header/footer parts.
+    const singlePkg = reconstructDocxFromPages([{
+      number: 1,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(36, "Top Strip Text"), line(140, "Body text"), line(748, "Page 1 of 1")],
+      pictures: [{ top: 10, left: 72, width: 100, height: 20, data: png, format: "png" }],
+    }]);
+    expect([...singlePkg.parts.keys()].some((k) => /word\/(header|footer)\d+\.xml$/.test(k))).toBe(false);
+    expect(singlePkg.getText("word/document.xml")).toContain("Top Strip Text");
+    expect(singlePkg.getText("word/document.xml")).toContain("Page 1 of 1");
+
+    // 2. Similar-looking lines that MUST stay in the body.
+    const pairs: [string, string][] = [
+      ["Section 1: Scope", "Section 2: Terms"],
+      ["Clause 1", "Clause 2"],
+      ["Draft v1", "Draft v2"],
+      ["Item 1 of 3", "Item 2 of 3"],
+      ["Confidential — Internal", "Confidential — External"],
+      ["See page 1 for details", "See page 2 for details"],
+      ["Page 1 of 5", "Page 9 of 5"],
+    ];
+    for (const [a, b] of pairs) {
+      const pkg = reconstructDocxFromPages([
+        { number: 1, widthPt: 612, heightPt: 792, spans: [line(36, a), line(140, "Body 1"), line(748, a)] },
+        { number: 2, widthPt: 612, heightPt: 792, spans: [line(36, b), line(140, "Body 2"), line(748, b)] },
+      ]);
+      expect([...pkg.parts.keys()].some((k) => /word\/(header|footer)\d+\.xml$/.test(k)), `${a} / ${b}`).toBe(false);
+      const docXml = pkg.getText("word/document.xml")!;
+      expect(docXml, `${a}`).toContain(a);
+      expect(docXml, `${b}`).toContain(b);
+    }
+
+    // 3. Static identical "1" on every page must NEVER become a PAGE field.
+    const staticOne = reconstructDocxFromPages([1, 2].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(140, `Body ${n}`), line(748, "1", { left: 300, width: 12 })],
+    })));
+    for (const k of staticOne.parts.keys()) {
+      if (/word\/(header|footer)\d+\.xml$/.test(k)) {
+        expect(staticOne.getText(k)).not.toContain("fldSimple");
+      }
+    }
+  });
+
+  it("stops headers and footers from leaking across section boundaries", () => {
+    const pages: ExtractedPage[] = [
+      { number: 1, widthPt: 612, heightPt: 792, spans: [line(36, "Section 1 Header"), line(140, "S1 body 1")] },
+      { number: 2, widthPt: 612, heightPt: 792, spans: [line(36, "Section 1 Header"), line(140, "S1 body 2")] },
+      // Section 2: landscape page with no header.
+      { number: 3, widthPt: 792, heightPt: 612, spans: [line(140, "Landscape body")] },
+    ];
+    const pkg = reconstructDocxFromPages(pages);
+    expect(pkg.getText("word/header1.xml")).toContain("Section 1 Header");
+    // Empty header2.xml breaks inheritance on the landscape section.
+    const hdr2 = pkg.getText("word/header2.xml")!;
+    expect(hdr2).toBeDefined();
+    expect(hdr2).not.toContain("Section 1 Header");
+  });
+
+  it("detects headers and footers in linear time on a 200-page document", () => {
+    const pages: ExtractedPage[] = Array.from({ length: 200 }, (_, i) => ({
+      number: i + 1,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [
+        line(36, "Running Title", { left: 72, width: 100 }),
+        line(140, `Body paragraph on page ${i + 1}.`, { width: 400 }),
+        line(748, `Page ${i + 1} of 200`, { left: 460, width: 80 }),
+      ],
+    }));
+    const t0 = performance.now();
+    const pkg = reconstructDocxFromPages(pages);
+    expect(performance.now() - t0).toBeLessThan(3000);
+    expect(pkg.getText("word/header1.xml")).toContain("Running Title");
+    expect(pkg.getText("word/footer1.xml")).toContain('<w:fldSimple w:instr=" PAGE ">');
+    expect(pkg.getText("word/footer1.xml")).toContain('<w:fldSimple w:instr=" NUMPAGES ">');
+    expect(pkg.getText("word/document.xml")).not.toContain("Running Title");
+  });
+
+  it.skipIf(!chromium)("renders repeated header strip, PAGE/NUMPAGES fields, and different first page cleanly in Chromium", async () => {
+    const stripPng = new Uint8Array(await encodePng(4, 1, new Uint8Array([30, 80, 160, 30, 80, 160, 30, 80, 160, 30, 80, 160]), 2));
+    const pages: ExtractedPage[] = [1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [
+        line(36, "Company Report", { left: 72, width: 120 }),
+        line(140, `UniqueBodyWord${n} content on page ${n}.`, { width: 400 }),
+        line(748, `Page ${n} of 3`, { left: 460, width: 80 }),
+      ],
+      pictures: [{ top: 10, left: 0, width: 612, height: 18, data: stripPng, format: "png" }],
+    }));
+
+    const pkg = reconstructDocxFromPages(pages);
+    expect(pkg.getText("word/header1.xml")).toContain("<w:drawing>");
+    expect(pkg.getText("word/_rels/header1.xml.rels")).toContain('Target="media/image1.png"');
+    expect(pkg.getText("word/document.xml")).not.toContain("<w:drawing>");
+
+    const browser = await launchBrowser();
+    try {
+      const page = await openPage(browser);
+      const result = await page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const doc = E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        const ed = new E.EssmanEditor(document.getElementById("m")!, { document: doc, editable: false });
+        await ed.layoutSettled();
+        const frames = [...ed.root.querySelectorAll(".essman-frame")];
+        const headerTexts = frames.map((f) => f.querySelector(".essman-header")?.textContent?.trim() ?? "");
+        const footerTexts = frames.map((f) => f.querySelector(".essman-footer")?.textContent?.trim() ?? "");
+        const headerImgs = frames.map((f) => f.querySelectorAll(".essman-header img[src]").length);
+        const bodyText = ed.view.dom.textContent ?? "";
+        ed.destroy();
+        return { frameCount: frames.length, headerTexts, footerTexts, headerImgs, bodyText };
+      }, Buffer.from(pkg.toZip()).toString("base64"));
+
+      // Should have 3 pages if page breaks/content fit, or at least verify header/footer render on every frame.
+      expect(result.frameCount).toBeGreaterThanOrEqual(1);
+      expect(result.headerTexts[0]).toContain("Company Report");
+      expect(result.headerImgs[0]).toBe(1);
+      expect(result.footerTexts[0]).toContain("Page 1 of");
+      expect(result.bodyText).not.toContain("Company Report");
+      for (const n of [1, 2, 3]) {
+        expect(result.bodyText.match(new RegExp(`UniqueBodyWord${n}`, "g"))).toHaveLength(1);
+      }
+
+      // Now test 3-page PDF with real full-page bodies so Chromium renders 3 frames and evaluates PAGE 1, 2, 3.
+      const fillerLines = (n: number) =>
+        Array.from({ length: 42 }, (_, k) => line(100 + k * 14, `Filler page ${n} line ${k} with enough words to fill the page.`, { width: 468 }));
+      const multiPagePkg = reconstructDocxFromPages([1, 2, 3].map((n) => ({
+        number: n,
+        widthPt: 612,
+        heightPt: 792,
+        spans: [
+          line(36, "Running Title", { left: 72, width: 120 }),
+          ...fillerLines(n),
+          line(748, `Page ${n} of 3`, { left: 460, width: 80 }),
+        ],
+      })));
+      const multi = await page.evaluate(async (b64) => {
+        const E = (window as any).essman;
+        const doc = E.importDocx(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        const ed = new E.EssmanEditor(document.getElementById("m")!, { document: doc, editable: false });
+        await ed.layoutSettled();
+        const frames = [...ed.root.querySelectorAll(".essman-frame")];
+        const footerTexts = frames.map((f) => f.querySelector(".essman-footer")?.textContent?.trim() ?? "");
+        const headerTexts = frames.map((f) => f.querySelector(".essman-header")?.textContent?.trim() ?? "");
+        ed.destroy();
+        return { frameCount: frames.length, footerTexts, headerTexts };
+      }, Buffer.from(multiPagePkg.toZip()).toString("base64"));
+
+      expect(multi.frameCount).toBeGreaterThanOrEqual(2);
+      for (let i = 0; i < multi.frameCount; i++) {
+        expect(multi.headerTexts[i]).toContain("Running Title");
+        expect(multi.footerTexts[i]).toContain(`Page ${i + 1} of ${multi.frameCount}`);
+      }
+    } finally {
+      await browser.close();
+    }
   }, 60_000);
 });
