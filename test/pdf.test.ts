@@ -2206,23 +2206,34 @@ describe("PDF import unit helpers", () => {
           await ed.layoutSettled();
           await ed.layoutSettled();
           const frames = [...ed.root.querySelectorAll(".essman-frame")];
+          const bodyRects: DOMRect[] = [];
+          const walker = document.createTreeWalker(ed.view.dom, NodeFilter.SHOW_TEXT);
+          let tn: Node | null;
+          while ((tn = walker.nextNode())) {
+            if (!tn.textContent?.trim() || tn.parentElement?.closest(".essman-spacer")) continue;
+            const range = document.createRange();
+            range.selectNodeContents(tn);
+            for (const r of range.getClientRects()) {
+              if (r.height > 0 && r.width > 0) bodyRects.push(r);
+            }
+          }
           const frameInfo = frames.map((f) => {
+            const fRect = f.getBoundingClientRect();
             const hdr = f.querySelector(".essman-header") as HTMLElement | null;
             const ftr = f.querySelector(".essman-footer") as HTMLElement | null;
             const imgs = [...(hdr?.querySelectorAll("img[src]") ?? [])].map((img) => ({
               naturalWidth: (img as HTMLImageElement).naturalWidth,
             }));
-            const hdrRect = hdr ? hdr.getBoundingClientRect() : null;
+            const hdrRects = [
+              ...(hdr ? [hdr.getBoundingClientRect()] : []),
+              ...[...(hdr?.querySelectorAll("img") ?? [])].map((el) => el.getBoundingClientRect()),
+            ].filter((r) => r.height > 0 && r.width > 0);
             const ftrRect = ftr ? ftr.getBoundingClientRect() : null;
-            const bodyParas = [...f.querySelectorAll(".essman-body p, .ProseMirror p")].filter(
-              (p) => !p.closest(".essman-header") && !p.closest(".essman-footer"),
-            );
+            const inFrame = bodyRects.filter((r) => r.bottom > fRect.top + 1 && r.top < fRect.bottom - 1);
             let hdrOverlap = false;
             let ftrOverlap = false;
-            for (const p of bodyParas) {
-              const r = p.getBoundingClientRect();
-              if (r.height === 0 || r.width === 0) continue;
-              if (hdrRect && hdrRect.height > 0 && r.top < hdrRect.bottom - 1 && r.bottom > hdrRect.top + 1) {
+            for (const r of inFrame) {
+              if (hdrRects.some((hr) => r.top < hr.bottom - 1 && r.bottom > hr.top + 1)) {
                 hdrOverlap = true;
               }
               if (ftrRect && ftrRect.height > 0 && r.bottom > ftrRect.top + 1 && r.top < ftrRect.bottom - 1) {
@@ -2233,6 +2244,7 @@ describe("PDF import unit helpers", () => {
               headerText: hdr?.textContent?.trim() ?? "",
               footerText: ftr?.textContent?.trim() ?? "",
               headerImgs: imgs,
+              checkedLines: inFrame.length,
               hdrOverlap,
               ftrOverlap,
             };
@@ -2248,6 +2260,7 @@ describe("PDF import unit helpers", () => {
       expect(result.bodyText).not.toContain("Company Report");
       for (let i = 0; i < result.frameCount; i++) {
         const fi = result.frameInfo[i]!;
+        expect(fi.checkedLines).toBeGreaterThan(0);
         expect(fi.headerText).toContain("Company Report");
         expect(fi.headerImgs).toHaveLength(1);
         expect(fi.headerImgs[0]!.naturalWidth).toBeGreaterThan(0);
@@ -2293,11 +2306,13 @@ describe("PDF import unit helpers", () => {
       expect(tp.frameInfo[0]!.headerText).not.toContain("RunningHeaderPages2to3");
       expect(tp.frameInfo[0]!.headerImgs).toHaveLength(0);
       expect(tp.frameInfo[0]!.footerText).toContain(`Page 1 of ${tp.frameCount}`);
+      expect(tp.frameInfo[0]!.checkedLines).toBeGreaterThan(0);
       expect(tp.frameInfo[0]!.hdrOverlap, "titlePg page 1 header overlaps body").toBe(false);
       expect(tp.frameInfo[0]!.ftrOverlap, "titlePg page 1 footer overlaps body").toBe(false);
       // Pages 2..N show the running header, loaded strip image, and correct PAGE/NUMPAGES.
       for (let i = 1; i < tp.frameCount; i++) {
         const fi = tp.frameInfo[i]!;
+        expect(fi.checkedLines).toBeGreaterThan(0);
         expect(fi.headerText).toContain("RunningHeaderPages2to3");
         expect(fi.headerImgs).toHaveLength(1);
         expect(fi.headerImgs[0]!.naturalWidth).toBeGreaterThan(0);
