@@ -17,7 +17,8 @@ export const ptToEmu = (pt: number): number => Math.round(pt * 12700);
 
 /** Table widths may be dxa, pct (fiftieths of a percent, or "50%"), auto or nil. */
 export function tableWidth(w: string | undefined, type: string | undefined): { pt?: number; pct?: number } | null {
-  if (w === undefined) return null;
+  if (typeof w !== "string") return null;
+  if (type !== undefined && typeof type !== "string") return null;
   if (type === "pct") {
     if (w.endsWith("%")) return { pct: parseFloat(w) };
     return { pct: num(w) / 50 };
@@ -39,8 +40,8 @@ function universalPt(v: number | string | undefined): number | undefined {
 }
 
 function num(v: number | string | undefined): number {
-  if (v === undefined) return 0;
-  if (typeof v === "number") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v !== "string") return 0;
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : 0;
 }

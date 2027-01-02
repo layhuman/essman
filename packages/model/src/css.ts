@@ -5,7 +5,7 @@
  * editor defines from the document's theme, so these functions need no
  * document context and can run inside ProseMirror `toDOM`.
  */
-import { type PropList, type XElement, getProp, attr, onOff, twipsToPt, halfPtToPt, eighthPtToPt, child, elements } from "@essman/ooxml";
+import { type PropList, type XElement, getProp, attr, isElement, onOff, twipsToPt, halfPtToPt, eighthPtToPt, child, elements } from "@essman/ooxml";
 
 export type CssDecls = Record<string, string>;
 
@@ -36,7 +36,7 @@ export const HIGHLIGHT_COLORS: Record<string, string> = {
   darkGray: "#808080", lightGray: "#C0C0C0",
 };
 
-const hex = (v: string | undefined): string | undefined => (v && v !== "auto" && /^[0-9A-Fa-f]{6}$/.test(v) ? "#" + v : undefined);
+const hex = (v: string | undefined): string | undefined => (typeof v === "string" && v !== "auto" && /^[0-9A-Fa-f]{6}$/.test(v) ? "#" + v : undefined);
 
 /**
  * Metric-compatible substitutes for common Office fonts. When the original
@@ -61,6 +61,7 @@ const GENERIC: Record<string, string> = {
 };
 
 export function fontStack(name: string): string {
+  if (typeof name !== "string") return "sans-serif";
   const clean = name.replace(/"/g, "");
   const key = clean.toLowerCase();
   const list = [clean, ...(lookUp(METRIC_FALLBACKS, key) ?? [])].map(cssString);
@@ -72,7 +73,7 @@ export const THEME_FONTS: readonly string[] = ["majorHAnsi", "majorAscii", "majo
 
 /** CSS font-family for a w:rFonts element. */
 export function fontFamilyCss(rFonts: XElement | undefined): string | undefined {
-  if (!rFonts) return undefined;
+  if (!isElement(rFonts)) return undefined;
   const direct = attr(rFonts, "w:ascii") ?? attr(rFonts, "w:hAnsi");
   const theme = attr(rFonts, "w:asciiTheme") ?? attr(rFonts, "w:hAnsiTheme");
   // Theme attributes take precedence over explicit names in Word. An unknown one counts as absent.
@@ -82,7 +83,7 @@ export function fontFamilyCss(rFonts: XElement | undefined): string | undefined 
 }
 
 export function borderCss(b: XElement | undefined): string | undefined {
-  if (!b) return undefined;
+  if (!isElement(b)) return undefined;
   const val = attr(b, "w:val") ?? "single";
   if (val === "nil" || val === "none") return "none";
   const w = Math.max(0.5, eighthPtToPt(attr(b, "w:sz") ?? "4"));
@@ -94,7 +95,7 @@ export function borderCss(b: XElement | undefined): string | undefined {
 /** Run properties → CSS. */
 export function rPrCss(rPr: PropList | null | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!rPr || rPr.length === 0) return d;
+  if (!Array.isArray(rPr) || rPr.length === 0) return d;
   const ff = fontFamilyCss(getProp(rPr, "w:rFonts"));
   if (ff) d["font-family"] = ff;
   const b = onOff(rPr, "w:b");
@@ -165,7 +166,7 @@ export function rPrCss(rPr: PropList | null | undefined): CssDecls {
  */
 export function pPrCss(pPr: PropList | null | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!pPr || pPr.length === 0) return d;
+  if (!Array.isArray(pPr) || pPr.length === 0) return d;
   const jc = attr(getProp(pPr, "w:jc"), "w:val");
   if (jc) {
     d["text-align"] =
@@ -205,7 +206,7 @@ export function pPrCss(pPr: PropList | null | undefined): CssDecls {
 
 export function indCss(ind: XElement | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!ind) return d;
+  if (!isElement(ind)) return d;
   const left = attr(ind, "w:left") ?? attr(ind, "w:start");
   const right = attr(ind, "w:right") ?? attr(ind, "w:end");
   const first = attr(ind, "w:firstLine");
@@ -226,7 +227,8 @@ export function indCss(ind: XElement | undefined): CssDecls {
 export const SINGLE_LINE = 1.15;
 
 export function lineHeightCss(line: string | undefined, rule: string | undefined): string | undefined {
-  if (line === undefined) return undefined;
+  if (typeof line !== "string") return undefined;
+  if (rule !== undefined && typeof rule !== "string") return undefined;
   const v = parseFloat(line);
   if (!Number.isFinite(v)) return undefined;
   if (!rule || rule === "auto") return String(+((v / 240) * SINGLE_LINE).toFixed(3));
@@ -243,7 +245,7 @@ const BORDER_SIDES = ["top", "left", "bottom", "right", "insideH", "insideV"] as
 /** Table-level borders → CSS custom properties consumed by the table stylesheet. */
 export function tableBorderVars(tblBorders: XElement | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!tblBorders) return d;
+  if (!isElement(tblBorders)) return d;
   for (const side of BORDER_SIDES) {
     const e = child(tblBorders, `w:${side}`) ?? (side === "left" ? child(tblBorders, "w:start") : side === "right" ? child(tblBorders, "w:end") : undefined);
     const b = borderCss(e);
@@ -254,7 +256,7 @@ export function tableBorderVars(tblBorders: XElement | undefined): CssDecls {
 
 export function cellMarginVars(mar: XElement | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!mar) return d;
+  if (!isElement(mar)) return d;
   for (const side of ["top", "left", "bottom", "right"]) {
     const e = child(mar, `w:${side}`) ?? (side === "left" ? child(mar, "w:start") : side === "right" ? child(mar, "w:end") : undefined);
     if (e && (attr(e, "w:type") ?? "dxa") === "dxa") d[`--tc-pad-${side}`] = `${twipsToPt(attr(e, "w:w"))}pt`;
@@ -264,7 +266,7 @@ export function cellMarginVars(mar: XElement | undefined): CssDecls {
 
 export function tcPrCss(tcPr: PropList | null | undefined): CssDecls {
   const d: CssDecls = {};
-  if (!tcPr) return d;
+  if (!Array.isArray(tcPr)) return d;
   const shd = hex(attr(getProp(tcPr, "w:shd"), "w:fill"));
   if (shd) d["background-color"] = shd;
   const va = attr(getProp(tcPr, "w:vAlign"), "w:val");

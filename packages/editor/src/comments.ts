@@ -7,7 +7,7 @@
 import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
-import { attr, el, type XElement } from "@essman/ooxml";
+import { attr, el, isElement, type XElement } from "@essman/ooxml";
 import { atom, schema } from "@essman/model";
 import type { DocxComment } from "@essman/docx";
 import { bypassTrackChanges } from "./track-changes.js";
@@ -53,7 +53,7 @@ export function findCommentAnchors(doc: PMNode): Map<string, AnchorSpan> {
   doc.descendants((node, pos) => {
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (!x) return false;
+    if (!isElement(x)) return false;
     const id = attr(x, "w:id");
     if (id === undefined) return false;
     if (x.n === "w:commentRangeStart" && !starts.has(id)) starts.set(id, pos + node.nodeSize);
@@ -145,7 +145,7 @@ export function allCommentAnchorIds(doc: PMNode): Set<string> {
   doc.descendants((node) => {
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (x && (x.n === "w:commentRangeStart" || x.n === "w:commentRangeEnd" || x.n === "w:commentReference")) {
+    if (isElement(x) && (x.n === "w:commentRangeStart" || x.n === "w:commentRangeEnd" || x.n === "w:commentReference")) {
       const id = attr(x, "w:id");
       if (id !== undefined) ids.add(id);
     }
@@ -162,7 +162,7 @@ export function hasLockedCommentAnchor(doc: PMNode, ids: ReadonlySet<string>): b
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
     if (
-      x &&
+      isElement(x) &&
       (x.n === "w:commentRangeStart" || x.n === "w:commentRangeEnd" || x.n === "w:commentReference") &&
       ids.has(attr(x, "w:id") ?? "") &&
       isContentLockedAt(doc, pos)
@@ -181,7 +181,7 @@ export function insertReplyReference(tr: Transaction, parentId: string, replyId:
     if (afterPos >= 0) return false;
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (x?.n === "w:commentReference" && attr(x, "w:id") === parentId && !isContentLockedAt(tr.doc, pos)) {
+    if (isElement(x) && x.n === "w:commentReference" && attr(x, "w:id") === parentId && !isContentLockedAt(tr.doc, pos)) {
       afterPos = pos + node.nodeSize;
     }
     return false;
@@ -212,7 +212,7 @@ export function removeCommentAnchors(tr: Transaction, ids: ReadonlySet<string>):
   tr.doc.descendants((node, pos) => {
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (!x) return false;
+    if (!isElement(x)) return false;
     if (
       (x.n === "w:commentRangeStart" || x.n === "w:commentRangeEnd" || x.n === "w:commentReference") &&
       ids.has(attr(x, "w:id") ?? "") &&
@@ -249,7 +249,7 @@ export function commentsPlugin(getThreads: (doc: PMNode) => CommentThread[], get
     doc.descendants((node, pos) => {
       if (node.type.name !== "opaque_inline") return true;
       const x = node.attrs.x as XElement | undefined;
-      if (x?.n === "w:commentReference") {
+      if (isElement(x) && x.n === "w:commentReference") {
         const id = attr(x, "w:id");
         if (id && byId.has(id)) decos.push(Decoration.node(pos, pos + node.nodeSize, { "data-comment": id }));
       }

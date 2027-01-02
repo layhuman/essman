@@ -5,11 +5,11 @@ import type { DocumentContext } from "@essman/docx";
 
 export function runRPr(marks: readonly Mark[]): PropList {
   const m = marks.find((x) => x.type.name === "run");
-  return m ? (m.attrs.rPr as PropList) : [];
+  return m && Array.isArray(m.attrs.rPr) ? (m.attrs.rPr as PropList) : [];
 }
 
 export function paragraphPPr(p: PMNode): PropList {
-  return (p.attrs.pPr as PropList | null) ?? [];
+  return Array.isArray(p.attrs.pPr) ? (p.attrs.pPr as PropList) : [];
 }
 
 /** Paragraph properties after docDefaults → style chain → direct. */

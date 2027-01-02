@@ -13,7 +13,7 @@
  * paragraph landed on its page: `anchorCss` places them at the paragraph's top,
  * and the editor moves them once laid out, using `anchorPageTopPt`.
  */
-import { type XElement, attr, child, clone, el, elements, findDeep, emuToPt, ptToEmu, textContent } from "@essman/ooxml";
+import { type XElement, attr, child, clone, el, elements, findDeep, emuToPt, isElement, ptToEmu, textContent } from "@essman/ooxml";
 import type { CssDecls } from "./css.js";
 
 export type AnchorWrap = "square" | "topAndBottom" | "none";
@@ -51,6 +51,7 @@ function axis(pos: XElement | undefined, dflt: string): AnchorAxis {
 
 /** The placement of a floating picture, or null when the element is not anchored. */
 export function anchorPlacement(x: XElement): AnchorPlacement | null {
+  if (!isElement(x)) return null;
   const anchor = x.n === "wp:anchor" ? x : findDeep(x, "wp:anchor");
   if (!anchor) return null;
   const kids = elements(anchor);
@@ -223,7 +224,7 @@ const INLINE_CHILDREN = ["wp:extent", "wp:effectExtent", "wp:docPr", "wp:cNvGrap
 const DEFAULT_RELATIVE_HEIGHT = "251658240";
 
 function plainPictureBox(x: XElement | null | undefined): { box: XElement; pic: XElement } | null {
-  if (!x || typeof x !== "object" || x.n !== "w:drawing") return null;
+  if (!isElement(x) || x.n !== "w:drawing") return null;
   const kids = elements(x);
   if (kids.length !== 1) return null;
   const box = kids[0];

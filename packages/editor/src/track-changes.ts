@@ -22,7 +22,7 @@ import {
 import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
 import {
   type PropList, type XElement, type XNode, PPR_ORDER, RPR_ORDER,
-  attr, child, el, elements, getProp, propsEqual, removeProp, setProp, xmlEqual,
+  attr, child, el, elements, getProp, isElement, propsEqual, removeProp, setProp, xmlEqual,
 } from "@essman/ooxml";
 import { ATOM_MARKS_ATTR, hasAtomMarks, marksToJSON, schema } from "@essman/model";
 import { isContentLockedAt } from "./sdt.js";
@@ -92,6 +92,12 @@ const ALL_REV_TAGS = new Set([
   "w:cellIns", "w:cellDel", "w:cellMerge",
 ]);
 
+function strAttr(obj: unknown, key: string): string | undefined {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj) || !Object.hasOwn(obj, key)) return undefined;
+  const v = (obj as Record<string, unknown>)[key];
+  return typeof v === "string" ? v : undefined;
+}
+
 function maxRevId(doc: PMNode): number {
   let max = 0;
   const note = (raw: string | undefined) => {
@@ -99,15 +105,15 @@ function maxRevId(doc: PMNode): number {
     if (Number.isFinite(n)) max = Math.max(max, n);
   };
   const scan = (x: XNode | undefined) => {
-    if (!x || typeof x === "string") return;
-    if (ALL_REV_TAGS.has(x.n)) note(x.a?.["w:id"]);
-    for (const c of x.c ?? []) scan(c);
+    if (!isElement(x)) return;
+    if (ALL_REV_TAGS.has(x.n)) note(attr(x, "w:id"));
+    if (Array.isArray(x.c)) for (const c of x.c) scan(c);
   };
   doc.descendants((node) => {
     for (const m of node.marks) {
-      note((m.attrs.a as Record<string, string> | null)?.["w:id"]);
-      if (m.type.name === "run") {
-        for (const p of (m.attrs.rPr as PropList | null) ?? []) scan(p);
+      note(strAttr(m.attrs.a, "w:id"));
+      if (m.type.name === "run" && Array.isArray(m.attrs.rPr)) {
+        for (const p of m.attrs.rPr as PropList) scan(p);
       }
     }
     for (const listName of ["pPr", "tblPr", "trPr", "tcPr"] as const) {
@@ -116,7 +122,7 @@ function maxRevId(doc: PMNode): number {
     }
     for (const objName of ["x", "sdtPr"] as const) {
       const v = node.attrs[objName];
-      if (v && typeof v === "object") scan(v as XNode);
+      if (isElement(v as XNode)) scan(v as XNode);
     }
     return true;
   });
@@ -128,7 +134,7 @@ function isParaRevTag(n: string): boolean {
 }
 
 function markAuthor(m: Mark | undefined): string | undefined {
-  return (m?.attrs.a as Record<string, string> | null)?.["w:author"];
+  return strAttr(m?.attrs.a, "w:author");
 }
 
 function isOwnInsertion(marks: readonly Mark[], author: string): boolean {
@@ -709,14 +715,14 @@ export function listTrackedChanges(doc: PMNode): TrackedChange[] {
 
     const flushIns = () => {
       if (!curIns) return;
-      const a = (curIns.mark!.attrs.a ?? {}) as Record<string, string>;
+      const rawN = curIns.mark!.attrs.n;
       inline.push({
         id: `ins:${curIns.from}-${curIns.to}`,
-        revId: a["w:id"],
+        revId: strAttr(curIns.mark!.attrs.a, "w:id"),
         kind: "insertion",
-        tag: (curIns.mark!.attrs.n as string) || "w:ins",
-        author: a["w:author"],
-        date: a["w:date"],
+        tag: typeof rawN === "string" && rawN ? rawN : "w:ins",
+        author: strAttr(curIns.mark!.attrs.a, "w:author"),
+        date: strAttr(curIns.mark!.attrs.a, "w:date"),
         from: curIns.from,
         to: curIns.to,
         text: snippet(curIns.text),
@@ -725,14 +731,14 @@ export function listTrackedChanges(doc: PMNode): TrackedChange[] {
     };
     const flushDel = () => {
       if (!curDel) return;
-      const a = (curDel.mark!.attrs.a ?? {}) as Record<string, string>;
+      const rawN = curDel.mark!.attrs.n;
       inline.push({
         id: `del:${curDel.from}-${curDel.to}`,
-        revId: a["w:id"],
+        revId: strAttr(curDel.mark!.attrs.a, "w:id"),
         kind: "deletion",
-        tag: (curDel.mark!.attrs.n as string) || "w:del",
-        author: a["w:author"],
-        date: a["w:date"],
+        tag: typeof rawN === "string" && rawN ? rawN : "w:del",
+        author: strAttr(curDel.mark!.attrs.a, "w:author"),
+        date: strAttr(curDel.mark!.attrs.a, "w:date"),
         from: curDel.from,
         to: curDel.to,
         text: snippet(curDel.text),

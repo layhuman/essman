@@ -5,7 +5,7 @@
  * Word validates the order of these children against the schema, so every
  * mutation goes through `setProp`, which inserts at the schema position.
  */
-import { type XElement, attr, xmlEqual } from "./xml.js";
+import { type XElement, attr, isElement, xmlEqual } from "./xml.js";
 
 export type PropList = XElement[];
 
@@ -80,8 +80,8 @@ export const SETTINGS_ORDER = order([
 ]);
 
 export function getProp(list: PropList | null | undefined, name: string): XElement | undefined {
-  if (!list) return undefined;
-  for (const p of list) if (p.n === name) return p;
+  if (!Array.isArray(list)) return undefined;
+  for (const p of list) if (isElement(p) && p.n === name) return p;
   return undefined;
 }
 
@@ -94,7 +94,7 @@ export function getPropVal(list: PropList | null | undefined, name: string): str
  * placed at its schema position. Unknown names go to the end.
  */
 export function setProp(list: PropList | null | undefined, prop: XElement, schemaOrder: Map<string, number>): PropList {
-  const without = (list ?? []).filter((p) => p.n !== prop.n);
+  const without = (Array.isArray(list) ? list : []).filter((p) => isElement(p) && p.n !== prop.n);
   const rank = schemaOrder.get(prop.n) ?? Number.MAX_SAFE_INTEGER;
   let i = without.findIndex((p) => (schemaOrder.get(p.n) ?? Number.MAX_SAFE_INTEGER) > rank);
   if (i < 0) i = without.length;
@@ -102,8 +102,10 @@ export function setProp(list: PropList | null | undefined, prop: XElement, schem
 }
 
 export function removeProp(list: PropList | null | undefined, name: string): PropList {
-  return (list ?? []).filter((p) => p.n !== name);
+  return (Array.isArray(list) ? list : []).filter((p) => isElement(p) && p.n !== name);
 }
+
+const isPlainObject = (v: unknown): v is Record<string, string> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
  * Overlay `top` onto `base`, element by element (a property in `top` replaces
@@ -111,11 +113,13 @@ export function removeProp(list: PropList | null | undefined, name: string): Pro
  * Attribute-level merging is applied for `w:spacing`, `w:ind`, `w:rFonts`.
  */
 export function mergeProps(base: PropList | null | undefined, top: PropList | null | undefined, schemaOrder: Map<string, number>): PropList {
-  let out = base ? [...base] : [];
-  for (const p of top ?? []) {
+  let out = Array.isArray(base) ? base.filter(isElement) : [];
+  const topList = Array.isArray(top) ? top.filter(isElement) : [];
+  for (const p of topList) {
     const prev = getProp(out, p.n);
     if (prev && ATTR_MERGED.has(p.n)) {
-      out = setProp(out, { ...p, a: { ...prev.a, ...p.a } }, schemaOrder);
+      const a = { ...(isPlainObject(prev.a) ? prev.a : undefined), ...(isPlainObject(p.a) ? p.a : undefined) };
+      out = setProp(out, { ...p, a }, schemaOrder);
     } else {
       out = setProp(out, p, schemaOrder);
     }
