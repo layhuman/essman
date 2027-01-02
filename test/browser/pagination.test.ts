@@ -3,6 +3,7 @@ import type { Browser, Page } from "playwright-core";
 import { OpcPackage, CT, REL_TYPES, ROOT_NS_ATTRS } from "@essman/ooxml";
 import { findChromium, launch, openPage } from "./harness.js";
 import { anchorRun, inlineRun, buildDocx, footnoteXml, footnoteRefRun, endnoteXml, endnoteRefRun } from "../build-docx.js";
+import { legalAgreementDocx } from "../../fixtures/samples.js";
 import { hasPdftotext, fidelityDocx, expectCleanPages, pixelAt, words } from "../pdf-words.js";
 
 /** Load .docx bytes into a fresh editor on the test page and return printableHtml(). */
@@ -3580,4 +3581,140 @@ describe.skipIf(!chromium)("section geometry of pictures and new objects (Chromi
       near(w.picture, column, `picture at ${where}`);
     }
   });
+});
+
+describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", () => {
+  let browser: Browser;
+  let page: Page;
+  beforeAll(async () => {
+    browser = await launch();
+    page = await openPage(browser);
+  }, 60_000);
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  function targetSectPr(xml: string, target: "earlier" | "last"): RegExpMatchArray {
+    const sects = [...xml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)];
+    if (sects.length < 2) throw new Error(`expected at least 2 sections, got ${sects.length}`);
+    return target === "earlier" ? sects[0] : sects[sects.length - 1];
+  }
+
+  /** Patch the earlier or last w:sectPr in a sample agreement zip, open, print, and export it. */
+  async function runSample(patch: { target: "earlier" | "last"; pgSz?: string; pgMar?: string }): Promise<{
+    ms: number;
+    pages: number;
+    htmlLen: number;
+    geometry: { widthPt: number; heightPt: number; marginTopPt: number; marginRightPt: number; marginBottomPt: number; marginLeftPt: number };
+    exportedXml: string;
+  }> {
+    const pkg = OpcPackage.fromZip(legalAgreementDocx());
+    let xml = pkg.getText("word/document.xml")!;
+    const match = targetSectPr(xml, patch.target);
+    let sect = match[0];
+    if (patch.pgSz) sect = sect.replace(/<w:pgSz\b[^>]*\/>/, `<w:pgSz ${patch.pgSz}/>`);
+    if (patch.pgMar) sect = sect.replace(/<w:pgMar\b[^>]*\/>/, `<w:pgMar ${patch.pgMar}/>`);
+    xml = xml.slice(0, match.index!) + sect + xml.slice(match.index! + match[0].length);
+    pkg.setText("word/document.xml", xml);
+    const bytes = pkg.toZip();
+
+    const res = await page.evaluate(async (b64) => {
+      const E = (window as any).essman;
+      const m = document.getElementById("m")!;
+      m.replaceChildren();
+      const input = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const t0 = performance.now();
+      const ed = new E.EssmanEditor(m, { document: E.importDocx(input) });
+      await ed.layoutSettled();
+      await ed.layoutSettled();
+      const html: string = await ed.printableHtml();
+      const ms = performance.now() - t0;
+      const pages = ed.pageCount as number;
+      const geometry = ed.pageGeometry();
+      const exported: Uint8Array = ed.exportDocx();
+      ed.destroy();
+      const outB64 = btoa(Array.from(exported, (b) => String.fromCharCode(b)).join(""));
+      return { ms, pages, htmlLen: html.length, geometry, outB64 };
+    }, Buffer.from(bytes).toString("base64"));
+
+    const exportedXml = OpcPackage.fromZip(Uint8Array.from(Buffer.from(res.outB64, "base64"))).getText("word/document.xml")!;
+    return { ms: res.ms, pages: res.pages, htmlLen: res.htmlLen, geometry: res.geometry, exportedXml };
+  }
+
+  for (const target of ["earlier", "last"] as const) {
+    for (const [label, h] of [
+      ["zero", "0"],
+      ["negative", "-1000"],
+      ["non-numeric", "abc"],
+      ["tiny positive (12 twips)", "12"],
+    ] as const) {
+      it(`opens, prints, and preserves w:pgSz for ${label} w:h in the ${target} section`, async () => {
+        const w = target === "earlier" ? "12240" : "11906";
+        const r = await runSample({ target, pgSz: `w:w="${w}" w:h="${h}"` });
+        expect(r.ms).toBeLessThan(5000);
+        expect(r.pages).toBeGreaterThan(0);
+        expect(r.pages).toBeLessThan(50);
+        expect(r.htmlLen).toBeGreaterThan(0);
+        expect(targetSectPr(r.exportedXml, target)[0]).toContain(`w:w="${w}" w:h="${h}"`);
+      }, 20_000);
+    }
+  }
+
+  it("opens, prints, and preserves w:pgSz for landscape with zero w:h", async () => {
+    const pgSz = `w:w="11906" w:h="0" w:orient="landscape"`;
+    const r = await runSample({ target: "last", pgSz });
+    expect(r.ms).toBeLessThan(5000);
+    expect(r.pages).toBeGreaterThan(0);
+    expect(r.pages).toBeLessThan(50);
+    expect(r.htmlLen).toBeGreaterThan(0);
+    const sect = targetSectPr(r.exportedXml, "last")[0];
+    for (const part of pgSz.split(" ")) expect(sect).toContain(part);
+  }, 20_000);
+
+  it("opens, prints, and preserves w:pgSz for invalid w:w values", async () => {
+    for (const w of ["0", "abc", "1000abc"]) {
+      const r = await runSample({ target: "last", pgSz: `w:w="${w}" w:h="16838"` });
+      expect(r.ms).toBeLessThan(5000);
+      expect(r.pages).toBeGreaterThan(0);
+      expect(r.pages).toBeLessThan(50);
+      expect(r.htmlLen).toBeGreaterThan(0);
+      expect(r.geometry.widthPt).toBe(612);
+      expect(targetSectPr(r.exportedXml, "last")[0]).toContain(`w:w="${w}" w:h="16838"`);
+    }
+  }, 20_000);
+
+  for (const [label, pgMar] of [
+    ["vertical margins larger than page", `w:top="10000" w:right="1440" w:bottom="10000" w:left="1440" w:header="720" w:footer="720" w:gutter="0"`],
+    ["horizontal margins larger than page", `w:top="1440" w:right="10000" w:bottom="1440" w:left="10000" w:header="720" w:footer="720" w:gutter="0"`],
+    ["negative and non-numeric margins", `w:top="-1440" w:right="-500" w:bottom="abc" w:left="xyz" w:header="0" w:footer="0" w:gutter="-100"`],
+  ] as const) {
+    it(`opens, prints, and preserves w:pgMar for ${label}`, async () => {
+      const r = await runSample({ target: "last", pgMar });
+      expect(r.ms).toBeLessThan(5000);
+      expect(r.pages).toBeGreaterThan(0);
+      expect(r.pages).toBeLessThan(200);
+      expect(r.htmlLen).toBeGreaterThan(0);
+      if (label === "negative and non-numeric margins") {
+        expect(r.geometry.marginTopPt).toBe(72);
+        expect(r.geometry.marginRightPt).toBe(0);
+        expect(r.geometry.marginBottomPt).toBe(72);
+        expect(r.geometry.marginLeftPt).toBe(72);
+      }
+      const sect = targetSectPr(r.exportedXml, "last")[0];
+      for (const part of pgMar.split(" ")) expect(sect).toContain(part);
+    }, 20_000);
+  }
+
+  it("handles tall headers and footers exceeding the body height on screen and in print", async () => {
+    const tall = Array.from({ length: 40 }, (_, i) => p(`Header/Footer line ${i}`)).join("");
+    const body = Array.from({ length: 8 }, (_, i) => p(text(i, 20))).join("");
+    const docx = buildDocx(body, { header: tall, footer: tall });
+    const t0 = Date.now();
+    const { html, pages } = await printableHtml(page, docx);
+    const ms = Date.now() - t0;
+    expect(ms).toBeLessThan(5000);
+    expect(pages).toBeGreaterThan(0);
+    expect(pages).toBeLessThan(100);
+    expect(html.length).toBeGreaterThan(0);
+  }, 20_000);
 });
