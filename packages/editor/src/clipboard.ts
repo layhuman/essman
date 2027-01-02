@@ -15,6 +15,7 @@ import { DOMSerializer, DOMParser, Fragment, type ParseOptions, type Slice } fro
 import { schema, withClipboardData } from "@essman/model";
 import { type EssmanDocument, getMedia, addMedia, relateMedia } from "@essman/docx";
 import type { OpcPackage, XElement } from "@essman/ooxml";
+import { bytesToBase64 } from "./picture-url.js";
 
 export interface ClipboardHost {
   document(): EssmanDocument;
@@ -52,13 +53,6 @@ function imageRefs(x: XElement, out: { el: XElement; name: string; rId: string }
   if (name && rId) out.push({ el: x, name, rId });
   if (Array.isArray(x.c)) for (const c of x.c) if (c && typeof c === "object") imageRefs(c, out);
   return out;
-}
-
-/** In chunks: one call with every byte as an argument overflows the stack. */
-function bytesToBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
 }
 
 function base64ToBytes(data: string): Uint8Array {

@@ -241,14 +241,15 @@ export function Toolbar({ editor, format: f, styles, panel, onAddComment, onTogg
 
   const onImage = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       const ext = (file.name.split(".").pop() ?? "png").toLowerCase();
       c.image(bytes, ext === "jpg" ? "jpeg" : ext, img.naturalWidth, img.naturalHeight);
-      URL.revokeObjectURL(url);
     };
-    img.src = url;
+    // A data: URL, as for every SVG picture (see picture-url.ts in @essman/editor).
+    const reader = new FileReader();
+    reader.onload = () => (img.src = reader.result as string);
+    reader.readAsDataURL(file);
   };
 
   return (

@@ -7,6 +7,8 @@
  * then default stops. All positions are measured from the paragraph's margin.
  */
 
+import { lookUp } from "@essman/model";
+
 export interface TabData {
   stops: { pos: number; align: string; leader: string }[];
   defaultStop: number;
@@ -73,7 +75,7 @@ export function fitTabs(root: HTMLElement, sheet: CSSStyleSheet): void {
         const seg = segmentWidth(tab, tabs[k + 1], p, stop.align === "decimal") / pxPerPt;
         width -= stop.align === "center" ? seg / 2 : seg;
       }
-      const leader = LEADER_CSS[stop.leader] ?? "";
+      const leader = lookUp(LEADER_CSS, stop.leader) ?? "";
       sheet.insertRule(`${sel(tab.dataset.tab)}{width:${Math.max(0, width).toFixed(2)}pt;${leader}}`, sheet.cssRules.length);
     });
   });

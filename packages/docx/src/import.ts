@@ -8,7 +8,7 @@
  */
 import { type Node as PMNode, type Mark } from "prosemirror-model";
 import { type XElement, type XNode, OpcPackage, REL_TYPES, child, elements, isElement } from "@essman/ooxml";
-import { schema, atom } from "@essman/model";
+import { schema, atom, lookUp } from "@essman/model";
 
 export interface EssmanDocument {
   /** The editable content. */
@@ -167,7 +167,7 @@ function walkParagraphContent(children: XNode[], marks: readonly Mark[], ctx: Im
       convertRun(c, marks, out);
       continue;
     }
-    const container = CONTAINER_MARKS[c.n];
+    const container = lookUp(CONTAINER_MARKS, c.n);
     // A fldSimple/hyperlink that contains anything but runs and tracked runs stays opaque.
     if (container && containsOnlyEditable(c)) {
       const m = container(c, ctx);

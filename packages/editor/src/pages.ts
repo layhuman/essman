@@ -8,12 +8,13 @@
 import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
 import { formatNumber, type XElement, attr, textContent, getProp, twipsToPt } from "@essman/ooxml";
 import { schema, findImageRef, strutSizePt } from "@essman/model";
-import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, readStory, convertNoteBlocks, getMedia } from "@essman/docx";
+import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, readStory, convertNoteBlocks } from "@essman/docx";
 import type { LayoutResult, NoteCursor, NoteSlice } from "./pagination.js";
 import type { PageGeometry } from "./stylesheet.js";
 import { paragraphTabStops, effectivePPr } from "./format.js";
 import { TAB_DATA_ATTR, fitTabs, type TabData } from "./tabs.js";
-import { BROWSER_IMAGE, applyAnchor, placePageAnchors } from "./nodeviews.js";
+import { applyAnchor, placePageAnchors } from "./nodeviews.js";
+import { displayableMedia, pictureUrl, revokePictureUrl } from "./picture-url.js";
 import type { PageInfo } from "./pagination.js";
 import { anchorFrameOf } from "./sections.js";
 import { tableVerticalMerges } from "./layout.js";
@@ -114,7 +115,7 @@ export class PageFrames {
     this.noteCache.clear();
     this.noteHeights.clear();
     this.noteCuts.clear();
-    for (const u of this.mediaUrls.values()) URL.revokeObjectURL(u);
+    for (const u of this.mediaUrls.values()) revokePictureUrl(u);
     this.mediaUrls.clear();
     this.lastKey = "";
   }
@@ -489,9 +490,9 @@ export class PageFrames {
       const key = `${part}#${ref.rId}`;
       let url = this.mediaUrls.get(key);
       if (!url) {
-        const media = getMedia(this.host.document(), ref.rId, part);
-        if (media && BROWSER_IMAGE.test(media.contentType)) {
-          url = URL.createObjectURL(new Blob([media.bytes as BlobPart], { type: media.contentType }));
+        const media = displayableMedia(this.host.document(), ref.rId, part);
+        if (media) {
+          url = pictureUrl(media);
           this.mediaUrls.set(key, url);
         }
       }

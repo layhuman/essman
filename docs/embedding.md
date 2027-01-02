@@ -30,7 +30,11 @@ function Contract({ bytes, onSave }: { bytes: Uint8Array; onSave: (docx: Uint8Ar
 - `editable={false}` shows a document without letting it be changed.
 - `importDocx` throws on a file that is not a readable `.docx`. Show the person a message.
 - Keep the `.docx` as the document. Everything in it survives, also what essman does not show.
-- A strict Content Security Policy must allow inline styles (`style-src 'unsafe-inline'`) and `blob:` and `data:` images.
+- Content Security Policy:
+  - `style-src 'unsafe-inline'`: for the styles essman generates for the document.
+  - `img-src data: blob:`: `blob:` for pixel pictures (PNG, JPEG, GIF, BMP, WebP) on screen; `data:` for SVG pictures and for printing.
+  - `connect-src` needs nothing for the document's pictures. It must allow `blob:` if a plugin of yours shows pixel pictures with `blob:` URLs that should print; an SVG picture of a plugin prints only with a `data:` URL.
+  - `print()` writes a page into an `about:blank` frame, which inherits the host's policy. That page, which `printableHtml()` returns too, also carries a policy of its own (`default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`), so a script, or a picture or font from elsewhere, does not work in it.
 
 ## 2. People who edit together
 
@@ -74,6 +78,8 @@ function SharedContract({ id, token, user }: { id: string; token: string; user: 
 ```
 
 An editor that is created on an empty shared document fills it with a blank one. When the real document then arrives, both are in it. Waiting for the sync, and creating the document on the server, prevent that.
+
+A cursor colour is `#` followed by six hex digits (`#rrggbb`); any other text becomes orange (`#ffa500`). A cursor whose `name` or `color` is not text is not drawn.
 
 What merges and what does not is described in [architecture.md](architecture.md#collaboration). Every version of essman that opens a shared document can read it, but let everybody load the same version of your app.
 

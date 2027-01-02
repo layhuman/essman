@@ -3,10 +3,11 @@ import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
 import type { Decoration, NodeView } from "prosemirror-view";
 import { findImageRef, anchorPlacement, anchorCss, anchorPageTopPt, type AnchorFrame, type AnchorPage } from "@essman/model";
 import type { XElement } from "@essman/ooxml";
-import { getMedia, type EssmanDocument } from "@essman/docx";
+import type { EssmanDocument, MediaFile } from "@essman/docx";
+import { displayableMedia, pictureUrl, revokePictureUrl } from "./picture-url.js";
 
 export interface MediaSource {
-  /** An object URL for an image relationship of the main part, if displayable. */
+  /** A URL for an image relationship of the main part, if displayable. */
   mediaUrl(rId: string): string | undefined;
   /**
    * Call `onChange` when the URL of `rId` changes, until the returned function
@@ -24,7 +25,7 @@ interface CachedUrl {
 }
 
 /**
- * The object URLs of one part's pictures. A URL lives while a mounted picture
+ * The URLs of one part's pictures. A URL lives while a mounted picture
  * shows it: printing reads the pictures on the page through these URLs.
  */
 export class MediaUrlCache {
@@ -50,7 +51,7 @@ export class MediaUrlCache {
       if (!current?.delete(onChange) || current.size) return;
       this.watchers.delete(rId);
       const cached = this.urls.get(rId);
-      if (cached) URL.revokeObjectURL(cached.url);
+      if (cached) revokePictureUrl(cached.url);
       this.urls.delete(rId);
     };
   }
@@ -66,23 +67,22 @@ export class MediaUrlCache {
       else this.urls.delete(rId);
       // The mounted pictures switch first, so none is left on a dead URL.
       for (const onChange of this.watchers.get(rId) ?? []) onChange();
-      if (prev) URL.revokeObjectURL(prev.url);
+      if (prev) revokePictureUrl(prev.url);
     }
   }
 
   destroy(): void {
-    for (const { url } of this.urls.values()) URL.revokeObjectURL(url);
+    for (const { url } of this.urls.values()) revokePictureUrl(url);
     this.urls.clear();
     this.watchers.clear();
   }
 
   private media(rId: string) {
-    const media = getMedia(this.document(), rId, this.part());
-    return media && BROWSER_IMAGE.test(media.contentType) ? media : undefined;
+    return displayableMedia(this.document(), rId, this.part());
   }
 
-  private create(rId: string, media: { part: string; bytes: Uint8Array; contentType: string }): string {
-    const url = URL.createObjectURL(new Blob([media.bytes as BlobPart], { type: media.contentType }));
+  private create(rId: string, media: MediaFile): string {
+    const url = pictureUrl(media);
     this.urls.set(rId, { url, part: media.part, bytes: media.bytes });
     return url;
   }
@@ -143,9 +143,6 @@ export function placePageAnchors(root: ParentNode, sheetOf: (el: HTMLElement) =>
     el.style.top = `${+(want - paraTopPt).toFixed(2)}pt`;
   }
 }
-
-const BROWSER_IMAGE = /^image\/(png|jpeg|gif|bmp|svg\+xml|webp)$/;
-export { BROWSER_IMAGE };
 
 export function opaqueInlineView(media: MediaSource) {
   return (node: PMNode, _view: unknown, _getPos: unknown, decorations: readonly Decoration[]): NodeView => {

@@ -9,9 +9,10 @@ import { EditorView } from "prosemirror-view";
 import type { Node as PMNode } from "prosemirror-model";
 import { schema, restoreAtomMarks } from "@essman/model";
 import type * as Y from "yjs";
-import { type EssmanDocument, readStory, writeStory, getMedia } from "@essman/docx";
+import { type EssmanDocument, readStory, writeStory } from "@essman/docx";
 import type { PageGeometry } from "./stylesheet.js";
-import { opaqueInlineView, placePageAnchors, BROWSER_IMAGE } from "./nodeviews.js";
+import { opaqueInlineView, placePageAnchors } from "./nodeviews.js";
+import { displayableMedia, pictureUrl, revokePictureUrl } from "./picture-url.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import { fillFields } from "./pages.js";
 import { fitTabs } from "./tabs.js";
@@ -140,9 +141,9 @@ export class StoryEditor {
   private mediaUrl(rId: string): string | undefined {
     const cached = this.urls.get(rId);
     if (cached) return cached;
-    const media = getMedia(this.host.document(), rId, this.target.part);
-    if (!media || !BROWSER_IMAGE.test(media.contentType)) return undefined;
-    const url = URL.createObjectURL(new Blob([media.bytes as BlobPart], { type: media.contentType }));
+    const media = displayableMedia(this.host.document(), rId, this.target.part);
+    if (!media) return undefined;
+    const url = pictureUrl(media);
     this.urls.set(rId, url);
     return url;
   }
@@ -154,7 +155,7 @@ export class StoryEditor {
     fitTabs(empty, this.host.tabSheet());
     this.view.destroy();
     this.box.remove();
-    for (const u of this.urls.values()) URL.revokeObjectURL(u);
+    for (const u of this.urls.values()) revokePictureUrl(u);
     this.urls.clear();
   }
 }

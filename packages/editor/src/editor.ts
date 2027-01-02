@@ -14,7 +14,7 @@ import { baseKeymap, chainCommands } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import type * as Y from "yjs";
-import { ySyncPlugin, yCursorPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, yUndoPluginKey } from "y-prosemirror";
+import { ySyncPlugin, yUndoPlugin, undo as yUndo, redo as yRedo, yUndoPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import {
   OpcPackage, REL_TYPES, CT, ROOT_NS_ATTRS, addList as addListXml, parseXml, child, elements, getPropVal, getProp, attr, onOff, themeFont, halfPtToPt,
@@ -34,7 +34,8 @@ import { layoutPlugin, REFRESH_LAYOUT } from "./layout.js";
 import { paginationPlugin, whenLayoutSettled, type PaginationHost, type LayoutResult, type NoteMetrics } from "./pagination.js";
 import type { NoteKind } from "./pages.js";
 import { PageFrames } from "./pages.js";
-import { printDocumentHtml, printCss, printRuns, stampRuns, inlineBlobUrls } from "./print.js";
+import { printDocumentHtml, printCss, printRuns, stampRuns, printSnapshot } from "./print.js";
+import { cursorsPlugin } from "./cursors.js";
 import { noteLabels, type NoteLabels } from "./notes.js";
 import { atomMarksPlugin } from "./atom-marks.js";
 import { sdtPlugin, stopAtControlStart, stopAtControlEnd, allowLockedContent, allowUndoRedo, isContentLockedAt } from "./sdt.js";
@@ -296,7 +297,7 @@ export class EssmanEditor implements C.CommandHost {
   /** Editing `fragment` together: its content, everybody's cursors, and undo of one's own changes. */
   private sharingPlugins(fragment: Y.XmlFragment): Plugin[] {
     const awareness = this.opts.collab?.awareness;
-    return [ySyncPlugin(fragment), ...(awareness ? [yCursorPlugin(awareness)] : []), yUndoPlugin()];
+    return [ySyncPlugin(fragment), ...(awareness ? [cursorsPlugin(awareness, this.opts.collab!.ydoc)] : []), yUndoPlugin()];
   }
 
   /** Word's editing shortcuts (shared by the body and header/footer editors). */
@@ -483,7 +484,8 @@ export class EssmanEditor implements C.CommandHost {
 
   /**
    * A standalone HTML document of the paginated pages, ready to print or to
-   * convert to PDF (each page is exactly one printed page).
+   * convert to PDF (each page is exactly one printed page). Its Content
+   * Security Policy allows inline styles and data: pictures, nothing else.
    */
   async printableHtml(): Promise<string> {
     this.closeHeaderFooter(false);
@@ -499,7 +501,7 @@ export class EssmanEditor implements C.CommandHost {
       const undo = stampRuns(this.page, this.view.dom as HTMLElement, runs);
       let html: string;
       try {
-        html = await inlineBlobUrls(this.page.outerHTML);
+        html = await printSnapshot(this.page);
       } finally {
         undo();
       }

@@ -188,4 +188,147 @@ describe.skipIf(!chromium)("body pictures and their object URLs (Chromium)", () 
     await expect(run(`await fetch(${JSON.stringify(result.url)});`)).rejects.toThrow();
     expect(page.errors).toEqual([]);
   });
+
+  /** Build a document with a PNG and an SVG in the body, and an SVG in the header. */
+  const SETUP_SVG_DOC = `
+    const IMAGE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="#2266aa"/></svg>';
+    const svgBytes = new TextEncoder().encode(svgText);
+    const bodyXml =
+      '<w:p>' + essman.inlineRun(20) + essman.inlineRun(40) + '</w:p>' +
+      '<w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:color w:val="123456"/><w:sz w:val="32"/></w:rPr><w:t>Styled text.</w:t></w:r></w:p>';
+    const headerXml = '<w:p>' + essman.inlineRun(30) + '</w:p>';
+    const doc = essman.importDocx(essman.buildDocx(bodyXml, { header: headerXml }));
+    doc.pkg.setBytes("word/media/pic.svg", svgBytes);
+    doc.pkg.ensureContentType("word/media/pic.svg", "image/svg+xml");
+    const bodySvgId = doc.pkg.addRelationship("word/document.xml", IMAGE_REL, "media/pic.svg");
+    const hdrSvgId = doc.pkg.addRelationship("word/header1.xml", IMAGE_REL, "media/pic.svg");
+    const swapBlip = (el, rId) => {
+      if (!el || typeof el !== "object") return false;
+      if (el.n === "a:blip" && el.a && "r:embed" in el.a) { el.a["r:embed"] = rId; return true; }
+      return (el.c || []).some((c) => swapBlip(c, rId));
+    };
+    const bodyPictures = [];
+    doc.doc.descendants((n) => { if (n.attrs && n.attrs.x && n.attrs.x.n === "w:drawing") bodyPictures.push(n); });
+    swapBlip(bodyPictures[1].attrs.x, bodySvgId);
+    const hdrRel = doc.pkg.getRelationships("word/header1.xml").find((r) => r.type === IMAGE_REL && r.target === "media/image1.png");
+    doc.pkg.setText("word/header1.xml", doc.pkg.getText("word/header1.xml").replace('r:embed="' + hdrRel.id + '"', 'r:embed="' + hdrSvgId + '"'));
+    const ed = await open({ document: doc });
+  `;
+
+  it("shows and prints SVG pictures in the body, header, and open header alongside a PNG", async () => {
+    const result = await run(`
+      ${SETUP_SVG_DOC}
+      const measure = async (imgs) => {
+        await Promise.all(imgs.map((img) => img.decode().catch(() => undefined)));
+        return imgs.map((img) => {
+          const r = img.getBoundingClientRect();
+          return { src: img.getAttribute("src"), naturalWidth: img.naturalWidth, width: r.width, height: r.height };
+        });
+      };
+      const bodyImgs = await measure([...ed.view.dom.querySelectorAll(".essman-picture img")]);
+      const headerImgs = await measure([...ed.root.querySelectorAll(".essman-header .essman-picture img")]);
+      if (!ed.editHeaderFooter("header", 0)) throw new Error("the header did not open");
+      await settle(ed);
+      const openHeaderImgs = await measure([...ed.root.querySelectorAll(".essman-header.essman-hf-editing .essman-picture img")]);
+      ed.closeHeaderFooter();
+      await settle(ed);
+      const html = await ed.printableHtml();
+      const parsed = new DOMParser().parseFromString(html, "text/html");
+      const printedBody = [...parsed.querySelectorAll(".ProseMirror .essman-picture img")].map((i) => i.getAttribute("src"));
+      const printedHeader = [...parsed.querySelectorAll(".essman-header .essman-picture img")].map((i) => i.getAttribute("src"));
+      return { bodyImgs, headerImgs, openHeaderImgs, printedBody, printedHeader, hasBlob: html.includes("blob:") };
+    `);
+
+    const px = 96 / 72;
+    const SVG = expect.stringMatching(/^data:image\/svg\+xml;base64,/);
+
+    // Body: PNG (blob:, 20pt) and SVG (data:, 40pt)
+    expect(result.bodyImgs).toHaveLength(2);
+    expect(result.bodyImgs[0].src).toMatch(/^blob:/);
+    expect(result.bodyImgs[0].naturalWidth).toBeGreaterThan(0);
+    expect(result.bodyImgs[0].width).toBeCloseTo(20 * px, 0);
+    expect(result.bodyImgs[0].height).toBeCloseTo(20 * px, 0);
+
+    expect(result.bodyImgs[1].src).toEqual(SVG);
+    expect(result.bodyImgs[1].naturalWidth).toBeGreaterThan(0);
+    expect(result.bodyImgs[1].width).toBeCloseTo(40 * px, 0);
+    expect(result.bodyImgs[1].height).toBeCloseTo(40 * px, 0);
+
+    // Header: SVG (data:, 30pt)
+    expect(result.headerImgs).toHaveLength(1);
+    expect(result.headerImgs[0].src).toEqual(SVG);
+    expect(result.headerImgs[0].naturalWidth).toBeGreaterThan(0);
+    expect(result.headerImgs[0].width).toBeCloseTo(30 * px, 0);
+    expect(result.headerImgs[0].height).toBeCloseTo(30 * px, 0);
+
+    // Open header: same SVG (data:, 30pt)
+    expect(result.openHeaderImgs).toHaveLength(1);
+    expect(result.openHeaderImgs[0].src).toEqual(result.headerImgs[0].src);
+    expect(result.openHeaderImgs[0].naturalWidth).toBeGreaterThan(0);
+    expect(result.openHeaderImgs[0].width).toBeCloseTo(30 * px, 0);
+    expect(result.openHeaderImgs[0].height).toBeCloseTo(30 * px, 0);
+
+    // Print HTML: PNG inlined as data:, SVG keeps the same data: URL, no blob:
+    expect(result.hasBlob).toBe(false);
+    expect(result.printedBody).toEqual([PNG, result.bodyImgs[1].src]);
+    expect(result.printedHeader).toEqual([result.headerImgs[0].src]);
+  });
+
+  it("loads printableHtml() in its own page with all pictures, fonts and colours", async () => {
+    const html = await run<string>(`
+      ${SETUP_SVG_DOC}
+      return await ed.printableHtml();
+    `);
+    const printPage = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    try {
+      await printPage.setContent(html, { waitUntil: "load" });
+      const report = await printPage.evaluate(async () => {
+        await (document as Document & { fonts?: FontFaceSet }).fonts?.ready;
+        const imgs = [...document.querySelectorAll<HTMLImageElement>(".essman-picture img")];
+        await Promise.all(imgs.map((img) => img.decode().catch(() => undefined)));
+        const pictures = imgs.map((img) => ({
+          src: img.getAttribute("src"),
+          naturalWidth: img.naturalWidth,
+        }));
+        const span = [...document.querySelectorAll(".ProseMirror span")].find((el) => el.textContent === "Styled text.");
+        const style = span ? getComputedStyle(span) : null;
+        return {
+          pictures,
+          csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? null,
+          fontFamily: style?.fontFamily ?? null,
+          fontSize: style?.fontSize ?? null,
+          color: style?.color ?? null,
+        };
+      });
+
+      expect(report.csp).toContain("img-src data:");
+      expect(report.csp).toContain("style-src 'unsafe-inline'");
+      expect(report.pictures).toHaveLength(3);
+      for (const pic of report.pictures) {
+        expect(pic.src).toMatch(/^data:image\/(png|svg\+xml);base64,/);
+        expect(pic.naturalWidth).toBeGreaterThan(0);
+      }
+      expect(report.fontFamily).toMatch(/Georgia/);
+      expect(report.fontSize).toMatch(/px$/);
+      expect(parseFloat(report.fontSize!)).toBeCloseTo((16 * 96) / 72, 2);
+      expect(report.color).toBe("rgb(18, 52, 86)");
+    } finally {
+      await printPage.close();
+    }
+  });
+
+  it("prints a picture that a host's plugin shows with a blob: URL", async () => {
+    const printed = await run(`
+      const ed = await open({ document: essman.importDocx(picture()) });
+      const bytes = await (await fetch(shown(ed)[0])).arrayBuffer();
+      const img = document.createElement("img");
+      img.className = "host-picture";
+      img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+      ed.page.appendChild(img);
+      const html = await ed.printableHtml();
+      return new DOMParser().parseFromString(html, "text/html").querySelector("img.host-picture").getAttribute("src");
+    `);
+    expect(printed).toEqual(PNG);
+  });
 });

@@ -7,7 +7,7 @@ to HTML first. Its document model *is* WordprocessingML, so styles, numbering,
 tracked changes, fields, content controls and everything else in the file
 survive editing, and real-time collaboration comes built in.
 
-> Status: **all 5 roadmap phases done (early release, `0.1.0`)**. The core
+> Status: **all 5 roadmap phases done (early release, `0.2.0`)**. The core
 > model, lossless DOCX round-tripping, the editor, collaboration, pagination,
 > legal drafting tools, PDF export, best-effort PDF import and the reference
 > server work today. See the [roadmap](#roadmap).
