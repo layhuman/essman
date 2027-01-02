@@ -4,10 +4,8 @@
  * direct formatting, the last of which is inline CSS from the schema).
  */
 import { type PropList, PPR_ORDER, RPR_ORDER, mergeProps, resolveStyle, getProp, attr, twipsToPt, halfPtToPt, elements, type XElement } from "@essman/ooxml";
-import { pPrCss, rPrCss, cssText, tableBorderVars, cellMarginVars, fontStack, type CssDecls } from "@essman/model";
+import { pPrCss, rPrCss, cssText, tableBorderVars, cellMarginVars, fontStack, cssString, THEME_FONTS, type CssDecls } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
-
-const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
 const FALLBACK_FONTS = `"Aptos", "Calibri", "Carlito", "Segoe UI", "Helvetica Neue", Arial, sans-serif`;
 
@@ -44,8 +42,7 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
   const vars: CssDecls = {};
   const major = theme.majorFont ? fontStack(theme.majorFont).replace(/, (sans-serif|serif|monospace)$/, `, ${FALLBACK_FONTS}`) : FALLBACK_FONTS;
   const minor = theme.minorFont ? fontStack(theme.minorFont).replace(/, (sans-serif|serif|monospace)$/, `, ${FALLBACK_FONTS}`) : FALLBACK_FONTS;
-  for (const k of ["majorHAnsi", "majorAscii", "majorBidi", "majorEastAsia"]) vars[`--essman-font-${k}`] = major;
-  for (const k of ["minorHAnsi", "minorAscii", "minorBidi", "minorEastAsia"]) vars[`--essman-font-${k}`] = minor;
+  for (const k of THEME_FONTS) vars[`--essman-font-${k}`] = k.startsWith("major") ? major : minor;
   vars["tab-size"] = `${ctx.defaultTabStopPt}pt`;
   css += rule(scope, vars);
 
@@ -61,16 +58,16 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
     return paragraphCss(mergeProps(styles.defaultPPr, r.pPr, PPR_ORDER), mergeProps(styles.defaultRPr, r.rPr, RPR_ORDER));
   };
   const def = styles.defaultParagraphStyle;
-  css += rule(`${scope} p:not([data-pstyle])${def ? `,${scope} p[data-pstyle=${q(def)}]` : ""}`, paraRule(def));
+  css += rule(`${scope} p:not([data-pstyle])${def ? `,${scope} p[data-pstyle=${cssString(def)}]` : ""}`, paraRule(def));
   for (const s of styles.styles.values()) {
     if (s.type !== "paragraph" || s.id === def) continue;
-    css += rule(`${scope} p[data-pstyle=${q(s.id)}]`, paraRule(s.id));
+    css += rule(`${scope} p[data-pstyle=${cssString(s.id)}]`, paraRule(s.id));
   }
 
   // Character styles.
   for (const s of styles.styles.values()) {
     if (s.type !== "character" || s.isDefault) continue;
-    css += rule(`${scope} span[data-cstyle=${q(s.id)}]`, rPrCss(resolveStyle(styles, s.id).rPr));
+    css += rule(`${scope} span[data-cstyle=${cssString(s.id)}]`, rPrCss(resolveStyle(styles, s.id).rPr));
   }
 
   // Table styles: borders and cell margins as variables, plus paragraph
@@ -79,12 +76,12 @@ export function documentCss(ctx: DocumentContext, scope: string): string {
     const r = resolveStyle(styles, id);
     css += rule(selector, { ...tableBorderVars(getProp(r.tblPr, "w:tblBorders")), ...cellMarginVars(getProp(r.tblPr, "w:tblCellMar")) });
     const inner = paragraphCss(r.pPr, r.rPr);
-    const plain = `:where(${selector}) p:not([data-pstyle])${def ? `,:where(${selector}) p[data-pstyle=${q(def)}]` : ""}`;
+    const plain = `:where(${selector}) p:not([data-pstyle])${def ? `,:where(${selector}) p[data-pstyle=${cssString(def)}]` : ""}`;
     css += rule(plain, inner);
   };
   tableRule(styles.defaultTableStyle, `${scope} table.essman-table:not([data-tstyle])`);
   for (const s of styles.styles.values()) {
-    if (s.type === "table") tableRule(s.id, `${scope} table.essman-table[data-tstyle=${q(s.id)}]`);
+    if (s.type === "table") tableRule(s.id, `${scope} table.essman-table[data-tstyle=${cssString(s.id)}]`);
   }
   return css;
 }

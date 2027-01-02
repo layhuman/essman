@@ -15,6 +15,20 @@ export function cssText(d: CssDecls): string {
     .join(";");
 }
 
+/**
+ * `s` as a quoted CSS string. This is the only way a text may reach generated
+ * CSS: a style sheet, a `style` attribute or an attribute selector. Special
+ * characters become escapes, which a browser reads as the same characters.
+ */
+export function cssString(s: string): string {
+  return `"${s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029"\\<>{};]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
+}
+
+/** The entry of a fixed table, never something every object inherits: `name` comes from a document. */
+export function lookUp<T>(table: Readonly<Record<string, T>>, name: string): T | undefined {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
+}
+
 export const HIGHLIGHT_COLORS: Record<string, string> = {
   black: "#000000", blue: "#0000FF", cyan: "#00FFFF", green: "#00FF00", magenta: "#FF00FF",
   red: "#FF0000", yellow: "#FFFF00", white: "#FFFFFF", darkBlue: "#000080", darkCyan: "#008080",
@@ -49,17 +63,20 @@ const GENERIC: Record<string, string> = {
 export function fontStack(name: string): string {
   const clean = name.replace(/"/g, "");
   const key = clean.toLowerCase();
-  const list = [clean, ...(METRIC_FALLBACKS[key] ?? [])].map((f) => `"${f}"`);
-  return [...list, GENERIC[key] ?? (/serif|roman|times|book|garamond|schoolbook/i.test(clean) && !/sans/i.test(clean) ? "serif" : "sans-serif")].join(", ");
+  const list = [clean, ...(lookUp(METRIC_FALLBACKS, key) ?? [])].map(cssString);
+  return [...list, lookUp(GENERIC, key) ?? (/serif|roman|times|book|garamond|schoolbook/i.test(clean) && !/sans/i.test(clean) ? "serif" : "sans-serif")].join(", ");
 }
+
+/** The theme fonts of w:rFonts (ST_Theme). Each has a CSS variable, `--essman-font-<name>`. */
+export const THEME_FONTS: readonly string[] = ["majorHAnsi", "majorAscii", "majorBidi", "majorEastAsia", "minorHAnsi", "minorAscii", "minorBidi", "minorEastAsia"];
 
 /** CSS font-family for a w:rFonts element. */
 export function fontFamilyCss(rFonts: XElement | undefined): string | undefined {
   if (!rFonts) return undefined;
   const direct = attr(rFonts, "w:ascii") ?? attr(rFonts, "w:hAnsi");
   const theme = attr(rFonts, "w:asciiTheme") ?? attr(rFonts, "w:hAnsiTheme");
-  // Theme attributes take precedence over explicit names in Word.
-  if (theme) return `var(--essman-font-${theme}${direct ? `, ${fontStack(direct)}` : ""})`;
+  // Theme attributes take precedence over explicit names in Word. An unknown one counts as absent.
+  if (theme && THEME_FONTS.includes(theme)) return `var(--essman-font-${theme}${direct ? `, ${fontStack(direct)}` : ""})`;
   if (direct) return fontStack(direct);
   return undefined;
 }
@@ -114,7 +131,8 @@ export function rPrCss(rPr: PropList | null | undefined): CssDecls {
   const sz = attr(getProp(rPr, "w:sz"), "w:val");
   if (sz) d["font-size"] = `${halfPtToPt(sz)}pt`;
   const hl = attr(getProp(rPr, "w:highlight"), "w:val");
-  if (hl && HIGHLIGHT_COLORS[hl]) d["background-color"] = HIGHLIGHT_COLORS[hl];
+  const highlight = hl && lookUp(HIGHLIGHT_COLORS, hl);
+  if (highlight) d["background-color"] = highlight;
   else {
     const shd = hex(attr(getProp(rPr, "w:shd"), "w:fill"));
     if (shd) d["background-color"] = shd;

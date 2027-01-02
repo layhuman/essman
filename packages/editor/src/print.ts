@@ -1,5 +1,6 @@
 /** Standalone print / PDF document for paginated output. */
 import type { PageInfo } from "./pagination.js";
+import { PIXELS, bytesToBase64, pictureDataUrl } from "./picture-url.js";
 
 const PX = 96 / 72;
 
@@ -123,33 +124,42 @@ export function stampRuns(stack: HTMLElement, flow: HTMLElement, runs: PrintRun[
   return () => undo.reverse().forEach((f) => f());
 }
 
+/** Nothing in the print page runs, and nothing is loaded from elsewhere. */
+const PRINT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+/** The print document around `pageHtml` (see printSnapshot). */
 export function printDocumentHtml(pageHtml: string, css: string, scopeClass: string, runs: PrintRun[]): string {
-  // Strip editing affordances from the snapshot.
-  const page = pageHtml.replace(/\scontenteditable="(true|false)"/g, "").replace(/\sspellcheck="[^"]*"/g, "");
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Document</title><style>${css}\n${printCss(runs)}</style></head><body><div class="essman-root essman-paged essman-printing ${scopeClass}">${page}</div></body></html>`;
+  const styles = `${css}\n${printCss(runs)}`.replace(/</g, "\\3c ");
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PRINT_CSP}"><title>Document</title><style>${styles}</style></head><body><div class="essman-root essman-paged essman-printing ${scopeClass}">${pageHtml}</div></body></html>`;
 }
 
 /**
- * Replace blob: URLs (pictures from the package) with data: URLs, so the
- * print document is self-contained and outlives the editor's object URLs.
+ * The page's HTML for the print document, without editing attributes and with
+ * data: URLs for the pictures' blob: URLs, so that it is self-contained and
+ * outlives them. Edit it as a tree, never as text.
  */
-export async function inlineBlobUrls(html: string): Promise<string> {
-  const urls = [...new Set(html.match(/blob:[^"'\s)]+/g) ?? [])];
-  const data = new Map<string, string>();
-  await Promise.all(
-    urls.map(async (url) => {
-      try {
-        const blob = await (await fetch(url)).blob();
-        data.set(url, await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(blob);
-        }));
-      } catch {
-        // A revoked URL: leave it; the picture is missing either way.
-      }
-    }),
-  );
-  return html.replace(/blob:[^"'\s)]+/g, (u) => data.get(u) ?? u);
+export async function printSnapshot(page: HTMLElement): Promise<string> {
+  // In a document without a window, the copied pictures are not loaded again.
+  const copy = page.ownerDocument.implementation.createHTMLDocument("").importNode(page, true);
+  for (const el of [copy, ...copy.querySelectorAll("[contenteditable], [spellcheck]")]) {
+    el.removeAttribute("contenteditable");
+    el.removeAttribute("spellcheck");
+  }
+  const data = new Map<string, string | undefined>();
+  for (const img of copy.querySelectorAll('img[src^="blob:"]')) {
+    const url = img.getAttribute("src")!;
+    if (!data.has(url)) data.set(url, pictureDataUrl(url) ?? (await fetchPicture(url)));
+    img.setAttribute("src", data.get(url) ?? "");
+  }
+  return copy.outerHTML;
+}
+
+/** A picture that a host's plugin put on the page. Undefined when it cannot be read, or is not made of pixels. */
+async function fetchPicture(url: string): Promise<string | undefined> {
+  try {
+    const blob = await (await fetch(url)).blob();
+    return PIXELS.test(blob.type) ? `data:${blob.type};base64,${bytesToBase64(new Uint8Array(await blob.arrayBuffer()))}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
