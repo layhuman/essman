@@ -13,7 +13,7 @@
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
 import { type IdSource, OpcPackage, child, elements } from "@essman/ooxml";
-import { restoreAtomMarks, schema } from "@essman/model";
+import { hasUnknownAtomMarks, restoreAtomMarks, schema } from "@essman/model";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { type EssmanDocument, fromPackage, mergePart, readStory, splitPart, writeStory } from "@essman/docx";
 
@@ -207,7 +207,8 @@ export class SharedPackage {
     const fragment: unknown = this.stories.get(key);
     if (!(fragment instanceof Y.XmlFragment) || fragment instanceof Y.XmlElement) return null;
     try {
-      return docOf(fragment);
+      const doc = docOf(fragment);
+      return hasValidStoryAttrs(doc) ? doc : null;
     } catch {
       return null;
     }
@@ -353,26 +354,42 @@ export class SharedPackage {
 const storyPart = (key: string) => key.slice(0, key.lastIndexOf("|"));
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const isXEl = (v: unknown): v is Record<string, unknown> => isPlainObject(v) && typeof v.n === "string";
+const isStrRecord = (v: unknown): v is Record<string, string> =>
+  isPlainObject(v) && Object.values(v).every((x) => typeof x === "string");
+const isXEl = (v: unknown): v is Record<string, unknown> => {
+  if (!isPlainObject(v) || typeof v.n !== "string") return false;
+  if ("a" in v && v.a !== undefined && !isStrRecord(v.a)) return false;
+  if ("c" in v && v.c !== undefined) {
+    if (!Array.isArray(v.c)) return false;
+    for (const c of v.c) {
+      if (typeof c !== "string" && !isXEl(c)) return false;
+    }
+  }
+  return true;
+};
 const isPropList = (v: unknown) => v === null || (Array.isArray(v) && v.every(isXEl));
-const isStrMap = (v: unknown) => v === null || (isPlainObject(v) && Object.values(v).every((x) => typeof x === "string"));
+const isStrMap = (v: unknown) => v === null || isStrRecord(v);
 
 function hasValidStoryAttrs(doc: PMNode): boolean {
   let ok = true;
   doc.descendants((node) => {
     if (!ok) return false;
     const a = node.attrs;
-    for (const k of ["pPr", "tblPr", "trPr", "tcPr", "tblPrEx"]) {
+    for (const k of ["pPr", "tblPr", "trPr", "tcPr"]) {
       if (k in a && !isPropList(a[k])) { ok = false; return false; }
     }
-    for (const k of ["x", "tblGrid", "sdtPr", "sdtEndPr"]) {
+    for (const k of ["x", "tblGrid", "tblPrEx", "sdtPr", "sdtEndPr"]) {
       if (k in a && a[k] !== null && !isXEl(a[k])) { ok = false; return false; }
+    }
+    if ((node.type.name === "opaque_block" || node.type.name === "opaque_inline") && !isXEl(a.x)) {
+      ok = false;
+      return false;
     }
     for (const k of ["xa", "a"]) {
       if (k in a && !isStrMap(a[k])) { ok = false; return false; }
     }
     if ("para" in a && typeof a.para !== "boolean") { ok = false; return false; }
-    if ("m" in a && a.m !== null && !Array.isArray(a.m)) { ok = false; return false; }
+    if ("m" in a && hasUnknownAtomMarks(node)) { ok = false; return false; }
     for (const mark of node.marks) {
       const ma = mark.attrs;
       if ("rPr" in ma && !isPropList(ma.rPr)) { ok = false; return false; }

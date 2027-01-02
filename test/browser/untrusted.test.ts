@@ -798,19 +798,23 @@ describe.skipIf(!chromium)("untrusted documents (Chromium)", () => {
       const before = E.Y.encodeStateAsUpdate(ydoc);
 
       const ed = await W.open({ collab: { ydoc } });
-      const text = ed.view.dom.textContent ?? "";
-      const unchanged = updates.length === 0 && E.Y.encodeStateAsUpdate(ydoc).every((b: number, i: number) => b === before[i]);
-      const atomMAfter = atom.getAttribute("m");
-
       const peer = new E.Y.Doc();
-      E.Y.applyUpdate(peer, E.Y.encodeStateAsUpdate(ydoc));
-      const firstText = peer.getXmlFragment("body").get(0).get(0);
-      firstText.insert(firstText.length, " remote");
-      E.Y.applyUpdate(ydoc, E.Y.encodeStateAsUpdate(peer));
-      await ed.layoutSettled();
-      const afterRemote = ed.view.dom.textContent ?? "";
-      peer.destroy();
-      return { text, unchanged, atomMAfter, afterRemote };
+      try {
+        const text = ed.view.dom.textContent ?? "";
+        const unchanged = updates.length === 0 && E.Y.encodeStateAsUpdate(ydoc).every((b: number, i: number) => b === before[i]);
+        const atomMAfter = atom.getAttribute("m");
+
+        E.Y.applyUpdate(peer, E.Y.encodeStateAsUpdate(ydoc));
+        const firstText = peer.getXmlFragment("body").get(0).get(0);
+        firstText.insert(firstText.length, " remote");
+        E.Y.applyUpdate(ydoc, E.Y.encodeStateAsUpdate(peer));
+        await ed.layoutSettled();
+        const afterRemote = ed.view.dom.textContent ?? "";
+        return { text, unchanged, atomMAfter, afterRemote };
+      } finally {
+        peer.destroy();
+        ed.destroy();
+      }
     });
 
     expect(result.unchanged).toBe(true);

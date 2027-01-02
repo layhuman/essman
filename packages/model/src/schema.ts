@@ -431,17 +431,52 @@ export function hasAtomMarks(node: PMNode): boolean {
   return node.isInline && !node.isText && ATOM_MARKS_ATTR in node.attrs;
 }
 
-/** True when an atom's `m` attribute has an unknown form that this version cannot parse. */
+const isStrRecord = (v: unknown): v is Record<string, string> =>
+  isObject(v) && Object.values(v).every((x) => typeof x === "string");
+
+function isValidXElement(v: unknown): boolean {
+  if (!isObject(v) || typeof v.n !== "string") return false;
+  if ("a" in v && v.a !== undefined && !isStrRecord(v.a)) return false;
+  if ("c" in v && v.c !== undefined) {
+    if (!Array.isArray(v.c)) return false;
+    for (const c of v.c) {
+      if (typeof c !== "string" && !isValidXElement(c)) return false;
+    }
+  }
+  return true;
+}
+
+function isValidMarkJSON(j: unknown): boolean {
+  if (!isObject(j) || typeof j.type !== "string") return false;
+  for (const k of Object.keys(j)) if (k !== "type" && k !== "attrs") return false;
+  if (!Object.hasOwn(schema.marks, j.type)) return false;
+  const specAttrs = schema.marks[j.type].spec.attrs ?? {};
+  if ("attrs" in j && j.attrs !== undefined) {
+    if (!isObject(j.attrs)) return false;
+    for (const k of Object.keys(j.attrs)) {
+      if (!Object.hasOwn(specAttrs, k)) return false;
+      const v = j.attrs[k];
+      if (k === "rPr" && !(Array.isArray(v) && v.every(isValidXElement))) return false;
+      if (k === "a" && !(v === null || isStrRecord(v))) return false;
+      if (k === "href" && !(v === null || typeof v === "string")) return false;
+      if (k === "n" && typeof v !== "string") return false;
+    }
+  }
+  try {
+    schema.markFromJSON(j);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when an atom's `m` attribute has an unknown form that this version cannot parse cleanly. */
 export function hasUnknownAtomMarks(node: PMNode): boolean {
   const json = node.attrs[ATOM_MARKS_ATTR];
   if (json === null || json === undefined) return false;
   if (!Array.isArray(json)) return true;
   for (const j of json) {
-    try {
-      schema.markFromJSON(j);
-    } catch {
-      return true;
-    }
+    if (!isValidMarkJSON(j)) return true;
   }
   return false;
 }
