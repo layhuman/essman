@@ -3605,6 +3605,7 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
     ms: number;
     pages: number;
     htmlLen: number;
+    geometry: { widthPt: number; heightPt: number; marginTopPt: number; marginRightPt: number; marginBottomPt: number; marginLeftPt: number };
     exportedXml: string;
   }> {
     const pkg = OpcPackage.fromZip(legalAgreementDocx());
@@ -3629,14 +3630,15 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
       const html: string = await ed.printableHtml();
       const ms = performance.now() - t0;
       const pages = ed.pageCount as number;
+      const geometry = ed.pageGeometry();
       const exported: Uint8Array = ed.exportDocx();
       ed.destroy();
       const outB64 = btoa(Array.from(exported, (b) => String.fromCharCode(b)).join(""));
-      return { ms, pages, htmlLen: html.length, outB64 };
+      return { ms, pages, htmlLen: html.length, geometry, outB64 };
     }, Buffer.from(bytes).toString("base64"));
 
     const exportedXml = OpcPackage.fromZip(Uint8Array.from(Buffer.from(res.outB64, "base64"))).getText("word/document.xml")!;
-    return { ms: res.ms, pages: res.pages, htmlLen: res.htmlLen, exportedXml };
+    return { ms: res.ms, pages: res.pages, htmlLen: res.htmlLen, geometry: res.geometry, exportedXml };
   }
 
   for (const target of ["earlier", "last"] as const) {
@@ -3670,12 +3672,13 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
   }, 20_000);
 
   it("opens, prints, and preserves w:pgSz for invalid w:w values", async () => {
-    for (const w of ["0", "abc"]) {
+    for (const w of ["0", "abc", "1000abc"]) {
       const r = await runSample({ target: "last", pgSz: `w:w="${w}" w:h="16838"` });
       expect(r.ms).toBeLessThan(5000);
       expect(r.pages).toBeGreaterThan(0);
       expect(r.pages).toBeLessThan(50);
       expect(r.htmlLen).toBeGreaterThan(0);
+      expect(r.geometry.widthPt).toBe(612);
       expect(targetSectPr(r.exportedXml, "last")[0]).toContain(`w:w="${w}" w:h="16838"`);
     }
   }, 20_000);
@@ -3691,6 +3694,12 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
       expect(r.pages).toBeGreaterThan(0);
       expect(r.pages).toBeLessThan(200);
       expect(r.htmlLen).toBeGreaterThan(0);
+      if (label === "negative and non-numeric margins") {
+        expect(r.geometry.marginTopPt).toBe(72);
+        expect(r.geometry.marginRightPt).toBe(0);
+        expect(r.geometry.marginBottomPt).toBe(72);
+        expect(r.geometry.marginLeftPt).toBe(72);
+      }
       const sect = targetSectPr(r.exportedXml, "last")[0];
       for (const part of pgMar.split(" ")) expect(sect).toContain(part);
     }, 20_000);

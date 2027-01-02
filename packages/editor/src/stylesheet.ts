@@ -116,7 +116,7 @@ export function sectionGeometry(sect: XElement | undefined): PageGeometry {
   const sz = getProp(elements(sect), "w:pgSz");
   const mar = getProp(elements(sect), "w:pgMar");
   const readDim = (v: string | undefined, dflt: number) => {
-    if (v === undefined) return dflt;
+    if (v === undefined || !MEASURE_RE.test(v)) return dflt;
     const n = twipsToPt(v);
     return !Number.isFinite(n) || n < MIN_PAGE_SIDE_PT ? dflt : n;
   };
