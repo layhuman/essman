@@ -1,6 +1,6 @@
 {
   "name": "@essman/pdf",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Server-side PDF export (headless Chromium) and best-effort PDF import with OCR for essman.",
   "license": "(MIT OR Apache-2.0)",
   "homepage": "https://github.com/layhuman/essman/tree/main/packages/pdf#readme",
