@@ -120,25 +120,26 @@ export function serializeXml(parsed: ParsedXml): string {
 // ---------------------------------------------------------------------------
 
 export function isElement(n: XNode | undefined | null): n is XElement {
-  return !!n && typeof n !== "string";
+  return !!n && typeof n === "object" && !Array.isArray(n) && typeof (n as XElement).n === "string";
 }
 
 export function elements(el: XElement | undefined | null, name?: string): XElement[] {
-  if (!el?.c) return [];
-  return el.c.filter((c): c is XElement => typeof c !== "string" && (name === undefined || c.n === name));
+  if (!isElement(el) || !Array.isArray(el.c)) return [];
+  return el.c.filter((c): c is XElement => isElement(c) && (name === undefined || c.n === name));
 }
 
 export function child(el: XElement | undefined | null, name: string): XElement | undefined {
-  if (!el?.c) return undefined;
-  for (const c of el.c) if (typeof c !== "string" && c.n === name) return c;
+  if (!isElement(el) || !Array.isArray(el.c)) return undefined;
+  for (const c of el.c) if (isElement(c) && c.n === name) return c;
   return undefined;
 }
 
 /** Find the first descendant (depth-first) matching a name or predicate. */
 export function findDeep(el: XElement, pred: string | ((e: XElement) => boolean)): XElement | undefined {
+  if (!isElement(el) || !Array.isArray(el.c)) return undefined;
   const test = typeof pred === "string" ? (e: XElement) => e.n === pred : pred;
-  for (const c of el.c ?? []) {
-    if (typeof c === "string") continue;
+  for (const c of el.c) {
+    if (!isElement(c)) continue;
     if (test(c)) return c;
     const r = findDeep(c, test);
     if (r) return r;
@@ -147,13 +148,18 @@ export function findDeep(el: XElement, pred: string | ((e: XElement) => boolean)
 }
 
 export function attr(el: XElement | undefined | null, name: string): string | undefined {
-  return el?.a?.[name];
+  if (!isElement(el)) return undefined;
+  const a = el.a;
+  if (!a || typeof a !== "object" || Array.isArray(a) || !Object.hasOwn(a, name)) return undefined;
+  const v = a[name];
+  return typeof v === "string" ? v : undefined;
 }
 
 /** Concatenated text of all descendants. */
 export function textContent(node: XNode): string {
   if (typeof node === "string") return node;
-  return (node.c ?? []).map(textContent).join("");
+  if (!isElement(node) || !Array.isArray(node.c)) return "";
+  return node.c.map(textContent).join("");
 }
 
 export function el(n: string, a?: Record<string, string | undefined | null> | null, c?: XNode[]): XElement {

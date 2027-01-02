@@ -39,6 +39,9 @@ export interface SdtRules {
 
 /** What the properties (w:sdtPr) of a content control forbid. */
 export function sdtRules(sdtPr: XElement | null | undefined): SdtRules {
+  if (!isElement(sdtPr)) {
+    return { contentLocked: false, deletable: true, placeholder: false };
+  }
   const lock = (attr(child(sdtPr, "w:lock"), "w:val") ?? "").toLowerCase();
   return {
     contentLocked: lock === "contentlocked" || lock === "sdtcontentlocked" || !!child(sdtPr, "w:dataBinding"),
@@ -136,7 +139,7 @@ function refused(tr: Transaction): boolean {
 }
 
 function without(node: XElement, name: string): XElement {
-  const c = (node.c ?? []).filter((k) => !isElement(k) || k.n !== name);
+  const c = (Array.isArray(node.c) ? node.c : []).filter((k) => !isElement(k) || k.n !== name);
   const out: XElement = { n: node.n, a: node.a };
   if (c.length) out.c = c;
   return out;

@@ -318,12 +318,14 @@ export class SharedPackage {
     const doc = this.readFragment(key);
     if (!doc) return undefined;
     try {
-      // What the view will do with each node and mark: attributes of the wrong form throw here, and not in it.
+      // What the view and export will do with each node and mark: attributes of the wrong form throw here, and not in it.
       doc.check();
+      if (!hasValidStoryAttrs(doc)) return undefined;
       doc.descendants((node) => {
         node.type.spec.toDOM?.(node);
         for (const mark of node.marks) mark.type.spec.toDOM?.(mark, node.isInline);
       });
+      writeStory(doc, this.pkg.clone(), part);
     } catch {
       return undefined;
     }
@@ -349,6 +351,39 @@ export class SharedPackage {
 
 /** The part that a key of "parts.stories" belongs to. A part's name can hold a bar itself; what follows it here cannot. */
 const storyPart = (key: string) => key.slice(0, key.lastIndexOf("|"));
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isXEl = (v: unknown): v is Record<string, unknown> => isPlainObject(v) && typeof v.n === "string";
+const isPropList = (v: unknown) => v === null || (Array.isArray(v) && v.every(isXEl));
+const isStrMap = (v: unknown) => v === null || (isPlainObject(v) && Object.values(v).every((x) => typeof x === "string"));
+
+function hasValidStoryAttrs(doc: PMNode): boolean {
+  let ok = true;
+  doc.descendants((node) => {
+    if (!ok) return false;
+    const a = node.attrs;
+    for (const k of ["pPr", "tblPr", "trPr", "tcPr", "tblPrEx"]) {
+      if (k in a && !isPropList(a[k])) { ok = false; return false; }
+    }
+    for (const k of ["x", "tblGrid", "sdtPr", "sdtEndPr"]) {
+      if (k in a && a[k] !== null && !isXEl(a[k])) { ok = false; return false; }
+    }
+    for (const k of ["xa", "a"]) {
+      if (k in a && !isStrMap(a[k])) { ok = false; return false; }
+    }
+    if ("para" in a && typeof a.para !== "boolean") { ok = false; return false; }
+    if ("m" in a && a.m !== null && !Array.isArray(a.m)) { ok = false; return false; }
+    for (const mark of node.marks) {
+      const ma = mark.attrs;
+      if ("rPr" in ma && !isPropList(ma.rPr)) { ok = false; return false; }
+      if ("a" in ma && !isStrMap(ma.a)) { ok = false; return false; }
+      if ("href" in ma && ma.href !== null && typeof ma.href !== "string") { ok = false; return false; }
+      if ("n" in ma && typeof ma.n !== "string") { ok = false; return false; }
+    }
+    return true;
+  });
+  return ok;
+}
 
 function split(part: string, bytes: Uint8Array): Map<string, string> | null {
   if (!/\.(xml|rels)$/i.test(part)) return null;

@@ -5,7 +5,7 @@ import { AllSelection, NodeSelection, TextSelection } from "prosemirror-state";
 import type { Node as PMNode } from "prosemirror-model";
 import { OpcPackage, el, child, attr, elements, ROOT_NS_ATTRS, type XElement } from "@essman/ooxml";
 import { schema, atom } from "@essman/model";
-import { EssmanEditor, importDocx, createDocument, commands, readSharedDocument, PAGE_SIZES, PAGE_MARGINS, type PageSetup } from "@essman/editor";
+import { EssmanEditor, importDocx, createDocument, commands, readSharedDocument, seedSharedDocument, PAGE_SIZES, PAGE_MARGINS, type PageSetup } from "@essman/editor";
 import { exportDocx, loadContext, splitPart, mergePart, readComments, withTitlePg, withPageSetup, setEvenAndOddHeaders, setTrackRevisions } from "@essman/docx";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -2352,5 +2352,151 @@ describe("picture layout commands", () => {
 
     e1.destroy();
     e2.destroy();
+  });
+
+  it("opens a shared document whose body holds unknown values without rewriting it", async () => {
+    const mkBodyDoc = async (mutate: (frag: Y.XmlFragment) => { target: Y.XmlElement; attr: string; value: unknown }[]) => {
+      const ydoc = new Y.Doc();
+      const base = importDocx(
+        buildDocx(
+          `<w:p><w:r><w:t>Intro</w:t></w:r></w:p>` +
+          `<w:p><w:hyperlink r:id="rId1" w:tooltip="tip"><w:r><w:rPr><w:b/></w:rPr><w:t>Click</w:t></w:r></w:hyperlink></w:p>` +
+          `<w:p><w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:br w:type="page"/></w:r><w:ins w:id="1" w:author="A"><w:r><w:t>Added</w:t></w:r></w:ins><w:del w:id="2" w:author="B"><w:r><w:delText>Gone</w:delText></w:r></w:del><w:r><w:noBreakHyphen/></w:r></w:p>` +
+          `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellText</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+          `<w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:t>SdtText</w:t></w:r></w:p></w:sdtContent></w:sdt>`,
+        ),
+      );
+      seedSharedDocument(ydoc, base);
+      const frag = ydoc.getXmlFragment("body");
+      const checks = mutate(frag);
+      const beforeUpdate = Y.encodeStateAsUpdate(ydoc);
+      const rawBefore = checks.map((c) => c.target.getAttribute(c.attr));
+
+      const updates: Uint8Array[] = [];
+      const onUpdate = (u: Uint8Array) => updates.push(u);
+      ydoc.on("update", onUpdate);
+
+      const ed = new EssmanEditor(mount(), { collab: { ydoc } });
+      await ed.layoutSettled();
+
+      expect(updates).toHaveLength(0);
+      expect(Y.encodeStateAsUpdate(ydoc)).toEqual(beforeUpdate);
+      checks.forEach((c, i) => expect(c.target.getAttribute(c.attr)).toEqual(rawBefore[i]));
+
+      const text = ed.view.state.doc.textContent;
+      expect(text).toContain("Intro");
+      expect(text).toContain("Click");
+      expect(text).toContain("CellText");
+      expect(text).toContain("SdtText");
+      expect(() => ed.formatState()).not.toThrow();
+
+      // A remote peer's edit still arrives and is shown.
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+      const pFrag = peer.getXmlFragment("body");
+      const firstPara = pFrag.get(0) as Y.XmlElement;
+      const firstText = firstPara.get(0) as Y.XmlText;
+      firstText.insert(firstText.length, " remote");
+      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+      await ed.layoutSettled();
+      expect(ed.view.state.doc.textContent).toContain("Intro remote");
+
+      ydoc.off("update", onUpdate);
+      ed.destroy();
+      peer.destroy();
+      ydoc.destroy();
+    };
+
+    const set = (target: Y.XmlElement, attr: string, value: unknown) => {
+      target.setAttribute(attr, value as never);
+      return { target, attr, value };
+    };
+
+    const cases: [string, (frag: Y.XmlFragment) => { target: Y.XmlElement; attr: string; value: unknown }[]][] = [
+      ["paragraph pPr/xa", (f) => [set(f.get(0) as Y.XmlElement, "pPr", 5), set(f.get(0) as Y.XmlElement, "xa", "bad")]],
+      ["paragraph pPr malformed array", (f) => [set(f.get(0) as Y.XmlElement, "pPr", [1, "bad", { n: 123 }])]],
+      ["run rPr", (f) => {
+        const txt = (f.get(1) as Y.XmlElement).get(0) as Y.XmlText;
+        txt.format(0, txt.length, { run: { rPr: { v: 2 } } });
+        return [];
+      }],
+      ["link href/a", (f) => {
+        const txt = (f.get(1) as Y.XmlElement).get(0) as Y.XmlText;
+        txt.format(0, txt.length, { link: { href: 42, a: "bad" } });
+        return [];
+      }],
+      ["table tblPr/tblGrid/xa", (f) => {
+        const tbl = f.get(3) as Y.XmlElement;
+        return [set(tbl, "tblPr", "bad"), set(tbl, "tblGrid", [1, { n: 9 }]), set(tbl, "xa", true)];
+      }],
+      ["row trPr/tblPrEx/xa", (f) => {
+        const row = (f.get(3) as Y.XmlElement).get(0) as Y.XmlElement;
+        return [set(row, "trPr", { v: 2 }), set(row, "tblPrEx", 7), set(row, "xa", [1])];
+      }],
+      ["cell tcPr/xa", (f) => {
+        const cell = ((f.get(3) as Y.XmlElement).get(0) as Y.XmlElement).get(0) as Y.XmlElement;
+        return [set(cell, "tcPr", 123), set(cell, "xa", false)];
+      }],
+      ["picture/opaque_inline x/para/m", (f) => {
+        const p = f.get(2) as Y.XmlElement;
+        const inline = p.toArray().find((n) => n instanceof Y.XmlElement && n.nodeName === "opaque_inline") as Y.XmlElement;
+        return [set(inline, "x", { n: 123 }), set(inline, "para", "yes"), set(inline, "m", { v: 2 })];
+      }],
+      ["sdt_block sdtPr", (f) => [set(f.get(4) as Y.XmlElement, "sdtPr", 5)]],
+      ["opaque_block x", (f) => {
+        const ob = new Y.XmlElement("opaque_block");
+        ob.setAttribute("x", "not-an-element" as never);
+        f.insert(f.length, [ob]);
+        return [{ target: ob, attr: "x", value: "not-an-element" }];
+      }],
+      ["break a/m", (f) => {
+        const p = f.get(2) as Y.XmlElement;
+        const br = p.toArray().find((n) => n instanceof Y.XmlElement && n.nodeName === "break") as Y.XmlElement;
+        return [set(br, "a", 9), set(br, "m", [{ type: "no-such-mark" }])];
+      }],
+      ["field/insertion/deletion marks", (f) => {
+        const p = f.get(2) as Y.XmlElement;
+        for (const item of p.toArray()) {
+          if (item instanceof Y.XmlText) {
+            item.format(0, item.length, {
+              field: { a: 12 },
+              insertion: { n: 5, a: "bad" },
+              deletion: { n: true, a: [1, 2] },
+            });
+          }
+        }
+        return [];
+      }],
+    ];
+
+    for (const [label, mutate] of cases) {
+      await mkBodyDoc(mutate).catch((err) => {
+        throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+  });
+
+  it("preserves unknown-form atom m attribute during unrelated local edits", async () => {
+    const ydoc = new Y.Doc();
+    const base = importDocx(buildDocx(`<w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:noBreakHyphen/></w:r></w:p>`));
+    seedSharedDocument(ydoc, base);
+    const frag = ydoc.getXmlFragment("body");
+    const p = frag.get(0) as Y.XmlElement;
+    const inline = p.toArray().find((n) => n instanceof Y.XmlElement && n.nodeName === "opaque_inline") as Y.XmlElement;
+    const unknownM = { v: 2, future: ["x"] };
+    inline.setAttribute("m", unknownM as never);
+
+    const ed = new EssmanEditor(mount(), { collab: { ydoc } });
+    await ed.layoutSettled();
+    expect(inline.getAttribute("m")).toEqual(unknownM);
+
+    // Local edit elsewhere in the same paragraph.
+    ed.view.dispatch(ed.view.state.tr.insertText("!", 1));
+    await ed.layoutSettled();
+    expect(ed.view.state.doc.textContent).toContain("!Hello");
+    expect(inline.getAttribute("m")).toEqual(unknownM);
+
+    ed.destroy();
+    ydoc.destroy();
   });
 });

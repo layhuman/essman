@@ -9,7 +9,7 @@
  *    `opaque_block` nodes and written back unchanged.
  */
 import { Schema, Fragment, type NodeSpec, type MarkSpec, type DOMOutputSpec, type Node as PMNode, type Mark } from "prosemirror-model";
-import { type XElement, type PropList, getPropVal, getProp, attr, textContent, findDeep, emuToPt, child, elements, twipsToPt, tableWidth, symbolToUnicode } from "@essman/ooxml";
+import { type XElement, type PropList, getPropVal, getProp, attr, textContent, findDeep, emuToPt, child, elements, isElement, twipsToPt, tableWidth, symbolToUnicode } from "@essman/ooxml";
 import { cssText, pPrCss, rPrCss, tcPrCss, tableBorderVars, cellMarginVars, type CssDecls } from "./css.js";
 import { safeLinkTarget } from "./links.js";
 
@@ -25,11 +25,25 @@ export function withClipboardData<T>(fn: () => T): T {
   }
 }
 
+function safeJson(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? "{}";
+  } catch {
+    return "{}";
+  }
+}
+
 function dataAttrs(attrs: Record<string, unknown>): Record<string, string> {
-  return clipboardMode ? { "data-essman": JSON.stringify(attrs) } : {};
+  return clipboardMode ? { "data-essman": safeJson(attrs) } : {};
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function strAttr(obj: unknown, key: string): string | undefined {
+  if (!isObject(obj) || !Object.hasOwn(obj, key)) return undefined;
+  const v = obj[key];
+  return typeof v === "string" ? v : undefined;
+}
 
 /** The `data-essman` object. Pasted HTML is untrusted, so any other JSON is ignored. */
 function readData(dom: HTMLElement | string): Record<string, unknown> | null {
@@ -60,12 +74,14 @@ const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
 /** Short description of opaque content for display. */
 export function opaqueLabel(x: XElement): string {
+  if (!isElement(x)) return "";
   const name = x.n.replace(/^\w+:/, "");
   return name;
 }
 
 /** Find an image relationship id (a:blip r:embed or v:imagedata r:id) inside a drawing. */
 export function findImageRef(x: XElement): { rId: string; widthPt?: number; heightPt?: number } | null {
+  if (!isElement(x)) return null;
   const blip = findDeep(x, "a:blip");
   const rId = attr(blip, "r:embed") ?? attr(findDeep(x, "v:imagedata"), "r:id");
   if (!rId) return null;
@@ -250,7 +266,7 @@ const nodes: Record<string, NodeSpec> = {
     attrs: { a: { default: null }, m: { default: null } },
     parseDOM: [{ tag: "br", getAttrs: (dom) => readData(dom) ?? {} }],
     toDOM(node): DOMOutputSpec {
-      const type = (node.attrs.a as Record<string, string> | null)?.["w:type"];
+      const type = strAttr(node.attrs.a, "w:type");
       if (type === "page" || type === "column") {
         return ["span", { class: `essman-${type}-break`, contenteditable: "false", ...dataAttrs(node.attrs) }];
       }
@@ -279,6 +295,7 @@ const nodes: Record<string, NodeSpec> = {
 
 /** Visible text for opaque inline content (best effort, editor NodeViews refine this). */
 export function opaqueInlineText(x: XElement): string {
+  if (!isElement(x)) return "";
   switch (x.n) {
     case "w:sym": {
       const code = parseInt(attr(x, "w:char") ?? "", 16);
@@ -307,7 +324,7 @@ const marks: Record<string, MarkSpec> = {
     attrs: { a: { default: null } },
     inclusive: false,
     parseDOM: [{ tag: "span.essman-field", getAttrs: (dom) => readData(dom) ?? {} }],
-    toDOM: (mark) => ["span", { class: "essman-field", title: (mark.attrs.a as Record<string, string> | null)?.["w:instr"] ?? "", ...dataAttrs(mark.attrs) }, 0],
+    toDOM: (mark) => ["span", { class: "essman-field", title: strAttr(mark.attrs.a, "w:instr") ?? "", ...dataAttrs(mark.attrs) }, 0],
   },
   /**
    * w:hyperlink container. `href` is the resolved external target. It is
@@ -322,15 +339,16 @@ const marks: Record<string, MarkSpec> = {
       { tag: "a[href]", getAttrs: (dom) => readData(dom) ?? { href: (dom as HTMLElement).getAttribute("href") } },
     ],
     toDOM(mark): DOMOutputSpec {
-      const a = (mark.attrs.a ?? {}) as Record<string, string>;
-      const target = (mark.attrs.href as string | null) ?? (a["w:anchor"] ? `#${a["w:anchor"]}` : undefined);
+      const anchor = strAttr(mark.attrs.a, "w:anchor");
+      const rawHref = typeof mark.attrs.href === "string" ? mark.attrs.href : undefined;
+      const target = rawHref ?? (anchor ? `#${anchor}` : undefined);
       const href = safeLinkTarget(target);
       // `data-essman` stays on the page, not just in the clipboard (B2): when
       // something outside the view changes an attribute on the `a` (an
       // extension, a host script), the view re-reads the element with the
       // parse rules below, and only `data-essman` still carries the `w:`
       // attributes — `href` alone does not.
-      return ["a", { ...(href === undefined ? {} : { href }), title: a["w:tooltip"] ?? target ?? "", class: "essman-link", "data-essman": JSON.stringify(mark.attrs) }, 0];
+      return ["a", { ...(href === undefined ? {} : { href }), title: strAttr(mark.attrs.a, "w:tooltip") ?? target ?? "", class: "essman-link", "data-essman": safeJson(mark.attrs) }, 0];
     },
   },
   /** Tracked insertion (w:ins / w:moveTo). */
@@ -380,9 +398,10 @@ const marks: Record<string, MarkSpec> = {
 };
 
 function changeTitle(mark: Mark, verb: string): string {
-  const a = (mark.attrs.a ?? {}) as Record<string, string>;
-  const who = a["w:author"] ? ` by ${a["w:author"]}` : "";
-  const when = a["w:date"] ? ` on ${a["w:date"].slice(0, 10)}` : "";
+  const author = strAttr(mark.attrs.a, "w:author");
+  const date = strAttr(mark.attrs.a, "w:date");
+  const who = author ? ` by ${author}` : "";
+  const when = date ? ` on ${date.slice(0, 10)}` : "";
   return `${verb}${who}${when}`;
 }
 
@@ -412,15 +431,39 @@ export function hasAtomMarks(node: PMNode): boolean {
   return node.isInline && !node.isText && ATOM_MARKS_ATTR in node.attrs;
 }
 
+/** True when an atom's `m` attribute has an unknown form that this version cannot parse. */
+export function hasUnknownAtomMarks(node: PMNode): boolean {
+  const json = node.attrs[ATOM_MARKS_ATTR];
+  if (json === null || json === undefined) return false;
+  if (!Array.isArray(json)) return true;
+  for (const j of json) {
+    try {
+      schema.markFromJSON(j);
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The marks recorded in an atom's `m` attribute. */
 export function atomMarksFromAttr(node: PMNode): Mark[] {
-  const json = node.attrs[ATOM_MARKS_ATTR] as unknown[] | null;
-  return json ? json.map((j) => schema.markFromJSON(j)) : [];
+  const json = node.attrs[ATOM_MARKS_ATTR];
+  if (!Array.isArray(json)) return [];
+  const out: Mark[] = [];
+  for (const j of json) {
+    try {
+      out.push(schema.markFromJSON(j));
+    } catch {
+      // Skip unknown or malformed mark entries.
+    }
+  }
+  return out;
 }
 
 /** True when an atom's real marks match its `m` attribute. */
 export function atomMarksInSync(node: PMNode): boolean {
-  return JSON.stringify(node.attrs[ATOM_MARKS_ATTR] ?? null) === JSON.stringify(marksToJSON(node.marks));
+  return safeJson(node.attrs[ATOM_MARKS_ATTR] ?? null) === safeJson(marksToJSON(node.marks));
 }
 
 /** Rebuild a document so every atom carries the marks recorded in its attribute. */

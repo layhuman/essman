@@ -2,7 +2,7 @@
 import { DOMSerializer, type Node as PMNode } from "prosemirror-model";
 import type { Decoration, NodeView } from "prosemirror-view";
 import { findImageRef, anchorPlacement, anchorCss, anchorPageTopPt, type AnchorFrame, type AnchorPage } from "@essman/model";
-import type { XElement } from "@essman/ooxml";
+import { isElement, type XElement } from "@essman/ooxml";
 import type { EssmanDocument, MediaFile } from "@essman/docx";
 import { displayableMedia, pictureUrl, revokePictureUrl } from "./picture-url.js";
 
@@ -147,6 +147,10 @@ export function placePageAnchors(root: ParentNode, sheetOf: (el: HTMLElement) =>
 export function opaqueInlineView(media: MediaSource) {
   return (node: PMNode, _view: unknown, _getPos: unknown, decorations: readonly Decoration[]): NodeView => {
     const x = node.attrs.x as XElement;
+    if (!isElement(x)) {
+      const { dom } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
+      return { dom: dom as HTMLElement };
+    }
     const ref = findImageRef(x);
     if (!ref) {
       const { dom } = DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));

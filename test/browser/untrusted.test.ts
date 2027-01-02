@@ -762,4 +762,63 @@ describe.skipIf(!chromium)("untrusted documents (Chromium)", () => {
       expect(page.errors?.slice(errorsBefore) ?? []).toEqual([]);
     },
   );
+
+  it("opens a shared document with unknown-form body attributes without rewriting it", async () => {
+    const errorsBefore = page.errors?.length ?? 0;
+    const result = await page.evaluate(async () => {
+      const W = window as any;
+      const E = W.essman;
+      const ydoc = new E.Y.Doc();
+      const doc = E.importDocx(
+        E.buildDocx(
+          `<w:p><w:r><w:t>BodyText</w:t></w:r></w:p>` +
+          `<w:p><w:hyperlink r:id="rId1"><w:r><w:rPr><w:b/></w:rPr><w:t>LinkText</w:t></w:r></w:hyperlink></w:p>` +
+          `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellText</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+          `<w:p><w:r><w:noBreakHyphen/></w:r></w:p>`,
+        ),
+      );
+      const seeder = await W.open({ document: doc, collab: { ydoc } });
+      seeder.destroy();
+      const frag = ydoc.getXmlFragment("body");
+      const p0 = frag.get(0);
+      p0.setAttribute("pPr", 5);
+      p0.setAttribute("xa", "bad");
+      const linkText = frag.get(1).get(0);
+      linkText.format(0, linkText.length, { run: { rPr: { v: 2 } }, link: { href: 42, a: "bad" } });
+      const tbl = frag.get(2);
+      tbl.setAttribute("tblPr", "bad");
+      tbl.get(0).setAttribute("trPr", { v: 2 });
+      tbl.get(0).get(0).setAttribute("tcPr", 123);
+      const atom = frag.get(3).toArray().find((n: any) => n.nodeName === "opaque_inline");
+      atom.setAttribute("x", { n: 999 });
+      atom.setAttribute("m", { v: 2 });
+
+      const updates: Uint8Array[] = [];
+      ydoc.on("update", (u: Uint8Array) => updates.push(u));
+      const before = E.Y.encodeStateAsUpdate(ydoc);
+
+      const ed = await W.open({ collab: { ydoc } });
+      const text = ed.view.dom.textContent ?? "";
+      const unchanged = updates.length === 0 && E.Y.encodeStateAsUpdate(ydoc).every((b: number, i: number) => b === before[i]);
+      const atomMAfter = atom.getAttribute("m");
+
+      const peer = new E.Y.Doc();
+      E.Y.applyUpdate(peer, E.Y.encodeStateAsUpdate(ydoc));
+      const firstText = peer.getXmlFragment("body").get(0).get(0);
+      firstText.insert(firstText.length, " remote");
+      E.Y.applyUpdate(ydoc, E.Y.encodeStateAsUpdate(peer));
+      await ed.layoutSettled();
+      const afterRemote = ed.view.dom.textContent ?? "";
+      peer.destroy();
+      return { text, unchanged, atomMAfter, afterRemote };
+    });
+
+    expect(result.unchanged).toBe(true);
+    expect(result.atomMAfter).toEqual({ v: 2 });
+    expect(result.text).toContain("BodyText");
+    expect(result.text).toContain("LinkText");
+    expect(result.text).toContain("CellText");
+    expect(result.afterRemote).toContain("BodyText remote");
+    expect(page.errors?.slice(errorsBefore) ?? []).toEqual([]);
+  });
 });

@@ -12,7 +12,7 @@ import { Decoration, DecorationSet } from "prosemirror-view";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import {
   NumberingTracker, PPR_ORDER, type PropList, type XElement,
-  attr, el, getProp, getPropVal, setProp,
+  attr, el, getProp, getPropVal, isElement, setProp,
 } from "@essman/ooxml";
 import { atom, schema } from "@essman/model";
 import type { DocumentContext } from "@essman/docx";
@@ -95,7 +95,7 @@ function firstBookmarkIn(p: PMNode): string | undefined {
   p.forEach((c) => {
     if (found || c.type.name !== "opaque_inline") return;
     const x = c.attrs.x as XElement | undefined;
-    if (x?.n === "w:bookmarkStart") {
+    if (isElement(x) && x.n === "w:bookmarkStart") {
       const name = attr(x, "w:name");
       if (name && name !== "_GoBack") found = name;
     }
@@ -108,7 +108,7 @@ function maxBookmarkId(doc: PMNode): number {
   doc.descendants((node) => {
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (x && (x.n === "w:bookmarkStart" || x.n === "w:bookmarkEnd")) {
+    if (isElement(x) && (x.n === "w:bookmarkStart" || x.n === "w:bookmarkEnd")) {
       const id = parseInt(attr(x, "w:id") ?? "", 10);
       if (Number.isFinite(id)) max = Math.max(max, id);
     }
@@ -122,7 +122,7 @@ function usedBookmarkNames(doc: PMNode): Set<string> {
   doc.descendants((node) => {
     if (node.type.name !== "opaque_inline") return true;
     const x = node.attrs.x as XElement | undefined;
-    if (x?.n === "w:bookmarkStart") {
+    if (isElement(x) && x.n === "w:bookmarkStart") {
       const name = attr(x, "w:name");
       if (name) names.add(name);
     }
@@ -173,7 +173,7 @@ function scanDocumentClausesAndBookmarks(doc: PMNode, ctx: DocumentContext): {
     node.forEach((child, offset) => {
       if (child.type.name !== "opaque_inline") return;
       const x = child.attrs.x as XElement | undefined;
-      if (!x) return;
+      if (!isElement(x)) return;
       const id = attr(x, "w:id");
       if (id === undefined) return;
       const abs = pos + 1 + offset;
@@ -277,7 +277,10 @@ export function listCrossReferences(doc: PMNode, ctx: DocumentContext): CrossRef
 
       // Simple field tracking.
       const fm = child.marks.find((m) => m.type.name === "field");
-      const instr = (fm?.attrs.a as Record<string, string> | null)?.["w:instr"];
+      const rawA = fm?.attrs.a;
+      const instr = rawA && typeof rawA === "object" && !Array.isArray(rawA) && Object.hasOwn(rawA, "w:instr") && typeof (rawA as Record<string, unknown>)["w:instr"] === "string"
+        ? ((rawA as Record<string, unknown>)["w:instr"] as string)
+        : undefined;
       if (fm && instr) {
         const txt = child.isText ? child.text! : "";
         if (openSimple && openSimple.to === start && openSimple.instr === instr) {
@@ -292,7 +295,8 @@ export function listCrossReferences(doc: PMNode, ctx: DocumentContext): CrossRef
       }
 
       // Complex field tracking.
-      const x = child.type.name === "opaque_inline" ? (child.attrs.x as XElement | undefined) : undefined;
+      const rawX = child.type.name === "opaque_inline" ? (child.attrs.x as XElement | undefined) : undefined;
+      const x = isElement(rawX) ? rawX : undefined;
       if (x?.n === "w:fldChar") {
         const ftype = attr(x, "w:fldCharType");
         if (ftype === "begin") {
@@ -324,7 +328,7 @@ export function listCrossReferences(doc: PMNode, ctx: DocumentContext): CrossRef
         }
       } else if (complex && complex.depth === 1) {
         if (complex.phase === "instr" && x?.n === "w:instrText") {
-          complex.instr += (x.c ?? []).filter((c): c is string => typeof c === "string").join("");
+          complex.instr += (Array.isArray(x.c) ? x.c : []).filter((c): c is string => typeof c === "string").join("");
         } else if (complex.phase === "result") {
           if (complex.resFrom === null) complex.resFrom = start;
           complex.resTo = end;
@@ -597,7 +601,7 @@ function paragraphTextMap(p: PMNode, paraPos: number): ParaTextMap {
       const t = child.text!;
       for (let i = 0; i < t.length; i++) positions.push(offset + i);
       text += t;
-    } else if (child.type.name === "opaque_inline" && ZERO_WIDTH_ATOMS.has((child.attrs.x as XElement | undefined)?.n ?? "")) {
+    } else if (child.type.name === "opaque_inline" && isElement(child.attrs.x as XElement | undefined) && ZERO_WIDTH_ATOMS.has((child.attrs.x as XElement).n)) {
       // Zero-width markers (comments, bookmarks, field delimiters) do not break words.
     } else {
       positions.push(offset);
