@@ -99,23 +99,55 @@ export function pageGeometry(ctx: DocumentContext): PageGeometry {
   return sectionGeometry(ctx.sectPr);
 }
 
+/**
+ * Word's documented UI minimum for a page side is 0.5 in (36 pt / 720 twips).
+ * Word's exact runtime fallback for invalid w:pgSz values (zero, negative,
+ * non-numeric, or below 0.5 in) could not be confirmed without desktop Word,
+ * so missing-attribute defaults (Letter: 612 x 792 pt) are used instead.
+ */
+const MIN_PAGE_SIDE_PT = 36;
+/** Minimum body width and height kept after clamping oversized margins (pt). */
+const MIN_USABLE_PT = 36;
+/** Valid twips or universal measure string accepted by twipsToPt. */
+const MEASURE_RE = /^\s*-?\d+(?:\.\d+)?(?:mm|cm|in|pt|pc|pi)?\s*$/;
+
 /** Page size and margins of a section (w:sectPr), in points. */
 export function sectionGeometry(sect: XElement | undefined): PageGeometry {
   const sz = getProp(elements(sect), "w:pgSz");
   const mar = getProp(elements(sect), "w:pgMar");
-  const t = (v: string | undefined, dflt: number) => (v === undefined ? dflt : twipsToPt(v));
-  const landscape = attr(sz, "w:orient") === "landscape";
-  let w = t(attr(sz, "w:w"), 612);
-  let h = t(attr(sz, "w:h"), 792);
-  if (landscape && w < h) [w, h] = [h, w];
-  return {
-    widthPt: w,
-    heightPt: h,
-    marginTopPt: Math.abs(t(attr(mar, "w:top"), 72)),
-    marginRightPt: t(attr(mar, "w:right"), 72),
-    marginBottomPt: Math.abs(t(attr(mar, "w:bottom"), 72)),
-    marginLeftPt: t(attr(mar, "w:left"), 72) + t(attr(mar, "w:gutter"), 0),
+  const readDim = (v: string | undefined, dflt: number) => {
+    if (v === undefined) return dflt;
+    const n = twipsToPt(v);
+    return !Number.isFinite(n) || n < MIN_PAGE_SIDE_PT ? dflt : n;
   };
+  const readMargin = (v: string | undefined, dflt: number) => {
+    if (v === undefined || !MEASURE_RE.test(v)) return dflt;
+    const n = twipsToPt(v);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  const landscape = attr(sz, "w:orient") === "landscape";
+  let w = readDim(attr(sz, "w:w"), 612);
+  let h = readDim(attr(sz, "w:h"), 792);
+  if (landscape && w < h) [w, h] = [h, w];
+  // Negative top/bottom means "exact" distance in Word; horizontal/gutter clamp to 0.
+  let marginTopPt = Math.abs(readMargin(attr(mar, "w:top"), 72));
+  let marginRightPt = Math.max(0, readMargin(attr(mar, "w:right"), 72));
+  let marginBottomPt = Math.abs(readMargin(attr(mar, "w:bottom"), 72));
+  let marginLeftPt = Math.max(0, readMargin(attr(mar, "w:left"), 72)) + Math.max(0, readMargin(attr(mar, "w:gutter"), 0));
+  // Proportionally shrink margins that leave less than MIN_USABLE_PT for text.
+  const maxV = Math.max(0, h - MIN_USABLE_PT);
+  if (marginTopPt + marginBottomPt > maxV) {
+    const scale = maxV / (marginTopPt + marginBottomPt);
+    marginTopPt *= scale;
+    marginBottomPt *= scale;
+  }
+  const maxH = Math.max(0, w - MIN_USABLE_PT);
+  if (marginLeftPt + marginRightPt > maxH) {
+    const scale = maxH / (marginLeftPt + marginRightPt);
+    marginLeftPt *= scale;
+    marginRightPt *= scale;
+  }
+  return { widthPt: w, heightPt: h, marginTopPt, marginRightPt, marginBottomPt, marginLeftPt };
 }
 
 /** Static CSS for the editor chrome and essman node types. Injected once. */
