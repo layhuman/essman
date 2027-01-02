@@ -249,6 +249,7 @@ Run `pnpm verify` before you open a pull request. [AGENTS.md](AGENTS.md) has
 the rules for people and coding agents alike;
 [docs/development.md](docs/development.md) covers setup, tests and debugging,
 and [docs/decisions.md](docs/decisions.md) holds the choices made so far.
+[CHANGELOG.md](CHANGELOG.md) lists what each version changed.
 
 ## License
 
