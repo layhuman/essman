@@ -261,11 +261,15 @@ function validatePageNumSequence(
 
   if (!matchesDocPage && !matchesSectionPage && !matchesDocCover && !matchesSectionCover) return false;
 
-  // If NUMPAGES total is present, it must be identical across all matching pages and match a valid total.
+  // If NUMPAGES total is present, it must be identical across all matching pages, >= every page number, and match a valid total.
   const firstTotal = parsed[0]!.total;
   if (firstTotal !== undefined) {
-    if (!parsed.every((p) => p.total === firstTotal)) return false;
-    const validTotals = new Set([totalDocPages, sectionLen, totalDocPages - 1, sectionLen - 1]);
+    if (!parsed.every((p) => p.total === firstTotal && p.current <= firstTotal)) return false;
+    const validTotals = new Set<number>();
+    if (matchesDocPage) validTotals.add(totalDocPages);
+    if (matchesSectionPage) validTotals.add(sectionLen);
+    if (matchesDocCover) validTotals.add(totalDocPages - 1);
+    if (matchesSectionCover) validTotals.add(sectionLen - 1);
     if (!validTotals.has(firstTotal)) return false;
   }
 
@@ -610,13 +614,13 @@ function tryMatchSlot(
  * every page of the section completely empty of body lines and pictures.
  */
 function leavesBodyContent(
-  section: SectionRange,
+  targetIndices: readonly number[],
   pageLines: readonly (readonly HfLine[])[],
   pagePictures: readonly (readonly HfPicture[])[],
   header: SlotCandidate | null,
   footer: SlotCandidate | null,
 ): boolean {
-  for (let pIdx = section.start; pIdx <= section.end; pIdx++) {
+  for (const pIdx of targetIndices) {
     let remLines = pageLines[pIdx]!.length;
     const hLines = header?.lineIndicesByPage.get(pIdx);
     const fLines = footer?.lineIndicesByPage.get(pIdx);
@@ -677,17 +681,25 @@ export function extractSectionHeadersFooters(
     let header = tryMatchSlot("header", allIndices, true, pages, pageLines, pagePictures, section, hashPic);
     let footer = tryMatchSlot("footer", allIndices, true, pages, pageLines, pagePictures, section, hashPic);
 
-    if (header && !leavesBodyContent(section, pageLines, pagePictures, header, null)) header = null;
-    if (footer && !leavesBodyContent(section, pageLines, pagePictures, header, footer)) footer = null;
+    let headerAllEmpty = false;
+    let footerAllEmpty = false;
+    if (header && !leavesBodyContent(allIndices, pageLines, pagePictures, header, null)) {
+      header = null;
+      headerAllEmpty = true;
+    }
+    if (footer && !leavesBodyContent(allIndices, pageLines, pagePictures, header, footer)) {
+      footer = null;
+      footerAllEmpty = true;
+    }
 
     if (restIndices.length >= 2) {
-      if (!header) {
+      if (!header && !headerAllEmpty) {
         const cand = tryMatchSlot("header", restIndices, false, pages, pageLines, pagePictures, section, hashPic);
-        if (cand && leavesBodyContent(section, pageLines, pagePictures, cand, footer)) header = cand;
+        if (cand && leavesBodyContent(restIndices, pageLines, pagePictures, cand, footer)) header = cand;
       }
-      if (!footer) {
+      if (!footer && !footerAllEmpty) {
         const cand = tryMatchSlot("footer", restIndices, false, pages, pageLines, pagePictures, section, hashPic);
-        if (cand && leavesBodyContent(section, pageLines, pagePictures, header, cand)) footer = cand;
+        if (cand && leavesBodyContent(restIndices, pageLines, pagePictures, header, cand)) footer = cand;
       }
     }
 

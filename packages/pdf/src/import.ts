@@ -2231,6 +2231,22 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
     }
     return out;
   };
+  const splitSlotPictures = (
+    slot: MatchedSlot,
+    widthPt: number,
+    margins: PageMargins,
+  ): { inlinePics: EmbeddedPicture[]; floatingPics: EmbeddedPicture[] } => {
+    const colLeft = margins.leftPt;
+    const colRight = Math.max(colLeft + 100, widthPt - margins.rightPt);
+    const floatingPics: EmbeddedPicture[] = [];
+    const inlinePics: EmbeddedPicture[] = [];
+    for (const pic of slot.pictures) {
+      const outside = pic.left < colLeft - 0.5 || pic.left + pic.width > colRight + 0.5;
+      if (outside || pictureSharesLineHeight(pic, slot.lines)) floatingPics.push(pic);
+      else inlinePics.push(pic);
+    }
+    return { inlinePics, floatingPics };
+  };
   const addStoryPart = (
     kind: "header" | "footer",
     slot: MatchedSlot | null,
@@ -2256,13 +2272,7 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
       const colCenter = (colLeft + colRight) / 2;
       const pageCenter = widthPt / 2;
 
-      const floatingPics: EmbeddedPicture[] = [];
-      const inlinePics: EmbeddedPicture[] = [];
-      for (const pic of slot.pictures) {
-        const outside = pic.left < colLeft - 0.5 || pic.left + pic.width > colRight + 0.5;
-        if (outside || pictureSharesLineHeight(pic, slot.lines)) floatingPics.push(pic);
-        else inlinePics.push(pic);
-      }
+      const { inlinePics, floatingPics } = splitSlotPictures(slot, widthPt, margins);
 
       const emitInlinePic = (pic: EmbeddedPicture) => {
         let pPr: PropList = setProp([], el("w:pStyle", { "w:val": styleId }), PPR_ORDER);
@@ -2299,7 +2309,12 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
           }
           content.push(...buildTemplateChildren(tpl, partRels.addExternalLink));
         } else {
-          const tabs: XElement[] = [];
+          // Clear the Header/Footer style's built-in center (4680) and right (9360)
+          // tab stops so they do not intercept our explicit segment tabs.
+          const tabs: XElement[] = [
+            el("w:tab", { "w:val": "clear", "w:pos": "4680" }),
+            el("w:tab", { "w:val": "clear", "w:pos": "9360" }),
+          ];
           for (let ti = 0; ti < ml.templates.length; ti++) {
             const tpl = ml.templates[ti]!;
             if (ti > 0) {
@@ -2317,17 +2332,19 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
             }
             content.push(...buildTemplateChildren(tpl, partRels.addExternalLink));
           }
-          if (tabs.length) pPr = setProp(pPr, el("w:tabs", null, tabs), PPR_ORDER);
+          if (tabs.length > 2) pPr = setProp(pPr, el("w:tabs", null, tabs), PPR_ORDER);
         }
         paragraphs.push(el("w:p", null, [el("w:pPr", null, pPr), ...content]));
       };
 
-      if (kind === "header") {
-        for (const pic of inlinePics) emitInlinePic(pic);
-        for (const ml of slot.lines) emitLine(ml);
-      } else {
-        for (const ml of slot.lines) emitLine(ml);
-        for (const pic of inlinePics) emitInlinePic(pic);
+      const flowItems: ({ kind: "pic"; top: number; pic: EmbeddedPicture } | { kind: "line"; top: number; ml: MatchedSlot["lines"][number] })[] = [
+        ...inlinePics.map((pic) => ({ kind: "pic" as const, top: pic.top, pic })),
+        ...slot.lines.map((ml) => ({ kind: "line" as const, top: ml.line.top, ml })),
+      ];
+      flowItems.sort((a, b) => a.top - b.top);
+      for (const item of flowItems) {
+        if (item.kind === "pic") emitInlinePic(item.pic);
+        else emitLine(item.ml);
       }
 
       if (floatingPics.length) {
@@ -2384,13 +2401,30 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
     let headerPt = 36;
     let footerPt = 36;
 
+    const inFlowBounds = (slot: MatchedSlot, widthPt: number, margins: PageMargins) => {
+      const { inlinePics } = splitSlotPictures(slot, widthPt, margins);
+      let minTop = Infinity;
+      let maxBottom = -Infinity;
+      for (const ml of slot.lines) {
+        if (ml.line.top < minTop) minTop = ml.line.top;
+        if (ml.line.bottom > maxBottom) maxBottom = ml.line.bottom;
+      }
+      for (const pic of inlinePics) {
+        if (pic.top < minTop) minTop = pic.top;
+        if (pic.top + pic.height > maxBottom) maxBottom = pic.top + pic.height;
+      }
+      return Number.isFinite(minTop) ? { minTop, maxBottom } : { minTop: slot.minTopPt, maxBottom: slot.maxBottomPt };
+    };
+
     if (shf.header) {
       adjMargins.topPt = Math.max(adjMargins.topPt, Math.min(endPage.heightPt * 0.28, shf.header.maxBottomPt + 12));
-      headerPt = clampPt(shf.header.minTopPt, 18, Math.max(18, adjMargins.topPt - 12));
+      const flow = inFlowBounds(shf.header, endPage.widthPt, adjMargins);
+      headerPt = clampPt(flow.minTop, 18, Math.max(18, adjMargins.topPt - 12));
     }
     if (shf.footer) {
       adjMargins.bottomPt = Math.max(adjMargins.bottomPt, Math.min(endPage.heightPt * 0.28, endPage.heightPt - shf.footer.minTopPt + 12));
-      footerPt = clampPt(endPage.heightPt - shf.footer.maxBottomPt, 18, Math.max(18, adjMargins.bottomPt - 12));
+      const flow = inFlowBounds(shf.footer, endPage.widthPt, adjMargins);
+      footerPt = clampPt(endPage.heightPt - flow.maxBottom, 18, Math.max(18, adjMargins.bottomPt - 12));
     }
     for (let i = shf.section.start; i <= endIdx; i++) sectionMargins[i] = adjMargins;
 

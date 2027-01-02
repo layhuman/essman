@@ -1848,9 +1848,11 @@ describe("PDF import unit helpers", () => {
     expect(docXml).not.toContain("Page 1 of 3");
     for (const n of [1, 2, 3]) expect(docXml).toContain(`Unique body text on page ${n}.`);
 
-    // Header has multi-segment tab stop, hyperlink with part-local rel, and PAGE / NUMPAGES fields.
+    // Header has cleared built-in tabs, multi-segment right tab stop, hyperlink with part-local rel, and PAGE / NUMPAGES fields.
     expect(hdrXml).toContain("Acme Corp");
     expect(hdrXml).toContain("<w:tab/>");
+    expect(hdrXml).toContain('<w:tab w:val="clear" w:pos="4680"/>');
+    expect(hdrXml).toContain('<w:tab w:val="clear" w:pos="9360"/>');
     expect(hdrXml).toContain('<w:tab w:val="right"');
     expect(hdrXml).toContain('<w:fldSimple w:instr=" PAGE ">');
     expect(hdrXml).toContain('<w:fldSimple w:instr=" NUMPAGES ">');
@@ -1983,6 +1985,52 @@ describe("PDF import unit helpers", () => {
         expect(staticOne.getText(k)).not.toContain("fldSimple");
       }
     }
+
+    // 4. 3-page sparse PDF where every page has only identical lines must NOT become a spurious w:titlePg header.
+    const sparse = reconstructDocxFromPages([1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(36, "OnlyLine")],
+    })));
+    expect([...sparse.parts.keys()].some((k) => /word\/(header|footer)\d+\.xml$/.test(k))).toBe(false);
+    expect(sparse.getText("word/document.xml")).not.toContain("<w:titlePg/>");
+    expect(sparse.getText("word/document.xml")!.match(/OnlyLine/g)).toHaveLength(3);
+
+    // 5. Page number exceeding the stated total ("Page 3 of 2" on a 3-page PDF) must stay in the body.
+    const badTotal = reconstructDocxFromPages([1, 2, 3].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(140, `Body ${n}`), line(748, `Page ${n} of 2`, { left: 460, width: 80 })],
+    })));
+    expect([...badTotal.parts.keys()].some((k) => /word\/(header|footer)\d+\.xml$/.test(k))).toBe(false);
+    expect(badTotal.getText("word/document.xml")).toContain("Page 3 of 2");
+  });
+
+  it("positions header distance from in-flow text below a floating strip and keeps inline pic/text vertical order", () => {
+    const picData = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    // Full-width floating strip at top=10..28 above in-flow text at top=36..47 -> w:header must be 720 (36 pt), not 360 (18 pt).
+    const stripPkg = reconstructDocxFromPages([1, 2].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(36, "Header Below Strip"), line(140, `Body ${n}`)],
+      pictures: [{ top: 10, left: 0, width: 612, height: 18, data: picData, format: "png" }],
+    })));
+    expect(stripPkg.getText("word/document.xml")).toContain('w:header="720"');
+
+    // Header text at top=24 above inline logo at top=42 -> text paragraph precedes drawing paragraph.
+    const orderedPkg = reconstructDocxFromPages([1, 2].map((n) => ({
+      number: n,
+      widthPt: 612,
+      heightPt: 792,
+      spans: [line(24, "AboveLogoText"), line(140, `Body ${n}`)],
+      pictures: [{ top: 42, left: 72, width: 60, height: 16, data: picData, format: "png" }],
+    })));
+    const hdrXml = orderedPkg.getText("word/header1.xml")!;
+    expect(hdrXml.indexOf("AboveLogoText")).toBeGreaterThan(-1);
+    expect(hdrXml.indexOf("<w:drawing>")).toBeGreaterThan(hdrXml.indexOf("AboveLogoText"));
   });
 
   it("stops headers and footers from leaking across section boundaries", () => {
@@ -2184,6 +2232,7 @@ describe("PDF import unit helpers", () => {
       heightPt: 792,
       spans: [
         line(36, "Company Report", { left: 72, width: 120 }),
+        line(36, "RightTag", { left: 480, width: 60 }),
         ...fillerLines(n, 110),
         line(748, `Page ${n} of 3`, { left: 460, width: 80 }),
       ],
@@ -2223,7 +2272,23 @@ describe("PDF import unit helpers", () => {
             const ftr = f.querySelector(".essman-footer") as HTMLElement | null;
             const imgs = [...(hdr?.querySelectorAll("img[src]") ?? [])].map((img) => ({
               naturalWidth: (img as HTMLImageElement).naturalWidth,
+              bottom: img.getBoundingClientRect().bottom,
             }));
+            const wordRect = (root: Element | null, word: string) => {
+              if (!root) return null;
+              const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+              let node: Node | null;
+              while ((node = tw.nextNode())) {
+                const idx = (node.textContent ?? "").indexOf(word);
+                if (idx < 0) continue;
+                const rg = document.createRange();
+                rg.setStart(node, idx);
+                rg.setEnd(node, idx + word.length);
+                const r = rg.getBoundingClientRect();
+                return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+              }
+              return null;
+            };
             const hdrRects = [
               ...(hdr ? [hdr.getBoundingClientRect()] : []),
               ...[...(hdr?.querySelectorAll("img") ?? [])].map((el) => el.getBoundingClientRect()),
@@ -2241,9 +2306,13 @@ describe("PDF import unit helpers", () => {
               }
             }
             return {
+              frameLeft: fRect.left,
+              frameRight: fRect.right,
               headerText: hdr?.textContent?.trim() ?? "",
               footerText: ftr?.textContent?.trim() ?? "",
               headerImgs: imgs,
+              leftWord: wordRect(hdr, "Company"),
+              rightWord: wordRect(hdr, "RightTag"),
               checkedLines: inFrame.length,
               hdrOverlap,
               ftrOverlap,
@@ -2262,8 +2331,15 @@ describe("PDF import unit helpers", () => {
         const fi = result.frameInfo[i]!;
         expect(fi.checkedLines).toBeGreaterThan(0);
         expect(fi.headerText).toContain("Company Report");
+        expect(fi.headerText).toContain("RightTag");
         expect(fi.headerImgs).toHaveLength(1);
         expect(fi.headerImgs[0]!.naturalWidth).toBeGreaterThan(0);
+        // Header text sits strictly below the floating strip (w:header uses in-flow top=36, not strip top=10).
+        expect(fi.leftWord!.top).toBeGreaterThanOrEqual(fi.headerImgs[0]!.bottom - 1);
+        // Left segment is in the left half and right segment aligns near the right margin (built-in center tab cleared).
+        const pageMid = (fi.frameLeft + fi.frameRight) / 2;
+        expect(fi.leftWord!.left).toBeLessThan(pageMid);
+        expect(fi.rightWord!.left).toBeGreaterThan(pageMid + 80);
         expect(fi.footerText).toContain(`Page ${i + 1} of ${result.frameCount}`);
         expect(fi.hdrOverlap, `frame ${i + 1} header overlaps body`).toBe(false);
         expect(fi.ftrOverlap, `frame ${i + 1} footer overlaps body`).toBe(false);
