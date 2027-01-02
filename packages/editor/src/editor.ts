@@ -56,6 +56,7 @@ import {
 } from "./clauses.js";
 import { opaqueInlineView, placePageAnchors, MediaUrlCache } from "./nodeviews.js";
 import { behindPicturesPlugin, pictureBehindAt } from "./behind-pictures.js";
+import { pointerScrollPlugin } from "./pointer-scroll.js";
 import { effectiveRPr, effectivePPr } from "./format.js";
 import { clipboardSerializer, clipboardParser } from "./clipboard.js";
 import * as C from "./commands.js";
@@ -289,6 +290,7 @@ export class EssmanEditor implements C.CommandHost {
       paginationPlugin(this.paginationHost()),
       atomMarksPlugin(),
       behindPicturesPlugin(),
+      pointerScrollPlugin(),
       ...(this.opts.plugins ?? []),
     );
     return EditorState.create({ schema, doc: collab ? undefined : doc, plugins });
@@ -769,6 +771,7 @@ export class EssmanEditor implements C.CommandHost {
       layoutPlugin(() => this.ctx),
       atomMarksPlugin(),
       behindPicturesPlugin(),
+      pointerScrollPlugin(),
     ];
   }
 

@@ -388,7 +388,7 @@ describe.skipIf(!chromium)("selecting pictures behind the text (Chromium)", () =
     expect(sel.from).toBe(ePos);
   });
 
-  it("selects a picture behind the text when Chromium scrolls the view sideways between mousedown and mouseup", async () => {
+  it("selects a picture behind the text in a narrow scrolled view without scrolling sideways", async () => {
     const origViewport = page.viewportSize() ?? { width: 1200, height: 900 };
     try {
       await page.setViewportSize({ width: 360, height: 900 });
@@ -421,7 +421,7 @@ describe.skipIf(!chromium)("selecting pictures behind the text (Chromium)", () =
       await page.waitForTimeout(550);
 
       const scrollAfter = await page.evaluate(() => document.querySelector<HTMLElement>(".essman-root")!.scrollLeft);
-      expect(scrollAfter).not.toBe(scrollBefore);
+      expect(scrollAfter).toBe(scrollBefore);
 
       const sel = await page.evaluate(() => (window as any).selectionInfo());
       expect(sel.type).toBe("node");
