@@ -13,7 +13,7 @@
 import * as Y from "yjs";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProsemirror } from "y-prosemirror";
 import { type IdSource, OpcPackage, child, elements } from "@essman/ooxml";
-import { restoreAtomMarks, schema } from "@essman/model";
+import { hasUnknownAtomMarks, restoreAtomMarks, schema } from "@essman/model";
 import { Fragment, type Node as PMNode } from "prosemirror-model";
 import { type EssmanDocument, fromPackage, mergePart, readStory, splitPart, writeStory } from "@essman/docx";
 
@@ -207,7 +207,8 @@ export class SharedPackage {
     const fragment: unknown = this.stories.get(key);
     if (!(fragment instanceof Y.XmlFragment) || fragment instanceof Y.XmlElement) return null;
     try {
-      return docOf(fragment);
+      const doc = docOf(fragment);
+      return hasValidStoryAttrs(doc) ? doc : null;
     } catch {
       return null;
     }
@@ -318,12 +319,14 @@ export class SharedPackage {
     const doc = this.readFragment(key);
     if (!doc) return undefined;
     try {
-      // What the view will do with each node and mark: attributes of the wrong form throw here, and not in it.
+      // What the view and export will do with each node and mark: attributes of the wrong form throw here, and not in it.
       doc.check();
+      if (!hasValidStoryAttrs(doc)) return undefined;
       doc.descendants((node) => {
         node.type.spec.toDOM?.(node);
         for (const mark of node.marks) mark.type.spec.toDOM?.(mark, node.isInline);
       });
+      writeStory(doc, this.pkg.clone(), part);
     } catch {
       return undefined;
     }
@@ -349,6 +352,55 @@ export class SharedPackage {
 
 /** The part that a key of "parts.stories" belongs to. A part's name can hold a bar itself; what follows it here cannot. */
 const storyPart = (key: string) => key.slice(0, key.lastIndexOf("|"));
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isStrRecord = (v: unknown): v is Record<string, string> =>
+  isPlainObject(v) && Object.values(v).every((x) => typeof x === "string");
+const isXEl = (v: unknown): v is Record<string, unknown> => {
+  if (!isPlainObject(v) || typeof v.n !== "string") return false;
+  if ("a" in v && v.a !== undefined && !isStrRecord(v.a)) return false;
+  if ("c" in v && v.c !== undefined) {
+    if (!Array.isArray(v.c)) return false;
+    for (const c of v.c) {
+      if (typeof c !== "string" && !isXEl(c)) return false;
+    }
+  }
+  return true;
+};
+const isPropList = (v: unknown) => v === null || (Array.isArray(v) && v.every(isXEl));
+const isStrMap = (v: unknown) => v === null || isStrRecord(v);
+
+function hasValidStoryAttrs(doc: PMNode): boolean {
+  let ok = true;
+  doc.descendants((node) => {
+    if (!ok) return false;
+    const a = node.attrs;
+    for (const k of ["pPr", "tblPr", "trPr", "tcPr"]) {
+      if (k in a && !isPropList(a[k])) { ok = false; return false; }
+    }
+    for (const k of ["x", "tblGrid", "tblPrEx", "sdtPr", "sdtEndPr"]) {
+      if (k in a && a[k] !== null && !isXEl(a[k])) { ok = false; return false; }
+    }
+    if ((node.type.name === "opaque_block" || node.type.name === "opaque_inline") && !isXEl(a.x)) {
+      ok = false;
+      return false;
+    }
+    for (const k of ["xa", "a"]) {
+      if (k in a && !isStrMap(a[k])) { ok = false; return false; }
+    }
+    if ("para" in a && typeof a.para !== "boolean") { ok = false; return false; }
+    if ("m" in a && hasUnknownAtomMarks(node)) { ok = false; return false; }
+    for (const mark of node.marks) {
+      const ma = mark.attrs;
+      if ("rPr" in ma && !isPropList(ma.rPr)) { ok = false; return false; }
+      if ("a" in ma && !isStrMap(ma.a)) { ok = false; return false; }
+      if ("href" in ma && ma.href !== null && typeof ma.href !== "string") { ok = false; return false; }
+      if ("n" in ma && typeof ma.n !== "string") { ok = false; return false; }
+    }
+    return true;
+  });
+  return ok;
+}
 
 function split(part: string, bytes: Uint8Array): Map<string, string> | null {
   if (!/\.(xml|rels)$/i.test(part)) return null;

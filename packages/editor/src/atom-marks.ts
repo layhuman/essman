@@ -7,7 +7,7 @@
  */
 import { Plugin, type Transaction } from "prosemirror-state";
 import { ySyncPluginKey } from "y-prosemirror";
-import { ATOM_MARKS_ATTR, hasAtomMarks, atomMarksInSync, atomMarksFromAttr, marksToJSON } from "@essman/model";
+import { ATOM_MARKS_ATTR, hasAtomMarks, hasUnknownAtomMarks, atomMarksInSync, atomMarksFromAttr, marksToJSON } from "@essman/model";
 
 const isRemote = (tr: Transaction) => {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
@@ -24,7 +24,7 @@ export function atomMarksPlugin(): Plugin {
       state.doc.descendants((node, pos) => {
         if (node.isTextblock) {
           node.forEach((child, offset) => {
-            if (!hasAtomMarks(child) || atomMarksInSync(child)) return;
+            if (!hasAtomMarks(child) || hasUnknownAtomMarks(child) || atomMarksInSync(child)) return;
             const at = pos + 1 + offset;
             if (remote) {
               for (const m of child.marks) tr.removeNodeMark(at, m);

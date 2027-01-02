@@ -1484,7 +1484,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
 function pageBreakPositions(p: PMNode, contentStart: number): number[] {
   const out: number[] = [];
   p.forEach((child, offset) => {
-    if (child.type.name === "break" && (child.attrs.a as Record<string, string> | null)?.["w:type"] === "page") {
+    const a = child.attrs.a;
+    if (child.type.name === "break" && a && typeof a === "object" && !Array.isArray(a) && Object.hasOwn(a, "w:type") && (a as Record<string, unknown>)["w:type"] === "page") {
       out.push(contentStart + offset + child.nodeSize);
     }
   });

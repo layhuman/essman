@@ -8,7 +8,7 @@
  * included, the control itself never (stylesheet.ts).
  */
 import type { Node as PMNode } from "prosemirror-model";
-import { attr, getProp, type PropList, type XElement } from "@essman/ooxml";
+import { attr, getProp, isElement, type PropList, type XElement } from "@essman/ooxml";
 import type { AnchorFrame } from "@essman/model";
 import { sectionGeometry, type PageGeometry } from "./stylesheet.js";
 
@@ -56,6 +56,7 @@ const UNSHOWN = new Set([
 export function isUnshown(n: PMNode): boolean {
   if (n.type.name !== "opaque_inline") return false;
   const x = n.attrs.x as XElement;
+  if (!isElement(x)) return false;
   // Only a field's end: the rest of a field leads to its result, which shows.
   return UNSHOWN.has(x.n) || (x.n === "w:fldChar" && attr(x, "w:fldCharType") === "end");
 }

@@ -6,7 +6,7 @@
  * left empty here: its editor sits above the body at the same place.
  */
 import { DOMSerializer, type Node as PMNode, Fragment } from "prosemirror-model";
-import { formatNumber, type XElement, attr, textContent, getProp, twipsToPt } from "@essman/ooxml";
+import { formatNumber, type XElement, attr, isElement, textContent, getProp, twipsToPt } from "@essman/ooxml";
 import { schema, findImageRef, strutSizePt } from "@essman/model";
 import { type EssmanDocument, type DocumentContext, type HeaderFooterType, type SectionInfo, sectionInfo, readStory, convertNoteBlocks } from "@essman/docx";
 import type { LayoutResult, NoteCursor, NoteSlice } from "./pagination.js";
@@ -474,6 +474,10 @@ export class PageFrames {
   private renderInline(node: PMNode, part: string, g: PageGeometry, noteLabel = ""): HTMLElement {
     const x = node.attrs.x as XElement;
     const doc = this.surface.ownerDocument;
+    if (!isElement(x)) {
+      const { dom } = DOMSerializer.renderSpec(doc, node.type.spec.toDOM!(node));
+      return dom as HTMLElement;
+    }
     if (x.n === "w:footnoteRef" || x.n === "w:endnoteRef") {
       const span = doc.createElement("span");
       span.className = "essman-opaque essman-note-ref";
@@ -696,6 +700,10 @@ export function fillFields(block: PMNode, fields: { page: string; numPages: stri
   block.forEach((child) => {
     if (child.type.name === "opaque_inline") {
       const x = child.attrs.x as XElement;
+      if (!isElement(x)) {
+        out.push(child);
+        return;
+      }
       if (x.n === "w:fldChar") {
         const t = attr(x, "w:fldCharType");
         if (t === "begin") {
@@ -733,7 +741,11 @@ export function fillFields(block: PMNode, fields: { page: string; numPages: stri
     }
     if (child.isText) {
       const simple = child.marks.find((m) => m.type.name === "field");
-      const v = simple ? valueFor((simple.attrs.a as Record<string, string> | null)?.["w:instr"] ?? "") : undefined;
+      const rawA = simple?.attrs.a;
+      const instr = rawA && typeof rawA === "object" && !Array.isArray(rawA) && Object.hasOwn(rawA, "w:instr") && typeof (rawA as Record<string, unknown>)["w:instr"] === "string"
+        ? ((rawA as Record<string, unknown>)["w:instr"] as string)
+        : "";
+      const v = simple ? valueFor(instr) : undefined;
       if (v !== undefined) {
         // Only the first text node of a simple field carries the value.
         const prev = out[out.length - 1];

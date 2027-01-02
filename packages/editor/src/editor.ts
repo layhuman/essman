@@ -810,7 +810,7 @@ export class EssmanEditor implements C.CommandHost {
       const sectPr = getProp(pPr, "w:sectPr");
       if (!sectPr) continue;
       const next = update(sectPr);
-      if (next !== sectPr) tr.setNodeMarkup(b.pos, undefined, { ...b.node.attrs, pPr: pPr!.map((e) => (e === sectPr ? next : e)) });
+      if (next !== sectPr && Array.isArray(pPr)) tr.setNodeMarkup(b.pos, undefined, { ...b.node.attrs, pPr: pPr.map((e) => (e === sectPr ? next : e)) });
     }
     // Word stores section properties in the paragraph's own properties,
     // inside the control: bookkeeping a content lock would refuse (sdt.ts).
@@ -1360,7 +1360,7 @@ export class EssmanEditor implements C.CommandHost {
       align: jc === "center" ? "center" : jc === "right" || jc === "end" ? "right" : jc === "both" || jc === "distribute" ? "both" : "left",
       styleId: (para && getPropVal(para.attrs.pPr, "w:pStyle")) ?? this.ctx.styles.defaultParagraphStyle,
       list: C.activeList(state, this.ctx),
-      link: (link?.attrs.href as string | null) ?? null,
+      link: typeof link?.attrs.href === "string" ? link.attrs.href : null,
       canUndo: undoManager ? undoManager.undoStack.length > 0 : undoDepth(state) > 0,
       canRedo: undoManager ? undoManager.redoStack.length > 0 : redoDepth(state) > 0,
       trackChanges: this.tracking,
