@@ -505,6 +505,9 @@ function tryMatchSlot(
     otherPicCands.set(pIdx, side === "header" ? headerPicCandidates(pics, pages[pIdx]!.heightPt) : footerPicCandidates(pics, pages[pIdx]!.heightPt));
   }
 
+  const usedPicByPage = new Map<number, Set<number>>();
+  for (let t = 1; t < targetIndices.length; t++) usedPicByPage.set(targetIndices[t]!, new Set());
+
   const matchedPicIndices: { refPicIdx: number; idxByPage: Map<number, number> }[] = [];
   for (const rpi of refPicCands) {
     const rp = refPics[rpi]!;
@@ -515,8 +518,10 @@ function tryMatchSlot(
       const pIdx = targetIndices[t]!;
       const pics = pagePictures[pIdx]!;
       const cands = otherPicCands.get(pIdx)!;
+      const used = usedPicByPage.get(pIdx)!;
       let found = -1;
       for (const ci of cands) {
+        if (used.has(ci)) continue;
         const cp = pics[ci]!;
         if (
           Math.abs(rp.top - cp.top) <= POS_TOL_PT &&
@@ -561,7 +566,13 @@ function tryMatchSlot(
       }
       if (blocked) break;
     }
-    if (!blocked) matchedPicIndices.push({ refPicIdx: rpi, idxByPage });
+    if (!blocked) {
+      matchedPicIndices.push({ refPicIdx: rpi, idxByPage });
+      for (let t = 1; t < targetIndices.length; t++) {
+        const pIdx = targetIndices[t]!;
+        usedPicByPage.get(pIdx)!.add(idxByPage.get(pIdx)!);
+      }
+    }
   }
 
   if (!keptLines.length && !matchedPicIndices.length) return null;

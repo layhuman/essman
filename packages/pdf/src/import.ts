@@ -2385,12 +2385,12 @@ export function reconstructDocxFromPages(extracted: ExtractedPage[], maxTextPiec
     let footerPt = 36;
 
     if (shf.header) {
-      headerPt = clampPt(shf.header.minTopPt, 18, Math.max(18, adjMargins.topPt - 12));
       adjMargins.topPt = Math.max(adjMargins.topPt, Math.min(endPage.heightPt * 0.28, shf.header.maxBottomPt + 12));
+      headerPt = clampPt(shf.header.minTopPt, 18, Math.max(18, adjMargins.topPt - 12));
     }
     if (shf.footer) {
-      footerPt = clampPt(endPage.heightPt - shf.footer.maxBottomPt, 18, Math.max(18, adjMargins.bottomPt - 12));
       adjMargins.bottomPt = Math.max(adjMargins.bottomPt, Math.min(endPage.heightPt * 0.28, endPage.heightPt - shf.footer.minTopPt + 12));
+      footerPt = clampPt(endPage.heightPt - shf.footer.maxBottomPt, 18, Math.max(18, adjMargins.bottomPt - 12));
     }
     for (let i = shf.section.start; i <= endIdx; i++) sectionMargins[i] = adjMargins;
 
