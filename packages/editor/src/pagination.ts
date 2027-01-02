@@ -703,13 +703,29 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const pageBase = (k: number) => paperTop(k) + pages[k].geometry.marginTopPt * PX * scale - origin;
   /** Bottom edge of page k's paper (natural coordinates). */
   const paperEnd = (k: number) => paperTop(k) + pages[k].geometry.heightPt * PX * scale - origin;
-  /** Height of page k's body between its margins. */
-  const bodyHeight = (k: number) => (pages[k].geometry.heightPt - pages[k].geometry.marginTopPt - pages[k].geometry.marginBottomPt) * PX * scale;
+  /** Height of page k's body between its margins (always strictly positive). */
+  const bodyHeight = (k: number) => Math.max(EPS, (pages[k].geometry.heightPt - pages[k].geometry.marginTopPt - pages[k].geometry.marginBottomPt) * PX * scale);
   /** Where the page after k would start its body, if it were of k's section. */
   const nextBase = (k: number) => paperEnd(k) + m.gap * scale + pages[k].geometry.marginTopPt * PX * scale;
-  // Header/footer pushes per page, fetched when the page is created.
+  // Small positive room (9 pt) left between clamped header and footer pushes.
+  const MIN_BODY_PX = 12;
+  // Header/footer pushes per page, fetched when the page is created and clamped
+  // so they can never collapse the body height to zero or below.
   const ext: { top: number; bottom: number }[] = [];
-  const extentOf = (k: number) => (ext[k] ??= extents && pages[k] ? extents(pages, k, sections) : { top: 0, bottom: 0 });
+  const extentOf = (k: number) => {
+    if (ext[k]) return ext[k];
+    const raw = extents && pages[k] ? extents(pages, k, sections) : { top: 0, bottom: 0 };
+    const top = Math.max(0, Number.isFinite(raw.top) ? raw.top : 0);
+    const bottom = Math.max(0, Number.isFinite(raw.bottom) ? raw.bottom : 0);
+    const body = bodyHeight(k) / scale;
+    const avail = Math.max(0, body - Math.min(body, MIN_BODY_PX));
+    const sum = top + bottom;
+    if (sum > avail && sum > 0) {
+      const f = avail / sum;
+      return (ext[k] = { top: top * f, bottom: bottom * f });
+    }
+    return (ext[k] = { top, bottom });
+  };
   /** Top of page k's body. */
   const pageStart = (k: number) => pageBase(k) + extentOf(k).top * scale;
   /** Bottom of page k's body, before footnotes. */
