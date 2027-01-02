@@ -417,6 +417,22 @@ tables (`w:tbl` / `w:tblGrid` / `w:tblHeader`), safe external hyperlinks
   `pdfimages` before anything is decoded, and the pixels again in a JPEG's own
   header; the bytes, where a repeated picture counts once, and the time are
   limited too. A picture that fails does not cost the page's others. One warning per reason names the pages where something was left out.
+- **Repeated page tops and bottoms become headers and footers**
+  (`headers-footers.ts`). Within each contiguous text section of at least two
+  pages, bounded edge bands (at most 6 lines and 6 pictures per edge per page,
+  keeping the check linear in the number of pages) are compared for identical
+  running text, identical embedded pictures (matched by SHA-256 hash and box
+  within 4 pt), and explicit sequential page numbers (`PAGE` / `NUMPAGES` as
+  `w:fldSimple`). Matched items move into `word/headerN.xml` /
+  `word/footerN.xml` with part-local image and hyperlink relationships
+  (`word/_rels/headerN.xml.rels`), and are removed from the body. Multi-segment
+  lines keep their tab stops. On sections of three or more pages where a
+  header or footer repeats on pages 2..N only, `w:titlePg` is set and page 1's
+  unique content stays in the body; if the other slot repeats on all pages, it
+  is also referenced as `first`. Empty parts are emitted on later sections that
+  lack one so earlier headers and footers do not inherit onto them. Items on a
+  single page, odd/even headers, non-decimal/Roman page numbers, similar but
+  non-identical text, and changing per-page titles stay in the body.
 - **A hyphen at a line's end stays**, unless the document has the word elsewhere
   in one piece and nowhere with the hyphen. That is still a guess: "re-" and
   "sign" become "resign" if that word is used elsewhere.
