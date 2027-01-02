@@ -108,6 +108,8 @@ export function pageGeometry(ctx: DocumentContext): PageGeometry {
 const MIN_PAGE_SIDE_PT = 36;
 /** Minimum body width and height kept after clamping oversized margins (pt). */
 const MIN_USABLE_PT = 36;
+/** Valid twips or universal measure string accepted by twipsToPt. */
+const MEASURE_RE = /^\s*-?\d+(?:\.\d+)?(?:mm|cm|in|pt|pc|pi)?\s*$/;
 
 /** Page size and margins of a section (w:sectPr), in points. */
 export function sectionGeometry(sect: XElement | undefined): PageGeometry {
@@ -119,7 +121,7 @@ export function sectionGeometry(sect: XElement | undefined): PageGeometry {
     return !Number.isFinite(n) || n < MIN_PAGE_SIDE_PT ? dflt : n;
   };
   const readMargin = (v: string | undefined, dflt: number) => {
-    if (v === undefined) return dflt;
+    if (v === undefined || !MEASURE_RE.test(v)) return dflt;
     const n = twipsToPt(v);
     return Number.isFinite(n) ? n : dflt;
   };

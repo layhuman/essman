@@ -3594,6 +3594,12 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
     await browser?.close();
   });
 
+  function targetSectPr(xml: string, target: "earlier" | "last"): RegExpMatchArray {
+    const sects = [...xml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)];
+    if (sects.length < 2) throw new Error(`expected at least 2 sections, got ${sects.length}`);
+    return target === "earlier" ? sects[0] : sects[sects.length - 1];
+  }
+
   /** Patch the earlier or last w:sectPr in a sample agreement zip, open, print, and export it. */
   async function runSample(patch: { target: "earlier" | "last"; pgSz?: string; pgMar?: string }): Promise<{
     ms: number;
@@ -3603,9 +3609,7 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
   }> {
     const pkg = OpcPackage.fromZip(legalAgreementDocx());
     let xml = pkg.getText("word/document.xml")!;
-    const sects = [...xml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)];
-    if (sects.length < 2) throw new Error(`expected at least 2 sections, got ${sects.length}`);
-    const match = patch.target === "earlier" ? sects[0] : sects[sects.length - 1];
+    const match = targetSectPr(xml, patch.target);
     let sect = match[0];
     if (patch.pgSz) sect = sect.replace(/<w:pgSz\b[^>]*\/>/, `<w:pgSz ${patch.pgSz}/>`);
     if (patch.pgMar) sect = sect.replace(/<w:pgMar\b[^>]*\/>/, `<w:pgMar ${patch.pgMar}/>`);
@@ -3649,10 +3653,21 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
         expect(r.pages).toBeGreaterThan(0);
         expect(r.pages).toBeLessThan(50);
         expect(r.htmlLen).toBeGreaterThan(0);
-        expect(r.exportedXml).toContain(`w:w="${w}" w:h="${h}"`);
+        expect(targetSectPr(r.exportedXml, target)[0]).toContain(`w:w="${w}" w:h="${h}"`);
       }, 20_000);
     }
   }
+
+  it("opens, prints, and preserves w:pgSz for landscape with zero w:h", async () => {
+    const pgSz = `w:w="11906" w:h="0" w:orient="landscape"`;
+    const r = await runSample({ target: "last", pgSz });
+    expect(r.ms).toBeLessThan(5000);
+    expect(r.pages).toBeGreaterThan(0);
+    expect(r.pages).toBeLessThan(50);
+    expect(r.htmlLen).toBeGreaterThan(0);
+    const sect = targetSectPr(r.exportedXml, "last")[0];
+    for (const part of pgSz.split(" ")) expect(sect).toContain(part);
+  }, 20_000);
 
   it("opens, prints, and preserves w:pgSz for invalid w:w values", async () => {
     for (const w of ["0", "abc"]) {
@@ -3660,7 +3675,8 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
       expect(r.ms).toBeLessThan(5000);
       expect(r.pages).toBeGreaterThan(0);
       expect(r.pages).toBeLessThan(50);
-      expect(r.exportedXml).toContain(`w:w="${w}" w:h="16838"`);
+      expect(r.htmlLen).toBeGreaterThan(0);
+      expect(targetSectPr(r.exportedXml, "last")[0]).toContain(`w:w="${w}" w:h="16838"`);
     }
   }, 20_000);
 
@@ -3675,7 +3691,8 @@ describe.skipIf(!chromium)("invalid page sizes and oversized margins (GH-90)", (
       expect(r.pages).toBeGreaterThan(0);
       expect(r.pages).toBeLessThan(200);
       expect(r.htmlLen).toBeGreaterThan(0);
-      for (const part of pgMar.split(" ")) expect(r.exportedXml).toContain(part);
+      const sect = targetSectPr(r.exportedXml, "last")[0];
+      for (const part of pgMar.split(" ")) expect(sect).toContain(part);
     }, 20_000);
   }
 

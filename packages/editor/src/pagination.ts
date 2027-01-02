@@ -707,6 +707,8 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
   const bodyHeight = (k: number) => Math.max(EPS, (pages[k].geometry.heightPt - pages[k].geometry.marginTopPt - pages[k].geometry.marginBottomPt) * PX * scale);
   /** Where the page after k would start its body, if it were of k's section. */
   const nextBase = (k: number) => paperEnd(k) + m.gap * scale + pages[k].geometry.marginTopPt * PX * scale;
+  // Small positive room (9 pt) left between clamped header and footer pushes.
+  const MIN_BODY_PX = 12;
   // Header/footer pushes per page, fetched when the page is created and clamped
   // so they can never collapse the body height to zero or below.
   const ext: { top: number; bottom: number }[] = [];
@@ -716,7 +718,7 @@ export function paginate(view: EditorView, ctx: DocumentContext, m: PageMetrics,
     const top = Math.max(0, Number.isFinite(raw.top) ? raw.top : 0);
     const bottom = Math.max(0, Number.isFinite(raw.bottom) ? raw.bottom : 0);
     const body = bodyHeight(k) / scale;
-    const avail = Math.max(0, body - Math.min(body, 12));
+    const avail = Math.max(0, body - Math.min(body, MIN_BODY_PX));
     const sum = top + bottom;
     if (sum > avail && sum > 0) {
       const f = avail / sum;
