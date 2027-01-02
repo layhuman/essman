@@ -3,6 +3,7 @@
   "install": "pnpm install --frozen-lockfile",
   "mainBranch": "main",
   "skills": ["ui-check"],
+  "maxParts": 4,
   "workers": {
     "glm-flash": {
       "tool": "kilo",
@@ -10,28 +11,31 @@
       "commands": [
         "pnpm *"
       ],
-      "atOnce": 2
+      "atOnce": 3
     },
     "gemini": {
       "tool": "agy",
-      "model": "gemini-4-carbon-medium",
+      "model": "gemini-4-neon-medium",
       "commands": [
         "pnpm *"
-      ]
+      ],
+      "atOnce": 3
     },
     "helium": {
       "tool": "agy",
       "model": "gemini-helium-medium",
       "commands": [
         "pnpm *"
-      ]
+      ],
+      "atOnce": 3
     },
     "claude": {
       "tool": "claude",
       "model": "sonnet",
       "commands": [
         "pnpm *"
-      ]
+      ],
+      "atOnce": 3
     }
   },
   "tracker": {
